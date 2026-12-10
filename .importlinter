@@ -1,0 +1,94 @@
+; import-linter dependency contracts.
+; Run from the project root:   lint-imports
+; (Do NOT use `python -m importlinter.cli` -- it exits 0 without running.)
+;
+; Basis: requirements spec 6.5.2 (:246-252), planning doc 5 (:129-134),
+;        decision record D-06 / D-07 / D-09.
+;
+; NOTE: this file is intentionally ASCII-only. import-linter reads it with the
+;       platform default encoding, which is GBK on Windows -- non-ASCII text
+;       makes it crash with a codec error. Keep comments in English here and
+;       put the Chinese explanation in docs/决策记录.md.
+
+[importlinter]
+root_packages =
+    api
+    shared
+    contexts
+
+; ---------- 1. shared is isolated: must not import contexts or api ----------
+[importlinter:contract:shared-isolated]
+name = shared must not import contexts or api
+type = forbidden
+source_modules =
+    shared
+forbidden_modules =
+    contexts
+    api
+
+; ---------- 2. contexts are independent of each other ----------
+; Producers may additionally import contexts.self_practice.domain.ports
+; (planning doc :126-127).
+[importlinter:contract:contexts-independent]
+name = contexts are independent (producers may only use self_practice.domain.ports)
+type = independence
+modules =
+    contexts.sales_assistant
+    contexts.teaching_assistant
+    contexts.learning_analytics
+    contexts.self_practice
+    contexts.exam_paper_generation
+    contexts.exam_grading
+ignore_imports =
+    contexts.exam_paper_generation -> contexts.self_practice.domain.ports
+    contexts.exam_paper_generation.* -> contexts.self_practice.domain.ports
+    contexts.exam_grading -> contexts.self_practice.domain.ports
+    contexts.exam_grading.* -> contexts.self_practice.domain.ports
+; The ignore_imports above only match once the producers are implemented.
+; Without this option import-linter treats "no matches" as an error, so the
+; empty skeleton cannot pass. A typo in a pattern then shows up as a real
+; violation instead of being silently swallowed, which is the safe direction.
+unmatched_ignore_imports_alerting = none
+
+; ---------- 3. nothing may depend on api ----------
+[importlinter:contract:no-depend-on-api]
+name = shared and contexts must not import api
+type = forbidden
+source_modules =
+    shared
+    contexts.sales_assistant
+    contexts.teaching_assistant
+    contexts.learning_analytics
+    contexts.self_practice
+    contexts.exam_paper_generation
+    contexts.exam_grading
+forbidden_modules =
+    api
+
+; ---------- 4. layering inside the four-layer contexts ----------
+; interface > (application, infrastructure) > domain
+; application and infrastructure are siblings: application may only depend on
+; domain (dependency inversion) and must never import infrastructure.
+[importlinter:contract:four-layer-contexts]
+name = four-layer contexts: interface > (application, infrastructure) > domain
+type = layers
+containers =
+    contexts.sales_assistant
+    contexts.teaching_assistant
+    contexts.learning_analytics
+    contexts.self_practice
+layers =
+    interface
+    (application, infrastructure)
+    domain
+
+; ---------- 5. layering inside the producers ----------
+[importlinter:contract:producer-layers]
+name = producers: infrastructure > domain
+type = layers
+containers =
+    contexts.exam_paper_generation
+    contexts.exam_grading
+layers =
+    infrastructure
+    domain

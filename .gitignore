@@ -221,3 +221,48 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+docs/private_yuguo/
+
+# ---- 本项目追加（组长 2026-12-09）----
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.sqlite3
+*.db
+.env.local
+.DS_Store
+
+# ---- 本项目追加（组长 2026-12-10，忽略规则复查）----
+# import-linter 的导入图缓存：跑过一次 lint-imports 就会生成，绝不能提交
+.import_linter_cache
+
+# Vite 缓存（根目录也防一份）
+.vite
+frontend/.vite
+
+# 密钥类安全网（协作说明书「绝对不要做」：不提交密码、密钥）
+# 注意：这里的规则只是兜底，密钥一旦提交进历史，必须轮换而不是只删文件
+*.pem
+*.key
+id_rsa
+id_rsa.pub
+
+# IDE 配置
+# 若要共享 .vscode/settings.json（例如统一格式化规则），删掉下面两行
+.idea
+.vscode
+
+# Windows 产物
+Desktop.ini
+Thumbs.db
+
+# SQLite 临时文件
+*.db-journal
+*.sqlite3-journal
+
+# ---- 不要忽略（务必提交）----
+# frontend/package-lock.json   （CI 用 npm ci，锁版本必须提交）
+# .importlinter                （依赖契约）
+# .env.example                 （若创建，作为 .env 的模板提交）
+# alembic/versions/            （Day 2 之后的迁移脚本）
