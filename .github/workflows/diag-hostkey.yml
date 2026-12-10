@@ -1,6 +1,7 @@
 name: diag-hostkey
 on:
-  workflow_dispatch:
+  push:
+    branches: ["fix/deploy-mysql-compose"]
 jobs:
   diag:
     runs-on: ubuntu-latest
