@@ -36,7 +36,7 @@
 │   ├── self_practice/       自主练习+考试   —— 组员 1（含冻结的 domain/ports.py）
 │   ├── exam_paper_generation/ 出题生产者    —— 组员 1（两层，不暴露 REST）
 │   └── exam_grading/          批改生产者    —— 组员 1（两层，不暴露 REST）
-├── frontend/                Vue 3 工程（公共层由组长维护）
+├── frontend/                前端工程（**不进本仓库**：仅供测试，自由构建，最后统一生成）
 ├── scripts/seed.py          种子数据
 ├── tests/                   骨架测试 + 端口契约守卫
 ├── docs/                    需求、决策记录、契约、分工文档
@@ -82,10 +82,7 @@ python -m venv .venv
 
 ### 前端
 
-```bash
-npm --prefix frontend install
-npm --prefix frontend run dev     # http://127.0.0.1:5173 ，/api 自动代理到 8000
-```
+前端**不在本仓库**（见 `AGENTS.md`「前端约束」）：仅供测试，组员依据分工自由构建，最后合并后统一生成。本地骨架已就绪（Vue 3 + Vite + Element Plus，`/api` 代理到 8000）。
 
 ---
 
@@ -94,10 +91,9 @@ npm --prefix frontend run dev     # http://127.0.0.1:5173 ，/api 自动代理�
 ```bash
 lint-imports                        # 5 条依赖契约
 pytest                              # 测试 + 覆盖率门槛 80%
-npm --prefix frontend run build     # 前端构建
 ```
 
-CI 在每个 PR 上跑同样三条。
+CI 在每个 PR 上跑同样两条。
 
 ---
 
@@ -108,10 +104,10 @@ CI 在每个 PR 上跑同样三条。
 | 模块 | 目录 | 负责人 | GitHub 账号 |
 |---|---|---|---|
 | 公共基础设施 / 集成 / 部署 | `shared/`、`api/`、`frontend/src/api/http.js` | 组长（雨果） | Iphsiibl |
-| 自主练习 + 出题 + 批改 | `contexts/self_practice/`、`exam_paper_generation/`、`exam_grading/` | 组员 1 | 待填 |
-| 智能营销 | `contexts/sales_assistant/` | 组员 2 | 待填 |
-| 智能助教 | `contexts/teaching_assistant/` | 组员 3 | 待填 |
-| 学情分析 | `contexts/learning_analytics/` | 组员 4 | 待填 |
+| 自主练习 + 出题 + 批改 | `contexts/self_practice/`、`exam_paper_generation/`、`exam_grading/` | 组员 1 | kunming |
+| 智能营销 | `contexts/sales_assistant/` | 组员 2 | junhai |
+| 智能助教 | `contexts/teaching_assistant/` | 组员 3 | yichen |
+| 学情分析 | `contexts/learning_analytics/` | 组员 4 | tianji |
 | 后台管理（弹性，默认不做） | `contexts/admin_console/` | 组长 / 自愿者 | — |
 
 ---
