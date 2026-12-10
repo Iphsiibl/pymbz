@@ -78,7 +78,7 @@ python -m venv .venv
 
 切 MySQL：`set DATABASE_URL=mysql+pymysql://user:pass@host:3306/mbz?charset=utf8mb4`。
 
-> ⚠️ Alembic **尚未初始化**（无 `alembic.ini`，组长 Day 2 任务 G-11）。在此之前用 `python -m scripts.seed` 建表，不要用 `alembic upgrade head`。
+> Alembic 已就绪：全新库用 `alembic upgrade head` 建表；由 `scripts.seed`（`init_db`）建过的旧库先 `alembic stamp head` 记位，之后再加迁移。
 
 ### 前端
 

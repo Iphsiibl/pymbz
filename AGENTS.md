@@ -19,7 +19,7 @@
 两个坑：
 
 1. **不要用 `python -m importlinter.cli` 跑依赖检查**——它不做任何检查、静默退出 0（假绿）。只用 `lint-imports` 可执行文件。
-2. **Alembic 尚未初始化**（仓库没有 `alembic.ini`，是组长 Day 2 任务）。建表只用 `python -m scripts.seed`，不要跑 `alembic upgrade head`。
+2. **Alembic 已初始化**（`alembic/` + `alembic.ini`）：全新库 `alembic upgrade head` 建表；由 `init_db()` / seed 建过的旧库先 `alembic stamp head` 记位再加迁移。加表/字段流程：改 `models.py`（组长）→ `alembic revision --autogenerate` → 人工 review → `alembic upgrade head`。
 
 ## Project layout
 
@@ -42,7 +42,7 @@
 6. **业务红线**：不编造（无匹配课程如实告知并引导留资；无课件依据不答题）；手机号任何展示必须过 `mask_phone`；营销话术不得出现课时与价格；`generate` / `chapter-exam` / 未提交的详情**不得返回** `referenceAnswer` / `explanation`（防作弊）。
 7. **API 形态**：路径与字段以 `docs/契约/API契约.md` 为准。练习出题是 `POST /practice/generate`、`POST /practice/grade`（**不是** `start` / `submit`）；接口字段 camelCase，DB 列 snake_case，由应用层转换。前端不在本仓库（见文末「前端约束」）；本地前端工程的 mock 函数按契约预置在 `src/api/<领域>.js`（`USE_MOCK` 分支），不要发明契约之外的字段。
 8. **出题上下文**：后端自己从 `video.content_md` 读并按视频组装 `VideoContent`（决策 D-18），不要依赖前端传 `courseDocument`；多视频**按视频并行**出题、单视频失败隔离并补题（决策 D-17），不要改成单次合并调用。
-9. **`.importlinter` 保持纯 ASCII**：中文注释会在 Windows 默认 GBK 编码下让 lint-imports 崩溃。中文解释放 `docs/决策记录.md`。
+9. **`.importlinter` 与 `alembic.ini` 保持纯 ASCII**：两者都按 Windows 系统编码（GBK）解析，中文注释会让 `lint-imports` / `alembic` 直接崩溃。中文解释放 `docs/决策记录.md`。
 10. **所有权——不要改其他人的模块**（对照表，详情见根 `README.md` 负责人表与各领域 `__init__.py` 头注释）：
     - **组长**：`shared/`、`api/`、`docs/`、根 `README.md` / `INDEX.md` / `AGENTS.md`
     - **组员 1**：`contexts/self_practice/` + `exam_paper_generation/` + `exam_grading/`
