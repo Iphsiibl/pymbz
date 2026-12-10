@@ -1,0 +1,63 @@
+name: diag-hostkey
+on:
+  push:
+    branches: ["fix/deploy-mysql-compose"]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+      - name: 用 Go 的 ssh 客户端看协商到的主机密钥
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          mkdir -p /tmp/diag && cd /tmp/diag
+          go mod init diag >/dev/null 2>&1
+          go get golang.org/x/crypto/ssh >/dev/null 2>&1
+          cat > main.go <<'GO'
+          package main
+
+          import (
+            "fmt"
+            "net"
+            "os"
+            "time"
+
+            "golang.org/x/crypto/ssh"
+          )
+
+          func main() {
+            var negotiated ssh.PublicKey
+            cfg := &ssh.ClientConfig{
+              User: "deploy",
+              HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+                negotiated = key
+                return nil
+              },
+              Timeout: 30 * time.Second,
+            }
+            keyBytes := []byte(os.Getenv("SSH_KEY"))
+            if signer, err := ssh.ParsePrivateKey(keyBytes); err == nil {
+              cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+            } else {
+              fmt.Println("key parse err:", err)
+            }
+            conn, err := net.Dial("tcp", "117.72.107.105:22")
+            if err != nil {
+              fmt.Println("dial err:", err)
+              return
+            }
+            _, _, _, err = ssh.NewClientConn(conn, "117.72.107.105", cfg)
+            fmt.Println("handshake err:", err)
+            if negotiated == nil {
+              fmt.Println("no host key negotiated")
+              return
+            }
+            fmt.Println("negotiated type:", negotiated.Type())
+            fmt.Println("FingerprintSHA256:", ssh.FingerprintSHA256(negotiated))
+            fmt.Println("MD5:", ssh.FingerprintLegacyMD5(negotiated))
+          }
+          GO
+          go run .
