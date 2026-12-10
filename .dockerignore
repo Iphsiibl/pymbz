@@ -1,0 +1,16 @@
+.venv
+data
+docs
+frontend
+tests
+.github
+.git
+__pycache__
+**/__pycache__
+*.db
+*.sqlite3
+.pytest_cache
+.coverage
+.ruff_cache
+.idea
+.vscode
