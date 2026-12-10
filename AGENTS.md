@@ -14,7 +14,7 @@
 - 起后端:   `.\.venv\Scripts\uvicorn.exe api.main:app --reload`（`/docs` 看 OpenAPI，`GET /api/v1/health` 冒烟）
 - 测试:     `.\.venv\Scripts\python.exe -m pytest`（覆盖率门槛 80%，不达标即失败）
 - 依赖契约: `.\.venv\Scripts\lint-imports.exe`（5 条契约必须全 KEPT）
-- 前端:     **不在本仓库**（见文末「前端约束」）——组员按分工本地自由构建，最后统一合并生成
+- 前端:     `npm --prefix frontend install` / `npm --prefix frontend run dev` / `npm --prefix frontend run build`
 
 两个坑：
 
@@ -29,7 +29,7 @@
 - `contexts/` — 6 个业务领域，内部 `interface → application → domain ← infrastructure`；`exam_paper_generation` / `exam_grading` 是两层生产者，不暴露 REST
 - `scripts/seed.py` — 种子数据（全员联调共用，不要自己造数据）
 - `tests/` — 骨架测试 + **端口契约守卫**（`test_ports_contract.py`）
-- `frontend/` — 前端工程，**不进本仓库**（见文末「前端约束」）；骨架已就绪，组员本地构建
+- `frontend/` — Vue 3 工程；公共层（`src/api/http.js`、`components/`、`layouts/`、`router/`、`stores/`）组长维护，业务页面在各 `src/views/<领域>/`
 - `docs/` — `决策记录.md`（裁决）、`契约/`（端口/API/数据模型）、`分组说明/`（每人分工 + Issue 表）、`后端索引.md`（逐文件说明）、`协作记录/`（会议）
 
 ## 硬性护栏（agent 最容易走弯路的地方）
@@ -40,7 +40,7 @@
 4. **工具唯一出处，不要重新实现**：题型枚举只有 `shared/common/enums.py` 的 `indefinite / essay / code / scenario`（`multi_choice` 等旧名已作废）；出题字数口径用 `string_util.count_chars`；代码块判断用 `has_long_code_block`（≥15 行）；日期存 naive UTC，中国自然日判断用 `date_util.today_cn`；LLM 输出解析用 `json_util.loads`（非 JSON 重试一次后丢弃该题）。
 5. **响应与错误**：路由一律 `return ok(...)`（信封 `{code, message, data}`），不写 `try/except`（`api/handlers.py` 统一转 `AppError`）；错误码只用 `shared/common/exception/codes.py` 里的 `ErrorCode`，不自造数字。
 6. **业务红线**：不编造（无匹配课程如实告知并引导留资；无课件依据不答题）；手机号任何展示必须过 `mask_phone`；营销话术不得出现课时与价格；`generate` / `chapter-exam` / 未提交的详情**不得返回** `referenceAnswer` / `explanation`（防作弊）。
-7. **API 形态**：路径与字段以 `docs/契约/API契约.md` 为准。练习出题是 `POST /practice/generate`、`POST /practice/grade`（**不是** `start` / `submit`）；接口字段 camelCase，DB 列 snake_case，由应用层转换。前端不在本仓库（见文末「前端约束」）；本地前端工程的 mock 函数按契约预置在 `src/api/<领域>.js`（`USE_MOCK` 分支），不要发明契约之外的字段。
+7. **API 形态**：路径与字段以 `docs/契约/API契约.md` 为准。练习出题是 `POST /practice/generate`、`POST /practice/grade`（**不是** `start` / `submit`）；接口字段 camelCase，DB 列 snake_case，由应用层转换。前端 mock 函数已预置在 `src/api/<领域>.js`（`USE_MOCK` 分支），不要发明契约之外的字段。
 8. **出题上下文**：后端自己从 `video.content_md` 读并按视频组装 `VideoContent`（决策 D-18），不要依赖前端传 `courseDocument`；多视频**按视频并行**出题、单视频失败隔离并补题（决策 D-17），不要改成单次合并调用。
 9. **`.importlinter` 与 `alembic.ini` 保持纯 ASCII**：两者都按 Windows 系统编码（GBK）解析，中文注释会让 `lint-imports` / `alembic` 直接崩溃。中文解释放 `docs/决策记录.md`。
 10. **所有权——不要改其他人的模块**（对照表，详情见根 `README.md` 负责人表与各领域 `__init__.py` 头注释）：
@@ -49,7 +49,7 @@
     - **组员 2**：`contexts/sales_assistant/`
     - **组员 3**：`contexts/teaching_assistant/`
     - **组员 4**：`contexts/learning_analytics/`
-    - **前端**：不在本仓库（见文末「前端约束」）——各成员按分工在本地自由构建，最后统一合并生成，不适用上述目录规则。
+    - **前端**：源码在本仓库正常跟踪。公共层（`src/api/http.js`、`src/components/`、`src/layouts/`、`src/router/`、`src/stores/`）归组长；页面与领域 API 文件归各组员——组员 1：`src/api/practice.js` + `src/views/practice|exam/`；组员 2：`src/api/sales.js` + `src/views/chat/sales.vue`；组员 3：`src/api/teaching.js` + `src/views/chat/teaching.vue`；组员 4：`src/api/analytics.js` + `src/views/analytics/`。
     - agent 改动前先对照本表；确需跨目录修改 → 停下来说明理由，由目录负责人或组长执行。
 
 ## Code style
@@ -62,7 +62,7 @@
 - 单测: `.\.venv\Scripts\python.exe -m pytest`（pytest + pytest-cov，覆盖率 ≥80% 是硬门槛）
 - 新增行为必须新增测试；分层测试口径：domain 纯函数单测 / application 注入 Fake 端口 / infrastructure 用 `FakeLLMAdapter` / interface 走 TestClient
 - 改动端口签名时 `tests/test_ports_contract.py` 会红——这是设计如此，说明需要走契约变更流程而不是改测试
-- 前端不在本仓库，CI（`.github/workflows/ci.yml`）在 PR 上跑 `lint-imports` + `pytest` 两条命令
+- 前端以 `npm --prefix frontend run build` 通过为检查标准；CI（`.github/workflows/ci.yml`）在 PR 上跑同样三条命令
 
 ## PR & commit conventions
 
@@ -74,12 +74,12 @@
 ## Security
 
 - 永不提交密钥：`.env`、`*.pem`、`*.key`、`id_rsa` 已在 `.gitignore`；密钥一旦进历史必须轮换，删文件无效
-- 必须提交的易漏文件：`.importlinter`
+- 必须提交的易漏文件：`frontend/package-lock.json`（CI 用 `npm ci`）、`.importlinter`
 - 手机号落库可明文，**展示必须脱敏**（`string_util.mask_phone`）
 
 ## 前端约束
 
 前端仅供测试，可以依据自己的分工，自由构建，最后合并后统一生成。
 
-- 仓库不再跟踪 `frontend/`（已从 git 移除跟踪并整体忽略）；CI 不再构建前端。
-- 分工文档中的前端页面任务仍有效，交付方式按本约束执行。
+- 「仅供测试」约束的是**定位与技术自由度**（不设前端工程化门槛、页面技术细节可自由选择），**不是"代码不进仓库"**——前端源码在本仓库正常跟踪（2026-12-10 恢复）。
+- CI 保留前端构建检查（`npm ci` + `npm run build`）；公共层（`http.js` / `components/` / `layouts/` / `router/` / `stores/`）归组长，改动先在群里说。
