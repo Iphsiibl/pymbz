@@ -264,6 +264,9 @@ Thumbs.db
 # 运行时数据目录（数据库文件、一次性脚本；FR-030 的 data/docs 课件目录启用时再放行）
 data/
 
+# 部署打包产物
+*.tar.gz
+
 # ---- 不要忽略（务必提交）----
 # frontend/package-lock.json   （CI 用 npm ci，锁版本必须提交）
 # .importlinter                （依赖契约）
