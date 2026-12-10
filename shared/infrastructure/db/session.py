@@ -5,6 +5,9 @@
 
     DATABASE_URL=mysql+pymysql://user:pass@host:3306/mbz?charset=utf8mb4
 
+或只给 MYSQL_USER / MYSQL_PASSWORD / MYSQL_HOST / MYSQL_PORT / MYSQL_DATABASE，
+由 `shared.infrastructure.db.url` 现场拼装（密码自动做 URL 编码）。
+
 切库步骤见 docs/契约/数据模型.md 与部署手册。
 """
 
@@ -17,12 +20,32 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from shared.infrastructure.db.base import Base
+from shared.infrastructure.db.url import (
+    DEFAULT_DATABASE_URL,
+    build_mysql_url,
+    database_url_from_env,
+)
 
-DEFAULT_DATABASE_URL = "sqlite:///./data/mbz.db"
+__all__ = [
+    "DEFAULT_DATABASE_URL",
+    "SessionLocal",
+    "build_mysql_url",
+    "create_engine_from_env",
+    "database_url_from_env",
+    "engine",
+    "get_database_url",
+    "get_session",
+    "init_db",
+]
 
 
 def get_database_url() -> str:
-    return os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+    """当前生效的数据库 URL。
+
+    优先环境变量 DATABASE_URL；没有则用 MYSQL_* 现场拼装（Docker 部署路径，
+    密码会做 URL 编码）；都没有则回退本地 SQLite。
+    """
+    return database_url_from_env() or DEFAULT_DATABASE_URL
 
 
 def _ensure_sqlite_parent_dir(url: str) -> None:
