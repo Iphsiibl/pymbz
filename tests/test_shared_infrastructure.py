@@ -64,7 +64,7 @@ def test_get_llm_defaults_to_fake(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_get_llm_rejects_unimplemented_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_PROVIDER", "nope")
     with pytest.raises(NotImplementedError):
         get_llm()
 
