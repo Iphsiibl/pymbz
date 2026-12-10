@@ -36,7 +36,7 @@
 │   ├── self_practice/       自主练习+考试   —— 组员 1（含冻结的 domain/ports.py）
 │   ├── exam_paper_generation/ 出题生产者    —— 组员 1（两层，不暴露 REST）
 │   └── exam_grading/          批改生产者    —— 组员 1（两层，不暴露 REST）
-├── frontend/                前端工程（**不进本仓库**：仅供测试，自由构建，最后统一生成）
+├── frontend/                Vue 3 工程（公共层由组长维护）
 ├── scripts/seed.py          种子数据
 ├── tests/                   骨架测试 + 端口契约守卫
 ├── docs/                    需求、决策记录、契约、分工文档
@@ -82,7 +82,10 @@ python -m venv .venv
 
 ### 前端
 
-前端**不在本仓库**（见 `AGENTS.md`「前端约束」）：仅供测试，组员依据分工自由构建，最后合并后统一生成。本地骨架已就绪（Vue 3 + Vite + Element Plus，`/api` 代理到 8000）。
+```bash
+npm --prefix frontend install
+npm --prefix frontend run dev     # http://127.0.0.1:5173 ，/api 自动代理到 8000
+```
 
 ---
 
@@ -91,9 +94,10 @@ python -m venv .venv
 ```bash
 lint-imports                        # 5 条依赖契约
 pytest                              # 测试 + 覆盖率门槛 80%
+npm --prefix frontend run build     # 前端构建
 ```
 
-CI 在每个 PR 上跑同样两条。
+CI 在每个 PR 上跑同样三条。
 
 ---
 

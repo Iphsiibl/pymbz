@@ -6,6 +6,7 @@
 | 我想找… | 去这里 |
 |---|---|
 | 每个目录/文件干什么（后端） | [`docs/后端索引.md`](docs/后端索引.md) |
+| 每个目录/文件干什么（前端） | [`docs/前端索引.md`](docs/前端索引.md) |
 | 怎么跑起来、技术栈、负责人表 | [`README.md`](README.md) |
 | **文档之间有冲突时以谁为准** | [`docs/决策记录.md`](docs/决策记录.md) |
 | 我该干什么（每人一份，含 Issue 表） | [`docs/分组说明/`](docs/分组说明/README.md) |
@@ -25,7 +26,7 @@
 | `scripts/` | 脚本：`seed.py` 灌种子数据 | 组长 | [后端索引 §5](docs/后端索引.md) |
 | `alembic/` + `alembic.ini` | 数据库迁移（首个迁移建 9 张表；`DATABASE_URL` 覆盖目标库） | 组长 | — |
 | `tests/` | 骨架测试 + **端口契约守卫** | 组长 | [后端索引 §6](docs/后端索引.md) |
-| `frontend/` | 前端工程，**不进本仓库**（仅供测试，自由构建，最后统一生成，见 `AGENTS.md`「前端约束」） | 各组员本地 | — |
+| `frontend/` | Vue 3 工程：公共层 + 5 个业务页面 | 组长 + 各组员 | [前端索引](docs/前端索引.md) |
 | `docs/` | 需求、决策记录、契约、分工文档、索引 | 组长 | §3 |
 | `.github/workflows/` | CI：PR 上跑 `lint-imports` + `pytest` + 前端构建 | 组长 | — |
 
@@ -50,6 +51,7 @@
 docs/
 ├── 决策记录.md              ← 18 条矛盾裁决 + 10 条组长拍板 + 3 条待需求方确认
 ├── 后端索引.md              ← 后端每个目录/文件的作用与状态
+├── 前端索引.md              ← 前端每个目录/文件的作用与状态
 ├── 契约/
 │   ├── 端口契约.md          🔒 已冻结，代码在 contexts/self_practice/domain/ports.py
 │   ├── API契约.md           🔒 已冻结，11 个接口的请求/响应 JSON
@@ -87,7 +89,7 @@ docs/
 
 **组员不能改**：`shared/`、`api/`、`contexts/self_practice/domain/ports.py`、`docs/`、根 `README.md`。要改先在群里说，由组长合并。
 
-> **前端（2026-12-10 修订）**：前端代码**不进本仓库**——仅供测试，组员按分工自由构建，最后统一合并生成（见 `AGENTS.md`「前端约束」）。分工文档里的前端任务仍有效，交付方式按此执行。
+> **前端（2026-12-10 二次修订）**：前端源码恢复进仓库正常跟踪（当日曾短暂移出，已回滚）；「仅供测试」定位保留——约束只限技术自由度，不限制入库；CI 保留前端构建检查。
 
 ---
 
@@ -111,9 +113,10 @@ api → contexts.<领域>.interface → application → domain ← infrastructur
 ```bash
 lint-imports                        # 5 条依赖契约必须全 KEPT
 pytest                              # 全绿 + 覆盖率 ≥80%
+npm --prefix frontend run build     # 前端构建通过
 ```
 
-CI（`.github/workflows/ci.yml`）在每个 PR 上跑同样两条。
+CI（`.github/workflows/ci.yml`）在每个 PR 上跑同样三条。
 
 ---
 
@@ -126,12 +129,12 @@ CI（`.github/workflows/ci.yml`）在每个 PR 上跑同样两条。
 | 依赖 | `.venv/`、`node_modules/`、`*.egg-info/` |
 | **import-linter 图缓存** | `.import_linter_cache/` |
 | 数据库 | `*.db`、`*.sqlite3`、`*.db-journal`、`*.sqlite3-journal` |
-| 前端 | `frontend/` 整个目录（见 `AGENTS.md`「前端约束」） |
+| 前端产物 | `frontend/dist/`、`frontend/.vite/` |
 | 环境与密钥 | `.env`、`.env.local`、`*.pem`、`*.key`、`id_rsa` |
 | IDE / 系统 | `.idea/`、`.vscode/`、`Desktop.ini`、`Thumbs.db`、`.DS_Store` |
 | 日志 | `*.log` |
 
-**必须提交的**（别误加进 `.gitignore`）：`.importlinter`、`.env.example`（如果建）、`alembic/versions/`（迁移脚本，已就绪）。
+**必须提交的**（别误加进 `.gitignore`）：`frontend/package-lock.json`、`.importlinter`、`.env.example`（如果建）、`alembic/versions/`（迁移脚本，已就绪）。
 
 ---
 
