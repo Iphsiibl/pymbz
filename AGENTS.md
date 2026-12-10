@@ -43,7 +43,13 @@
 7. **API 形态**：路径与字段以 `docs/契约/API契约.md` 为准。练习出题是 `POST /practice/generate`、`POST /practice/grade`（**不是** `start` / `submit`）；接口字段 camelCase，DB 列 snake_case，由应用层转换。前端 mock 函数已预置在 `src/api/<领域>.js`（`USE_MOCK` 分支），不要发明契约之外的字段。
 8. **出题上下文**：后端自己从 `video.content_md` 读并按视频组装 `VideoContent`（决策 D-18），不要依赖前端传 `courseDocument`；多视频**按视频并行**出题、单视频失败隔离并补题（决策 D-17），不要改成单次合并调用。
 9. **`.importlinter` 保持纯 ASCII**：中文注释会在 Windows 默认 GBK 编码下让 lint-imports 崩溃。中文解释放 `docs/决策记录.md`。
-10. **所有权**：`shared/`、`api/`、`docs/`、根 `README.md` / `INDEX.md`、前端公共层属于组长；`contexts/<领域>` 属于对应组员（见各领域 `__init__.py` 头注释）。不要改不属于自己的目录。
+10. **所有权——不要改其他人的模块**（对照表，详情见根 `README.md` 负责人表与各领域 `__init__.py` 头注释）：
+    - **组长**：`shared/`、`api/`、`docs/`、根 `README.md` / `INDEX.md` / `AGENTS.md`、前端公共层（`src/api/http.js`、`src/components/`、`src/layouts/`、`src/router/`、`src/stores/`）
+    - **组员 1**：`contexts/self_practice/` + `exam_paper_generation/` + `exam_grading/`、`src/api/practice.js`、`src/views/practice/` + `exam/`
+    - **组员 2**：`contexts/sales_assistant/`、`src/api/sales.js`、`src/views/chat/sales.vue`
+    - **组员 3**：`contexts/teaching_assistant/`、`src/api/teaching.js`、`src/views/chat/teaching.vue`
+    - **组员 4**：`contexts/learning_analytics/`、`src/api/analytics.js`、`src/views/analytics/`
+    - agent 改动前先对照本表；确需跨目录修改 → 停下来说明理由，由目录负责人或组长执行。
 
 ## Code style
 
