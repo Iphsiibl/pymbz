@@ -23,6 +23,7 @@
 | `shared/` | 跨上下文共享：`common/`（零依赖工具）+ `infrastructure/`（技术能力） | 组长 | [后端索引 §2–3](docs/后端索引.md) |
 | `contexts/` | 6 个业务领域，每个内部四层（生产者两层） | 各组员 | [后端索引 §4](docs/后端索引.md) |
 | `scripts/` | 脚本：`seed.py` 灌种子数据 | 组长 | [后端索引 §5](docs/后端索引.md) |
+| `alembic/` + `alembic.ini` | 数据库迁移（首个迁移建 9 张表；`DATABASE_URL` 覆盖目标库） | 组长 | — |
 | `tests/` | 骨架测试 + **端口契约守卫** | 组长 | [后端索引 §6](docs/后端索引.md) |
 | `frontend/` | 前端工程，**不进本仓库**（仅供测试，自由构建，最后统一生成，见 `AGENTS.md`「前端约束」） | 各组员本地 | — |
 | `docs/` | 需求、决策记录、契约、分工文档、索引 | 组长 | §3 |
@@ -130,7 +131,7 @@ CI（`.github/workflows/ci.yml`）在每个 PR 上跑同样两条。
 | IDE / 系统 | `.idea/`、`.vscode/`、`Desktop.ini`、`Thumbs.db`、`.DS_Store` |
 | 日志 | `*.log` |
 
-**必须提交的**（别误加进 `.gitignore`）：`.importlinter`、`.env.example`（如果建）、`alembic/versions/`（Day 2 之后）。
+**必须提交的**（别误加进 `.gitignore`）：`.importlinter`、`.env.example`（如果建）、`alembic/versions/`（迁移脚本，已就绪）。
 
 ---
 
@@ -138,7 +139,6 @@ CI（`.github/workflows/ci.yml`）在每个 PR 上跑同样两条。
 
 | 缺失 | 什么时候 | 说明 |
 |---|---|---|
-| `alembic.ini` + `alembic/` | 组长 Day 2（G-11） | 在此之前用 `python -m scripts.seed` 建表 |
 | `Dockerfile` / `docker-compose.yml` | 组长 Day 5（G-13） | backend + mysql + nginx |
 | `contexts/admin_console/` | 默认不做 | 见 `docs/分组说明/05-*.md` |
 | `orchestrator/` | 不做 | 需求书标注「预留，本次交付不实现」 |
