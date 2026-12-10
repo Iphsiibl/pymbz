@@ -261,6 +261,9 @@ Thumbs.db
 *.db-journal
 *.sqlite3-journal
 
+# 运行时数据目录（数据库文件、一次性脚本；FR-030 的 data/docs 课件目录启用时再放行）
+data/
+
 # ---- 不要忽略（务必提交）----
 # .importlinter                （依赖契约）
 # .env.example                 （若创建，作为 .env 的模板提交）
