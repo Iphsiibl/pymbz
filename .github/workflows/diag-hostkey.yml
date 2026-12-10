@@ -1,0 +1,13 @@
+name: diag-hostkey
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 看 runner 与服务器协商出的主机密钥
+        run: |
+          ssh -v -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes \
+            -i /dev/null deploy@117.72.107.105 true 2>&1 | grep -iE "server host key|host key algorithm" || true
+          echo "--- ssh-keyscan ---"
+          ssh-keyscan -T 10 -p 22 117.72.107.105 2>&1 | ssh-keygen -lf - 2>&1 || true
