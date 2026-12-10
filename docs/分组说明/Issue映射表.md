@@ -2,7 +2,7 @@
 
 > 由 G-10 批量创建脚本生成（2026-12-10）。分工文档内的编号（SP-01 等）对应下表的 GitHub Issue；
 > 完成后在 PR 说明里写 `Closes #<编号>`，合并即自动关闭。
-> 看板：Todo / Doing / Done（组建后链接见此处）。
+> **看板**：https://github.com/users/Iphsiibl/projects/1 （Todo / In Progress / Done，74 张卡已全部入板并设为 Todo）
 > 后台管理（ADM-xx）按弹性清单约定暂不建 Issue。
 
 | 分工编号 | GitHub Issue |

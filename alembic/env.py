@@ -14,8 +14,12 @@ import sys
 from logging.config import fileConfig
 from pathlib import Path
 
-from alembic import context
-from sqlalchemy import engine_from_config, pool
+from dotenv import load_dotenv
+
+load_dotenv()  # .env 中的 DATABASE_URL 需在 shared 导入前生效
+
+from alembic import context  # noqa: E402
+from sqlalchemy import engine_from_config, pool  # noqa: E402
 
 # 双保险：alembic.ini 已设 prepend_sys_path = .，这里再按 ini 位置补一次
 ROOT = Path(__file__).resolve().parents[1]

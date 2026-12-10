@@ -14,6 +14,10 @@
 
 from __future__ import annotations
 
+from dotenv import load_dotenv
+
+load_dotenv()  # .env 中的 DATABASE_URL 需在 shared 导入前生效
+
 from shared.common.util.string_util import count_chars, has_long_code_block
 from shared.infrastructure.db import SessionLocal, init_db
 from shared.infrastructure.db.models import (
