@@ -104,10 +104,10 @@ CI 在每个 PR 上跑同样两条。
 | 模块 | 目录 | 负责人 | GitHub 账号 |
 |---|---|---|---|
 | 公共基础设施 / 集成 / 部署 | `shared/`、`api/`、`frontend/src/api/http.js` | 组长（雨果） | Iphsiibl |
-| 自主练习 + 出题 + 批改 | `contexts/self_practice/`、`exam_paper_generation/`、`exam_grading/` | 组员 1 | kunming |
-| 智能营销 | `contexts/sales_assistant/` | 组员 2 | junhai |
-| 智能助教 | `contexts/teaching_assistant/` | 组员 3 | yichen |
-| 学情分析 | `contexts/learning_analytics/` | 组员 4 | tianji |
+| 自主练习 + 出题 + 批改 | `contexts/self_practice/`、`exam_paper_generation/`、`exam_grading/` | 组员 1 | Lkm323 |
+| 智能营销 | `contexts/sales_assistant/` | 组员 2 | Li-zero123 |
+| 智能助教 | `contexts/teaching_assistant/` | 组员 3 | 7SHI7 |
+| 学情分析 | `contexts/learning_analytics/` | 组员 4 | Melo-ops-7 |
 | 后台管理（弹性，默认不做） | `contexts/admin_console/` | 组长 / 自愿者 | — |
 
 ---
