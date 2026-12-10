@@ -25,7 +25,7 @@
 
 - `api/` — 薄 REST 入口：FastAPI 实例、统一异常处理（`handlers.py`）、路由聚合（`routes/`，领域 router Day 6 由组长 include）
 - `shared/common/` — 零依赖工具：枚举、util、错误码与异常
-- `shared/infrastructure/` — 技术能力：`llm/`（LLMPort + FakeLLMAdapter）、`memory/`、`db/`（session + **9 张表模型**）、`web/`（ok/fail 信封）、`observability/`、`tool_registry/`
+- `shared/infrastructure/` — 技术能力：`llm/`（LLMPort + Fake/OpenAI 兼容双适配器，`LLM_PROVIDER` 切换）、`memory/`、`db/`（session + **9 张表模型**）、`web/`（ok/fail 信封）、`observability/`、`tool_registry/`
 - `contexts/` — 6 个业务领域，内部 `interface → application → domain ← infrastructure`；`exam_paper_generation` / `exam_grading` 是两层生产者，不暴露 REST
 - `scripts/seed.py` — 种子数据（全员联调共用，不要自己造数据）
 - `tests/` — 骨架测试 + **端口契约守卫**（`test_ports_contract.py`）

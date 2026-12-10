@@ -12,6 +12,8 @@
 | 我该干什么（每人一份，含 Issue 表） | [`docs/分组说明/`](docs/分组说明/README.md) |
 | 接口长什么样（前端 mock 依据） | [`docs/契约/API契约.md`](docs/契约/API契约.md) |
 | 跨人唯一的契约 | [`docs/契约/端口契约.md`](docs/契约/端口契约.md) |
+| 上游课程系统怎么对接 | [`docs/契约/上游课程系统接口.md`](docs/契约/上游课程系统接口.md) |
+| 怎么部署上云 | [`docs/部署手册.md`](docs/部署手册.md) |
 | 表结构与读写归属 | [`docs/契约/数据模型.md`](docs/契约/数据模型.md) |
 
 ---
@@ -142,6 +144,5 @@ CI（`.github/workflows/ci.yml`）在每个 PR 上跑同样三条。
 
 | 缺失 | 什么时候 | 说明 |
 |---|---|---|
-| `Dockerfile` / `docker-compose.yml` | 组长 Day 5（G-13） | backend + mysql + nginx |
 | `contexts/admin_console/` | 默认不做 | 见 `docs/分组说明/05-*.md` |
 | `orchestrator/` | 不做 | 需求书标注「预留，本次交付不实现」 |
