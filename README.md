@@ -89,6 +89,22 @@ npm --prefix frontend run dev     # http://127.0.0.1:5173 ，/api 自动代理�
 
 ---
 
+## 线上演示环境
+
+已用 Docker Compose（mysql + backend + nginx）部署在京东云 2 核 2G 服务器 `117.72.107.105`：
+
+| 看什么 | 地址 |
+|---|---|
+| 前端页面 | <http://117.72.107.105:8081/> |
+| 接口文档（Swagger UI） | <http://117.72.107.105:8081/docs> |
+| 健康检查 | <http://117.72.107.105:8081/api/v1/health> |
+
+- **访问前提**：云上安全组需放行 TCP `8081`。没放行时走 SSH 隧道：`ssh -L 8081:127.0.0.1:8081 root@117.72.107.105`，然后开 <http://127.0.0.1:8081/>。
+- **当前状态**：前端页面能正常打开，但业务数据是 mock（`frontend/src/api/*.js` 里 `USE_MOCK = true`）；后端业务接口（practice / teaching / sales / analytics）尚未开放，现在只有 `/api/v1/health` 可用。
+- **怎么更新**：合并 PR 到 `main` 后 GitHub Actions 自动跑 CI 并部署到服务器（`git pull` + `docker compose up -d --build` + 健康检查）。细节见 `docs/部署手册.md` §8。
+
+---
+
 ## 提交前必跑
 
 ```bash
