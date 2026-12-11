@@ -193,4 +193,4 @@ class LLMReplyComposer:
                 return self._llm.complete(build_prompt(request), system=_SYSTEM_PROMPT)
             except Exception as exc:  # noqa: BLE001 - 统一转成重试/降级
                 last_error = exc
-        raise last_error if last_error is not None else RuntimeError("LLM 调用失败")
+        raise last_error

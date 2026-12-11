@@ -119,6 +119,14 @@ def test_list_courses_pushes_level1_filter_into_sql(session: Session) -> None:
     assert all(course.subject_level1 == "人工智能" for course in courses)
 
 
+def test_list_courses_on_empty_table_returns_empty_list(session: Session) -> None:
+    catalog = SqlCourseCatalog(session, cache=CategoryTreeCache())
+
+    assert catalog.list_courses() == []
+    assert catalog.list_courses("人工智能") == []
+    assert catalog.get_tree(conversation_id="conv_empty").level2_options("人工智能") == ()
+
+
 def test_course_duration_is_summed_from_videos(session: Session) -> None:
     _seed(session)
     catalog = SqlCourseCatalog(session, cache=CategoryTreeCache())
@@ -359,6 +367,27 @@ def test_fallback_texts_are_specific_per_action() -> None:
         _request(action=GuidanceAction.ANSWER_FAQ, kind=IntentKind.STUDY)
     )
     assert "老师" in fallback_reply(_request(action=GuidanceAction.ASK_TEACHER, level1="人工智能"))
+
+
+def test_prompt_includes_recent_history_tail() -> None:
+    request = ReplyRequest(
+        intent=Intent(level1="人工智能", action=GuidanceAction.ASK_LEVEL2),
+        courses=(),
+        tree=CategoryTree(levels={"人工智能": ("机器学习",)}),
+        history=tuple(DialogueTurn(role="user", content=f"第{i}句") for i in range(8)),
+    )
+
+    prompt = build_prompt(request)
+
+    assert "最近对话" in prompt
+    assert "第1句" not in prompt  # 只带最近 6 条
+    assert "第7句" in prompt
+
+
+def test_ask_level2_without_options_falls_back_to_no_course_text() -> None:
+    text = fallback_reply(_request(action=GuidanceAction.ASK_LEVEL2, level1="人工智能"))
+
+    assert "暂时没有可推荐的课程" in text
 
 
 def test_prompt_lists_courses_and_forbids_invention() -> None:
