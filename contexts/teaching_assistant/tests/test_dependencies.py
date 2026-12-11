@@ -45,3 +45,25 @@ def test_shared_singletons_reused():
     e1 = deps._shared_embedder()
     e2 = deps._shared_embedder()
     assert e1 is e2
+
+
+def test_embedder_backend_switch(monkeypatch):
+    """TA_EMBEDDING_BACKEND 可在 qwen / local 间切换，默认 qwen。"""
+    from contexts.teaching_assistant.infrastructure.local_embedding import LocalEmbedding
+    from contexts.teaching_assistant.infrastructure.qwen_embedding import QwenEmbedding
+
+    # 强制无可选模型库，local 走哈希后端即可（不触发真实推理）
+    monkeypatch.setattr(
+        "contexts.teaching_assistant.infrastructure.local_embedding.importlib.util.find_spec",
+        lambda name: None,
+    )
+    monkeypatch.setenv("TA_EMBEDDING_BACKEND", "local")
+    deps._shared_embedder.cache_clear()
+    local = deps._shared_embedder()
+    assert isinstance(local, LocalEmbedding)
+
+    monkeypatch.setenv("TA_EMBEDDING_BACKEND", "qwen")
+    deps._shared_embedder.cache_clear()
+    qwen = deps._shared_embedder()
+    assert isinstance(qwen, QwenEmbedding)
+    deps._shared_embedder.cache_clear()

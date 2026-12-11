@@ -18,8 +18,18 @@ from shared.infrastructure.llm.factory import get_llm
 
 
 @lru_cache(maxsize=1)
-def _shared_embedder() -> QwenEmbedding:
-    """Embedding 实例全局复用（模型/连接初始化一次）。"""
+def _shared_embedder():
+    """Embedding 实例全局复用（模型/连接初始化一次）。
+
+    TA_EMBEDDING_BACKEND=qwen（默认，云端，项目上云口径）
+                        =local（本地 CPU 模型，TA-02 原标准）
+    注意：切换后端后向量空间不同，必须用同一后端重建向量库。
+    """
+    _load_dotenv()
+    backend = (os.getenv("TA_EMBEDDING_BACKEND") or "qwen").strip().lower()
+    if backend == "local":
+        from contexts.teaching_assistant.infrastructure.local_embedding import get_local_embedder
+        return get_local_embedder()
     return QwenEmbedding()
 
 
