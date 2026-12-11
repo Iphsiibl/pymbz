@@ -11,6 +11,8 @@ import re
 from typing import Any
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
+# 围栏块整体提取（含前后夹带的说明文字场景），惰性匹配第一个块
+_FENCED_BLOCK = re.compile(r"```(?:json)?\s*\n?(.*?)\n?\s*```", re.DOTALL | re.IGNORECASE)
 
 
 class JsonParseError(ValueError):
@@ -23,11 +25,25 @@ def strip_code_fence(text: str) -> str:
 
 
 def loads(text: str) -> Any:
-    """解析 JSON，失败抛 JsonParseError（调用方负责重试与丢弃）。"""
+    """解析 JSON，失败抛 JsonParseError（调用方负责重试与丢弃）。
+
+    真实模型的两类常见夹带都能处理：
+    1. ```json 围栏本身（strip_code_fence 处理）；
+    2. 围栏后追加说明文字——实测 GLM 会附「（注：…）」之类尾巴，
+       导致 json.loads 报 Extra data；此时回退提取第一个围栏块内原文再解析。
+    """
+    stripped = strip_code_fence(text)
     try:
-        return json.loads(strip_code_fence(text))
-    except (json.JSONDecodeError, TypeError) as exc:
-        raise JsonParseError(f"无法解析为 JSON: {exc}") from exc
+        return json.loads(stripped)
+    except (json.JSONDecodeError, TypeError) as first_error:
+        if isinstance(text, str):
+            match = _FENCED_BLOCK.search(text)
+            if match:
+                try:
+                    return json.loads(match.group(1).strip())
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        raise JsonParseError(f"无法解析为 JSON: {first_error}") from first_error
 
 
 def dumps(value: Any) -> str:
