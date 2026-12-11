@@ -42,14 +42,30 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    # 同一时间只跑一个部署：两次合并撞在一起时排队，避免互相覆盖代码/容器
+    concurrency:
+      group: mbz-deploy
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 打 bundle 需要完整历史（浅克隆打出来的 bundle 缺历史，服务器 fetch 会失败）
+          fetch-depth: 0
 
       - name: 构建前端 dist
         run: |
           cd frontend
           npm ci
           npm run build
+
+      - name: 把代码打成 git bundle
+        run: |
+          # 服务器在国内，直连 GitHub 的 HTTPS 常被中途截断（git 报
+          # GnuTLS recv error (-110)），所以代码改由 runner 走 SSH 传过去，
+          # 服务器不再需要自己连 GitHub。
+          git bundle create deploy.bundle HEAD
+          git bundle verify deploy.bundle
+          ls -lh deploy.bundle
 
       - name: 上传前端 dist 到服务器
         uses: appleboy/scp-action@v1.0.0
@@ -65,7 +81,18 @@ jobs:
           strip_components: 1
           overwrite: true
 
-      - name: 服务器拉代码并重建容器
+      - name: 上传代码 bundle 到服务器
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          fingerprint: ${{ vars.SSH_FINGERPRINT }}
+          source: "deploy.bundle"
+          target: /opt/mbz
+
+      - name: 服务器更新代码并重建容器
         uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -78,7 +105,12 @@ jobs:
             cd /opt/mbz
             # .env 被 .gitignore（不入库），缺失就直接失败，避免起一堆坏容器
             test -f .env || { echo "::error::服务器缺少 /opt/mbz/.env"; exit 1; }
-            git pull --ff-only origin main
+            # 代码来自 runner 传下来的 bundle（完整历史），不依赖服务器连 GitHub
+            git fetch /opt/mbz/deploy.bundle HEAD
+            git reset --hard FETCH_HEAD
+            # 同步 origin/main 指针，免得 git status 一直显示落后
+            git update-ref refs/remotes/origin/main FETCH_HEAD
+            echo "代码已更新到 $(git rev-parse --short HEAD)"
             # 全量重建：compose 文件或 nginx 配置改动也要生效（只重建 backend 会漏掉）
             docker compose up -d --build
             docker image prune -f
