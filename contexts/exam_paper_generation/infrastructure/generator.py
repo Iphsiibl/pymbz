@@ -8,8 +8,8 @@
 - 需求书 `:784`：LLM 输出非 JSON → 重试一次 → 仍失败则丢弃该题并记日志，不中断整批
   （重试由 `LLMPort.complete_json` 内部完成）。
 
-**本轮（Day 3）范围**：`plan_counts` + `generate_by_video`（并行 + 失败隔离 + 逐题结构校验）。
-缺额补题留 Day 4，`generate_chapter_exam` 留 Day 6。
+**本轮（Day 4）范围**：`plan_counts` + `generate_by_video`（并行 + 失败隔离 + 逐题结构校验
++ 缺额补题 + 非 JSON 丢弃日志）。`generate_chapter_exam` 留 Day 6。
 
 **依赖约束**：生产者 infrastructure 只允许依赖 `shared` 与
 `contexts.self_practice.domain.ports`（`.importlinter` 强制）。
@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Any
 
 from contexts.exam_paper_generation.domain.blanking import blank_code, count_blanks
@@ -36,7 +38,7 @@ from contexts.self_practice.domain.ports import (
     VideoSummary,
 )
 from shared.common.enums import QuestionType
-from shared.common.exception import ValidationError
+from shared.common.exception import LLMInvalidJsonError, ValidationError
 from shared.common.util.string_util import count_chars, has_long_code_block
 from shared.infrastructure.llm.port import LLMPort
 from shared.infrastructure.observability import get_logger
@@ -89,14 +91,16 @@ class LLMQuestionGenerator:
     ) -> list[Question]:
         """按视频并行出题，再合并为一套题（决策 D-17）。
 
-        单视频超时 / 失败不阻塞其他视频；返回题目数可能少于 `plan.total`。
+        单视频超时 / 失败不阻塞其他视频；首轮缺额从健康视频补一轮（需求书 :781），
+        补题仍失败则保留已有题目。返回题目数可能少于 `plan.total`。
         """
         if not video_contents:
             return []
 
+        lengths = {item.video_id: count_chars(item.content) for item in video_contents}
         shares = allocate_counts(
             plan=plan,
-            lengths={item.video_id: count_chars(item.content) for item in video_contents},
+            lengths=lengths,
             code_video_ids={
                 item.video_id for item in video_contents if has_long_code_block(item.content)
             },
@@ -110,18 +114,39 @@ class LLMQuestionGenerator:
             return []
 
         questions: list[Question] = []
+        healthy: list[VideoContent] = []
         with ThreadPoolExecutor(max_workers=min(self._max_workers, len(tasks))) as pool:
             futures = {
-                pool.submit(self._generate_for_video, item, share): item.video_id
+                pool.submit(self._generate_for_video, item, share): item
                 for item, share in tasks
             }
-            for future, video_id in futures.items():
+            for future, video in futures.items():
                 try:
                     questions.extend(future.result(timeout=self._timeout))
+                    healthy.append(video)
+                except LLMInvalidJsonError as exc:
+                    # 需求书 :784：非 JSON 重试后仍失败 → 丢弃该批题、记日志，不中断整批。
+                    logger.warning("视频 %s 出题结果非 JSON，已丢弃该批题：%s", video.video_id, exc)
                 except Exception as exc:
                     # 单视频失败必须隔离，不能中断整批（需求书 :781、:823、:832）。
-                    # 这里刻意捕获宽异常：LLM 不可用、JSON 非法、超时、结构异常都算该视频失败。
-                    logger.warning("视频 %s 出题失败，已跳过：%s", video_id, exc)
+                    # 刻意捕获宽异常：LLM 不可用、超时、结构异常都算该视频失败。
+                    logger.warning("视频 %s 出题失败，已跳过：%s", video.video_id, exc)
+
+            shortfall = self._shortfall(plan=plan, questions=questions)
+            if shortfall.total > 0 and healthy:
+                backup = self._pick_backup(
+                    healthy=healthy, lengths=lengths, needs_code=shortfall.code > 0
+                )
+                if shortfall.code and not has_long_code_block(backup.content):
+                    # 没有健康的含码视频可补代码题：放弃这一项，不要求无代码块视频出题。
+                    shortfall = QuestionPlan(
+                        indefinite=shortfall.indefinite,
+                        essay=shortfall.essay,
+                        code=0,
+                        scenario=shortfall.scenario,
+                    )
+                if shortfall.total > 0:
+                    self._backfill(pool, backup, shortfall, questions)
 
         return questions
 
@@ -131,8 +156,78 @@ class LLMQuestionGenerator:
         summaries: Sequence[VideoSummary],
         plan: QuestionPlan,
     ) -> list[Question]:
-        """章节考试出题（Day 6 实现）。"""
-        raise NotImplementedError
+        """章节考试出题（FR-037 `:628-637`）。
+
+        上下文 = 各视频「标题 + 摘要」按小节拼接，跳过空摘要；复用
+        `generate_by_video` 的并行 / 失败隔离 / 补题能力。摘要里没有代码块，
+        代码填空按 FR-037 `:636` 静默跳过（把 code 置 0 再分配题量）。
+        """
+        contents = [
+            VideoContent(
+                video_id=item.video_id,
+                content=f"# {item.title}\n{item.summary}",
+            )
+            for item in summaries
+            if item.summary.strip()
+        ]
+        if not contents:
+            raise ValidationError("该章节暂无可考内容")
+        exam_plan = QuestionPlan(
+            indefinite=plan.indefinite,
+            essay=plan.essay,
+            code=0,
+            scenario=plan.scenario,
+        )
+        # 接口对接文档 §2.2：章节考试题的 video_id 为 None（不按视频分组展示）。
+        return [
+            replace(question, video_id=None)
+            for question in self.generate_by_video(video_contents=contents, plan=exam_plan)
+        ]
+
+    # ------------------------------------------------------------------ 缺额补题
+
+    @staticmethod
+    def _shortfall(*, plan: QuestionPlan, questions: Sequence[Question]) -> QuestionPlan:
+        """按题型统计缺额；多出的题不回收，只补不足的部分。"""
+        actual = Counter(question.question_type for question in questions)
+        return QuestionPlan(
+            indefinite=max(0, plan.indefinite - actual[QuestionType.INDEFINITE]),
+            essay=max(0, plan.essay - actual[QuestionType.ESSAY]),
+            code=max(0, plan.code - actual[QuestionType.CODE]),
+            scenario=max(0, plan.scenario - actual[QuestionType.SCENARIO]),
+        )
+
+    @staticmethod
+    def _pick_backup(
+        *, healthy: Sequence[VideoContent], lengths: Mapping[str, int], needs_code: bool
+    ) -> VideoContent:
+        """选字数最长的健康视频补题；缺代码题时优先含长代码块的视频。"""
+        candidates = (
+            [item for item in healthy if has_long_code_block(item.content)]
+            if needs_code
+            else []
+        )
+        pool = candidates or list(healthy)
+        return min(pool, key=lambda item: (-lengths[item.video_id], item.video_id))
+
+    def _backfill(
+        self,
+        pool: ThreadPoolExecutor,
+        backup: VideoContent,
+        shortfall: QuestionPlan,
+        questions: list[Question],
+    ) -> None:
+        """补题失败只记日志，不回滚首轮已生成的题目。"""
+        try:
+            extra = pool.submit(self._generate_for_video, backup, shortfall).result(
+                timeout=self._timeout
+            )
+            questions.extend(extra)
+            logger.info("视频 %s 补题 %d 道", backup.video_id, len(extra))
+        except LLMInvalidJsonError as exc:
+            logger.warning("补题视频 %s 结果非 JSON，已丢弃：%s", backup.video_id, exc)
+        except Exception as exc:
+            logger.warning("补题视频 %s 失败，已跳过：%s", backup.video_id, exc)
 
     # ------------------------------------------------------------------ 单视频出题
 

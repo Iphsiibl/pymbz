@@ -14,8 +14,11 @@ SP-01 题量映射 `plan_counts`（需求书 FR-014 :428、FR-015 :432）：
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 import time
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -25,7 +28,8 @@ from contexts.exam_paper_generation.domain.planning import allocate_counts, plan
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
 from contexts.self_practice.domain.ports import CHAPTER_EXAM_PLAN, QuestionPlan, VideoContent
 from shared.common.enums import QuestionType
-from shared.common.exception import LLMUnavailableError, ValidationError
+from shared.common.exception import LLMInvalidJsonError, LLMUnavailableError, ValidationError
+from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
 
 
 @pytest.mark.parametrize(
@@ -316,12 +320,19 @@ class _StubLLM:
         payload_by_video: dict[str, Any] | None = None,
         slow_videos: frozenset[str] = frozenset(),
         slow_seconds: float = 0.3,
+        items_by_call: dict[str, list[list[dict[str, Any]]]] | None = None,
+        invalid_json_videos: frozenset[str] = frozenset(),
+        fail_on_call: dict[str, frozenset[int]] | None = None,
     ) -> None:
         self._fail = set(fail_videos)
         self._items = [_indefinite_item()] if items is None else items
         self._payload_by_video = payload_by_video or {}
         self._slow = set(slow_videos)
         self._slow_seconds = slow_seconds
+        self._items_by_call = items_by_call or {}
+        self._invalid_json = set(invalid_json_videos)
+        self._fail_on_call = fail_on_call or {}
+        self._calls_by_video: dict[str, int] = {}
         self.prompts: list[str] = []
 
     def complete_json(
@@ -333,12 +344,20 @@ class _StubLLM:
     ) -> dict[str, Any]:
         video_id = _video_of(prompt)
         self.prompts.append(prompt)
+        call_index = self._calls_by_video.get(video_id, 0)
+        self._calls_by_video[video_id] = call_index + 1
         if video_id in self._slow:
             time.sleep(self._slow_seconds)
-        if video_id in self._fail:
+        if video_id in self._fail or call_index in self._fail_on_call.get(video_id, frozenset()):
             raise LLMUnavailableError("模拟该视频 LLM 不可用")
+        if video_id in self._invalid_json:
+            raise LLMInvalidJsonError("模拟重试后仍非 JSON")
         if video_id in self._payload_by_video:
             return self._payload_by_video[video_id]
+        if video_id in self._items_by_call:
+            sequence = self._items_by_call[video_id]
+            items = sequence[min(call_index, len(sequence) - 1)]
+            return {"questions": list(items)}
         return {"questions": list(self._items)}
 
 
@@ -494,6 +513,200 @@ def test_video_with_zero_share_is_not_called() -> None:
     assert {question.video_id for question in questions} == {"vid_long"}
 
 
-def test_generate_chapter_exam_not_implemented_yet() -> None:
-    with pytest.raises(NotImplementedError):
-        _generator(_StubLLM()).generate_chapter_exam(summaries=[], plan=CHAPTER_EXAM_PLAN)
+def test_generate_chapter_exam_uses_summaries() -> None:
+    from contexts.self_practice.domain.ports import VideoSummary
+
+    llm = _StubLLM()
+    questions = _generator(llm).generate_chapter_exam(
+        summaries=[
+            VideoSummary(video_id="vid_s1", title="1.1 概述", summary="监督学习介绍。" * 10),
+            VideoSummary(video_id="vid_s2", title="1.2 进阶", summary="过拟合与正则化。" * 10),
+        ],
+        plan=CHAPTER_EXAM_PLAN,
+    )
+    assert questions
+    # 接口对接文档 §2.2：章节考试题不按视频分组，video_id 为 None
+    assert {question.video_id for question in questions} == {None}
+    assert all("1.1 概述" in prompt or "1.2 进阶" in prompt for prompt in llm.prompts)
+
+
+def test_generate_chapter_exam_raises_on_all_empty_summaries() -> None:
+    from contexts.self_practice.domain.ports import VideoSummary
+
+    with pytest.raises(ValidationError):
+        _generator(_StubLLM()).generate_chapter_exam(
+            summaries=[VideoSummary(video_id="vid_s1", title="空", summary="")],
+            plan=CHAPTER_EXAM_PLAN,
+        )
+
+
+# ------------------------------------------------------- Day 4 · 缺额补题与非 JSON 丢弃
+
+
+def _video_sized(video_id: str, units: int, *, with_code: bool = False) -> VideoContent:
+    """构造指定相对字数的视频；`with_code` 附带 >=15 行代码块。"""
+    body = f"[{video_id}] " + "机器学习讲解内容。" * units
+    if with_code:
+        lines = "\n".join(f"    step_{i} = value * {i}" for i in range(18))
+        body += f"\n\n```python\ndef demo(value):\n{lines}\n    return step_17\n```"
+    return VideoContent(video_id=video_id, content=body)
+
+
+def _prompts_of(prompts: list[str], video_id: str) -> list[str]:
+    return [prompt for prompt in prompts if _video_of(prompt) == video_id]
+
+
+def test_failed_video_shortfall_is_backfilled() -> None:
+    """失败视频的缺额从其他视频补上，且补题仍标注来源视频。"""
+    llm = _StubLLM(
+        fail_videos=frozenset({"vid_02"}),
+        items_by_call={"vid_01": [[_indefinite_item()], [_indefinite_item()]]},
+    )
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 2
+    assert {question.video_id for question in questions} == {"vid_01"}
+    assert len(_prompts_of(llm.prompts, "vid_02")) == 1  # 失败视频不参与补题
+
+
+def test_backfill_asks_only_for_missing_type() -> None:
+    """补题 Prompt 只要求缺的题型，不重复生成已满足的题型。"""
+    llm = _StubLLM(
+        fail_videos=frozenset({"vid_long"}),
+        items_by_call={
+            "vid_short": [[_indefinite_item(), _indefinite_item()], [_essay_item()]]
+        },
+    )
+    contents = [_video_sized("vid_short", 20), _video_sized("vid_long", 30)]
+    questions = _generator(llm).generate_by_video(
+        video_contents=contents,
+        plan=QuestionPlan(indefinite=2, essay=1, code=0, scenario=0),
+    )
+    assert Counter(question.question_type for question in questions) == Counter(
+        {QuestionType.INDEFINITE: 2, QuestionType.ESSAY: 1}
+    )
+    backup_prompt = _prompts_of(llm.prompts, "vid_short")[-1]
+    assert "论述题 1 道" in backup_prompt
+    assert "不定项选择 0 道" in backup_prompt
+
+
+def test_backfill_failure_keeps_existing_questions() -> None:
+    """补题本身失败时，首轮已生成的题目仍要返回。"""
+    llm = _StubLLM(
+        fail_videos=frozenset({"vid_02"}),
+        fail_on_call={"vid_01": frozenset({1})},
+        items_by_call={"vid_01": [[_indefinite_item()], []]},
+    )
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 1
+    assert questions[0].video_id == "vid_01"
+
+
+def test_no_backfill_when_plan_is_satisfied() -> None:
+    llm = _StubLLM(items=[_indefinite_item()])
+    _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert len(llm.prompts) == 1
+
+
+def test_no_backfill_when_all_videos_fail() -> None:
+    llm = _StubLLM(fail_videos=frozenset({"vid_01", "vid_02"}))
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert questions == []
+    assert len(llm.prompts) == 2
+
+
+def test_code_shortfall_uses_healthy_code_video() -> None:
+    """代码填空缺额只能由含长代码块的健康视频补。"""
+    llm = _StubLLM(
+        fail_videos=frozenset({"vid_long"}),
+        items_by_call={"vid_short": [[_indefinite_item()], [_code_item()]]},
+    )
+    contents = [
+        _video_sized("vid_short", 30, with_code=True),
+        _video_sized("vid_long", 40, with_code=True),
+    ]
+    questions = _generator(llm).generate_by_video(
+        video_contents=contents,
+        plan=QuestionPlan(indefinite=2, essay=0, code=1, scenario=0),
+    )
+    code_questions = [q for q in questions if q.question_type is QuestionType.CODE]
+    assert len(code_questions) == 1
+    assert code_questions[0].video_id == "vid_short"
+    backup_prompt = _prompts_of(llm.prompts, "vid_short")[-1]
+    assert "代码填空 1 道" in backup_prompt
+
+
+def test_code_shortfall_is_dropped_without_healthy_code_video() -> None:
+    """健康视频都不含代码块时放弃代码缺额，不要求它出不可能的代码题。"""
+    llm = _StubLLM(
+        fail_videos=frozenset({"vid_long"}),
+        items_by_call={"vid_short": [[_indefinite_item()]]},
+    )
+    contents = [
+        _video_sized("vid_short", 30),
+        _video_sized("vid_long", 40, with_code=True),
+    ]
+    questions = _generator(llm).generate_by_video(
+        video_contents=contents,
+        plan=QuestionPlan(indefinite=2, essay=0, code=1, scenario=0),
+    )
+    assert all(question.question_type is QuestionType.INDEFINITE for question in questions)
+    backup_prompt = _prompts_of(llm.prompts, "vid_short")[1]
+    assert "不定项选择 1 道" in backup_prompt
+    assert "代码填空 0 道" in backup_prompt
+
+
+def test_non_json_video_does_not_block_others() -> None:
+    """非 JSON 重试后仍失败：丢弃该视频的题，其他视频与补题照常。"""
+    llm = _StubLLM(invalid_json_videos=frozenset({"vid_02"}))
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert questions
+    assert {question.video_id for question in questions} == {"vid_01"}
+
+
+def test_non_json_is_retried_once_by_llm_port() -> None:
+    """重试由 `complete_json` 内部完成；适配器只负责丢弃与记日志。"""
+    llm = FakeLLMAdapter(responses=["not json", json.dumps({"questions": [_indefinite_item()]})])
+    questions = LLMQuestionGenerator(llm=llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 1
+    assert llm.call_count == 2
+
+
+def test_non_json_twice_is_dropped_without_raising() -> None:
+    llm = FakeLLMAdapter(responses=["not json", "still not json"])
+    questions = LLMQuestionGenerator(llm=llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert questions == []
+    assert llm.call_count == 2
+
+
+def test_non_json_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """需求书 :784 要求丢弃时记录日志。"""
+    llm = _StubLLM(invalid_json_videos=frozenset({"vid_02"}))
+    with caplog.at_level(
+        logging.WARNING, logger="contexts.exam_paper_generation.infrastructure.generator"
+    ):
+        _generator(llm).generate_by_video(
+            video_contents=[_video("vid_01"), _video("vid_02")],
+            plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+        )
+    assert "非 JSON" in caplog.text
