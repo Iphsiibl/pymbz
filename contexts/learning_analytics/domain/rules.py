@@ -1,11 +1,11 @@
-"""学情分析核心业务规则（纯确定性函数，LA-01 ~ LA-05 及薄弱点证据裁剪）。
+"""学情分析核心业务规则（纯确定性函数，LA-01 ~ LA-05 + 证据裁剪与对话兜底）。
 
 规则来源：
 - FR-022：学习画像（整体正确率、主观题均分、最近活跃时间、无数据置空）。
 - FR-023：掌握度趋势（章节 × 日期，仅统计有章节归属且已判分作答，按日期升序）。
 - FR-024：薄弱点归因（正确率严格低于 60%，升序取前 3，LLM 失败用确定性兜底话术）。
 - 决策 D-16：章节归属优先 video_id -> video.chapter_id，为空时取 practice_session.chapter_id。
-- §8.5.2：统计确定性，归因解释用 LLM。
+- §8.5.2：统计确定性，归因与诊断解释用 LLM，失败由确定性规则兜底。
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from contexts.learning_analytics.domain.models import (
+    AnalyticsChatContext,
     AnswerRecord,
     ChapterDiagnosisEvidence,
     StudentLearningData,
@@ -44,6 +45,13 @@ MAX_WRONG_EVIDENCE_PER_CHAPTER: int = 5
 
 #: 错题题干/反馈截断长度
 MAX_EVIDENCE_TEXT_LENGTH: int = 100
+
+#: 底部学情对话快捷追问建议
+DEFAULT_QUICK_QUESTIONS: tuple[str, ...] = (
+    "总结我的整体掌握情况",
+    "重点分析我的薄弱项怎么补强",
+    "帮我安排本周复习优先级",
+)
 
 
 def calculate_overall_accuracy(answers: Sequence[AnswerRecord]) -> float | None:
@@ -275,7 +283,70 @@ def build_chapter_diagnosis_evidence(
     )
 
 
+def build_fallback_chat_reply(context: AnalyticsChatContext) -> str:
+    """对话诊断 Agent 不可用或走 FakeLLM 时的确定性中文兜底回复（不编造数据）。"""
+    profile = context.analytics.profile
+    weak_points = context.analytics.weak_points
+    unwatched = context.unwatched_videos
+    question = (context.message or "").strip()
+
+    if profile.purchased_course_count == 0 and profile.overall_accuracy is None:
+        return (
+            "当前暂无课程学习与作答记录，建议先选定一门已购课程按顺序观看视频"
+            "并完成自主练习后再查看个性化诊断。"
+        )
+
+    if any(kw in question for kw in ("薄弱", "补强", "错题")):
+        if not weak_points:
+            return "当前未发现正确率低于 60% 的薄弱章节，建议继续保持练习节奏并通过章节考试检验。"
+        details = "；".join(
+            f"「{wp.chapter_title}」（正确率 {format_accuracy_percent(wp.accuracy)}，{wp.advice}）"
+            for wp in weak_points
+        )
+        return f"当前需要优先补强的薄弱章节如下：{details}。"
+
+    if any(kw in question for kw in ("优先", "计划", "本周", "安排", "怎么复习")):
+        steps: list[str] = []
+        if weak_points:
+            top = weak_points[0]
+            steps.append(
+                f"1）先攻克最薄弱章节「{top.chapter_title}」"
+                f"（正确率 {format_accuracy_percent(top.accuracy)}），回看关键讲解并专项刷题"
+            )
+        if unwatched:
+            names = "、".join(f"「{v.title}」" for v in unwatched[:2])
+            steps.append(f"{len(steps) + 1}）补完未学视频 {names}")
+        steps.append(f"{len(steps) + 1}）每完成一章后及时做自主练习或章节考试复盘错题")
+        return "建议按以下优先级推进本周复习：" + "；".join(steps) + "。"
+
+    parts: list[str] = []
+    if profile.total_video_count > 0:
+        parts.append(
+            f"你已购 {profile.purchased_course_count} 门课程，"
+            f"视频完成进度 {profile.completed_video_count}/{profile.total_video_count}"
+        )
+    if profile.overall_accuracy is not None:
+        parts.append(f"整体正确率 {format_accuracy_percent(profile.overall_accuracy)}")
+    else:
+        parts.append("暂未产生已判分作答")
+    if profile.subjective_avg_score is not None:
+        parts.append(f"主观题均分 {profile.subjective_avg_score} 分")
+
+    if weak_points:
+        top = weak_points[0]
+        tail = (
+            f"当前首要薄弱项是「{top.chapter_title}」"
+            f"（正确率 {format_accuracy_percent(top.accuracy)}），建议先回看该章视频再针对性刷题。"
+        )
+    elif unwatched:
+        tail = f"建议优先学习未完成视频「{unwatched[0].title}」，学完后发起自主练习巩固。"
+    else:
+        tail = "当前各归属章节掌握情况良好，建议发起章节考试做阶段检验。"
+    return "，".join(parts) + "。" + tail
+
+
 __all__ = [
+    "DEFAULT_QUICK_QUESTIONS",
     "MAX_EVIDENCE_TEXT_LENGTH",
     "MAX_WRONG_EVIDENCE_PER_CHAPTER",
     "SUBJECTIVE_QUESTION_TYPES",
@@ -284,6 +355,7 @@ __all__ = [
     "aggregate_mastery_trend",
     "build_chapter_diagnosis_evidence",
     "build_fallback_advice",
+    "build_fallback_chat_reply",
     "build_student_profile",
     "calculate_last_active_at",
     "calculate_overall_accuracy",

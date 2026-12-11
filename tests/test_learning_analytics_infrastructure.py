@@ -10,17 +10,28 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from contexts.learning_analytics.domain.models import (
+    AnalyticsChatContext,
     ChapterDiagnosisEvidence,
+    ChatTurn,
+    StudentAnalytics,
+    StudentProfile,
+    TrendPoint,
+    VideoCatalogItem,
+    WeakPoint,
     WeakPointCandidate,
     WrongAnswerEvidence,
 )
 from contexts.learning_analytics.domain.ports import (
     AdviceGeneratorPort,
+    AnalyticsChatPort,
     AnalyticsRepositoryPort,
+    ConversationMemoryPort,
 )
 from contexts.learning_analytics.infrastructure.cache import FingerprintCache
+from contexts.learning_analytics.infrastructure.chat_agent import LearningAnalyticsChatAgent
 from contexts.learning_analytics.infrastructure.diagnosis_agent import WeakPointDiagnosisAgent
 from contexts.learning_analytics.infrastructure.llm_advice_adapter import LLMAdviceAdapter
+from contexts.learning_analytics.infrastructure.memory_adapter import SharedMemoryAdapter
 from contexts.learning_analytics.infrastructure.repository import SqlAlchemyAnalyticsRepository
 from shared.common.enums import PracticeStatus, QuestionType, SessionType
 from shared.common.util.json_util import JsonParseError
@@ -34,6 +45,7 @@ from shared.infrastructure.db.models import (
     Video,
 )
 from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
+from shared.infrastructure.memory import InMemoryMemory
 
 
 def _seed_analytics_fixture(session: Session) -> None:
@@ -388,3 +400,110 @@ def test_diagnosis_agent_guardrails_on_unknown_tool_non_dict_or_empty() -> None:
         )
         == ""
     )
+
+
+# ---------------------------------------------------------------- 对话诊断 Agent & 会话记忆适配器
+
+
+def _sample_chat_context(
+    *,
+    message: str | None = "帮我安排本周复习优先级",
+    history: tuple[ChatTurn, ...] = (),
+) -> AnalyticsChatContext:
+    analytics = StudentAnalytics(
+        student_id="stu_1001",
+        profile=StudentProfile(1, 2, 3, 0.5, 3.4, datetime(2026, 12, 9, 2, 0)),
+        trend=(TrendPoint("chap_002", "第 2 章 特征工程", "2026-12-09", 0.4),),
+        weak_points=(WeakPoint("chap_002", "第 2 章 特征工程", 0.4, "特征缩放易错"),),
+    )
+    unwatched = (VideoCatalogItem("vid_03", "chap_002", "course_001", "2.2 特征缩放", 2),)
+    return AnalyticsChatContext(
+        student_id="stu_1001",
+        analytics=analytics,
+        unwatched_videos=unwatched,
+        message=message,
+        history=history,
+    )
+
+
+def test_shared_memory_adapter_appends_and_slices_history() -> None:
+    adapter = SharedMemoryAdapter(InMemoryMemory())
+    assert isinstance(adapter, ConversationMemoryPort)
+    assert adapter.get_history("conv_1") == []
+
+    for i in range(4):
+        adapter.append_turn("conv_1", user_message=f"问{i}", assistant_reply=f"答{i}")
+
+    recent = adapter.get_history("conv_1", limit=2)
+    assert [(t.role, t.content) for t in recent] == [("user", "问3"), ("assistant", "答3")]
+    assert len(adapter.get_history("conv_1", limit=0)) == 8
+
+
+def test_chat_agent_tool_call_cache_and_multi_turn_history() -> None:
+    llm = FakeLLMAdapter(
+        responses=[
+            '{"action": "call_tool", "tool": "get_weak_points_and_unwatched"}',
+            '{"action": "final", "reply": "本周先补 2.2 特征缩放视频，再重练第 2 章。"}',
+        ]
+    )
+    cache: FingerprintCache[str] = FingerprintCache()
+    agent = LearningAnalyticsChatAgent(llm, cache=cache, max_steps=2)
+    assert isinstance(agent, AnalyticsChatPort)
+
+    ctx = _sample_chat_context()
+    reply = agent.reply(ctx)
+    assert reply == "本周先补 2.2 特征缩放视频，再重练第 2 章。"
+    assert llm.call_count == 2
+    assert "2.2 特征缩放" in llm.calls[1].prompt
+
+    # 无历史且状态未变 -> 命中指纹缓存
+    assert agent.reply(ctx) == reply
+    assert llm.call_count == 2
+
+    # 带历史的多轮追问跳过缓存并把对话历史带进 prompt
+    llm_turn2 = FakeLLMAdapter(
+        responses=['{"reply": "先看 2.2 视频，重点练 fit 与 transform 区分"}']
+    )
+    ctx_hist = _sample_chat_context(
+        message="具体先看哪个视频？",
+        history=(
+            ChatTurn("user", "帮我安排本周复习优先级"),
+            ChatTurn("assistant", reply),
+        ),
+    )
+    assert LearningAnalyticsChatAgent(llm_turn2, cache=cache).reply(ctx_hist) == (
+        "先看 2.2 视频，重点练 fit 与 transform 区分"
+    )
+    assert "近期对话历史" in llm_turn2.calls[0].prompt
+
+
+def test_chat_agent_other_tools_and_guardrails() -> None:
+    ctx_no_msg = _sample_chat_context(message=None)
+
+    llm_profile = FakeLLMAdapter(
+        responses=[
+            '{"action": "call_tool", "tool": "get_student_profile"}',
+            '{"action": "final", "reply": "画像已核查完毕"}',
+        ]
+    )
+    assert LearningAnalyticsChatAgent(llm_profile).reply(ctx_no_msg) == "画像已核查完毕"
+    assert "overallAccuracy" in llm_profile.calls[1].prompt
+
+    llm_trend = FakeLLMAdapter(
+        responses=[
+            '{"action": "call_tool", "tool": "get_mastery_trend"}',
+            '{"action": "final", "reply": "趋势已核查完毕"}',
+        ]
+    )
+    assert LearningAnalyticsChatAgent(llm_trend).reply(ctx_no_msg) == "趋势已核查完毕"
+    assert "2026-12-09" in llm_trend.calls[1].prompt
+
+    # 护栏：未知工具、默认空 dict、非 dict JSON
+    assert (
+        LearningAnalyticsChatAgent(
+            FakeLLMAdapter(responses=['{"action": "call_tool", "tool": "bad_tool"}'])
+        ).reply(ctx_no_msg)
+        == ""
+    )
+    assert LearningAnalyticsChatAgent(FakeLLMAdapter(default_json={})).reply(ctx_no_msg) == ""
+    assert LearningAnalyticsChatAgent(FakeLLMAdapter(responses=["[]"])).reply(ctx_no_msg) == ""
