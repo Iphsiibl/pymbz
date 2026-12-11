@@ -1,10 +1,14 @@
 /**
  * 智能营销接口 —— 负责人：组员 2
  *
- * 现在是 mock（契约见 docs/契约/API契约.md §2.2 / §2.3）。
- * Day 6 起把函数体换成真实调用，**不要改函数签名和返回结构**：
- *   return http.post('/sales/chat', payload)
- *   return http.post('/sales/leads', payload)
+ * 契约见 docs/契约/API契约.md §2.2 / §2.3；**不要改函数签名和返回结构**。
+ *
+ * USE_MOCK 说明：
+ * - `true`  → 走下面的 mock，本地/演示不依赖后端（组长尚未把 sales router 聚合进
+ *   api/main.py 时，真实接口会 404）；
+ * - `false` → 走真实后端 `POST /api/v1/sales/chat`、`POST /api/v1/sales/leads`
+ *   （http.js 已统一解包 {code, message, data}，这里拿到的就是 data）。
+ * 组长聚合路由后把本开关改成 false 即可联调。
  */
 import http from './http'
 
@@ -38,7 +42,9 @@ const MOCK_CHAT_CLARIFIED = {
 
 export async function sendSalesChat(payload) {
   if (!USE_MOCK) return http.post('/sales/chat', payload)
-  return payload.message.includes('人工智能') ? { ...MOCK_CHAT_CLARIFIED } : { ...MOCK_CHAT }
+  const mock = payload.message.includes('人工智能') ? MOCK_CHAT_CLARIFIED : MOCK_CHAT
+  // 会话 id 由前端维护，mock 也回显请求里的 id，避免页面状态被 mock 覆盖
+  return { ...mock, conversationId: payload.conversationId || mock.conversationId }
 }
 
 export async function submitSalesLead(payload) {

@@ -290,6 +290,36 @@ def test_sessions_do_not_leak_state_across_conversation_ids() -> None:
     assert other.intent.action == GuidanceAction.ASK_LEVEL1
 
 
+# ---------------------------------------------------------------- SA-11 边界
+
+
+def test_lost_memory_degrades_to_first_turn_without_crashing() -> None:
+    """进程重启 / 记忆丢失后，同一个 conversationId 也要能继续服务。"""
+    conversations = FakeConversations()
+    catalog = FakeCatalog()
+    first = build_fakes(catalog=catalog, conversations=conversations)
+    _run(first, "机器学习")
+
+    restarted = build_fakes(catalog=catalog, conversations=conversations, memory=FakeMemory())
+    outcome = _run(restarted, "有哪些课程")
+
+    assert outcome.intent.level2 is None
+    assert outcome.intent.action == GuidanceAction.ASK_LEVEL1
+    assert outcome.courses == []
+    assert outcome.recorded is True
+
+
+def test_empty_catalog_answers_no_match_instead_of_making_courses_up() -> None:
+    fakes = build_fakes(catalog=FakeCatalog(courses=()))
+
+    outcome = _run(fakes, "我想学人工智能")
+
+    assert outcome.intent.action == GuidanceAction.NO_MATCH
+    assert outcome.courses == []
+    assert outcome.need_lead is True
+    assert fakes.composer.requests[-1].courses == []
+
+
 # ---------------------------------------------------------------- SA-05 留资用例
 
 

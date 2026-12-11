@@ -97,12 +97,6 @@ class CategoryTree:
             return ()
         return self.levels.get(level1, ())
 
-    def level1_of(self, level2: str) -> str | None:
-        for level1, options in self.levels.items():
-            if level2 in options:
-                return level1
-        return None
-
     def all_level2(self) -> tuple[tuple[str, str], ...]:
         """所有 (一级, 二级) 组合，供未给一级时反查。"""
         return tuple(
