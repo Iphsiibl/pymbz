@@ -14,6 +14,10 @@
 
 from __future__ import annotations
 
+from dotenv import load_dotenv
+
+load_dotenv()  # .env 中的 DATABASE_URL 需在 shared 导入前生效
+
 from shared.common.util.string_util import count_chars, has_long_code_block
 from shared.infrastructure.db import SessionLocal, init_db
 from shared.infrastructure.db.models import (
@@ -129,6 +133,10 @@ def seed() -> None:
                 description="分组项目联调用示例课程",
             )
         )
+        # 按依赖顺序 flush：模型里只声明了 FK、没有 ORM relationship，
+        # SQLAlchemy 不保证插入顺序；SQLite 默认不校验外键看不出来，
+        # MySQL/InnoDB 会直接报 "Cannot add or update a child row"。
+        session.flush()
         session.add(
             Chapter(
                 chapter_id=CHAPTER_ID,
@@ -139,8 +147,10 @@ def seed() -> None:
                 sort_order=1,
             )
         )
+        session.flush()
         videos = build_videos()
         session.add_all(videos)
+        session.flush()
         now = utc_now_naive()
         session.add_all(
             [

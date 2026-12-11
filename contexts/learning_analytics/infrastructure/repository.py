@@ -1,0 +1,167 @@
+"""学情分析只读仓储实现（LA-09 + 落点 1/2 富证据采集）。
+
+硬性约束：
+- 只做 SELECT 查询，不对任何表执行写操作（决策 D-09）。
+- 只读取 shared/infrastructure/db/models.py 的共享表模型，绝不 import self_practice。
+- 将 ORM 行转换为 domain 值对象后返回，不把 ORM 实例透传给上层。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from contexts.learning_analytics.domain.models import (
+    AnswerRecord,
+    StudentLearningData,
+    VideoCatalogItem,
+    VideoProgressRecord,
+)
+from shared.infrastructure.db.models import (
+    Chapter,
+    PracticeAnswer,
+    PracticeQuestion,
+    PracticeSession,
+    StudentVideoProgress,
+    Video,
+)
+
+
+def _extract_stem(content: Any) -> str:
+    if isinstance(content, dict):
+        stem = content.get("stem")
+        if isinstance(stem, str):
+            return stem
+    return ""
+
+
+class SqlAlchemyAnalyticsRepository:
+    """基于 SQLAlchemy 的学情只读仓储（实现 AnalyticsRepositoryPort）。"""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get_student_learning_data(self, student_id: str) -> StudentLearningData:
+        progress_records = self._fetch_progress_records(student_id)
+        purchased_course_ids = {record.course_id for record in progress_records}
+        course_videos = self._fetch_course_videos(purchased_course_ids)
+        answer_records = self._fetch_answer_records(student_id)
+
+        chapter_ids = {
+            cid
+            for record in answer_records
+            for cid in (record.video_chapter_id, record.session_chapter_id)
+            if cid
+        }
+        chapter_ids.update(video.chapter_id for video in course_videos)
+        chapter_titles = self._fetch_chapter_titles(chapter_ids)
+
+        return StudentLearningData(
+            student_id=student_id,
+            progress_records=progress_records,
+            purchased_course_total_videos=len(course_videos),
+            answer_records=answer_records,
+            chapter_titles=chapter_titles,
+            course_videos=course_videos,
+        )
+
+    def _fetch_progress_records(self, student_id: str) -> tuple[VideoProgressRecord, ...]:
+        stmt = (
+            select(
+                Video.course_id,
+                StudentVideoProgress.video_id,
+                StudentVideoProgress.chapter_id,
+                StudentVideoProgress.completed_at,
+            )
+            .join(Video, Video.video_id == StudentVideoProgress.video_id)
+            .where(StudentVideoProgress.student_id == student_id)
+        )
+        rows = self._session.execute(stmt).all()
+        return tuple(
+            VideoProgressRecord(
+                course_id=row.course_id,
+                video_id=row.video_id,
+                chapter_id=row.chapter_id,
+                completed_at=row.completed_at,
+            )
+            for row in rows
+        )
+
+    def _fetch_course_videos(self, course_ids: set[str]) -> tuple[VideoCatalogItem, ...]:
+        if not course_ids:
+            return ()
+        stmt = (
+            select(
+                Video.video_id,
+                Video.chapter_id,
+                Video.course_id,
+                Video.title,
+                Video.sort_order,
+            )
+            .where(Video.course_id.in_(course_ids))
+            .order_by(Video.course_id, Video.chapter_id, Video.sort_order, Video.video_id)
+        )
+        rows = self._session.execute(stmt).all()
+        return tuple(
+            VideoCatalogItem(
+                video_id=row.video_id,
+                chapter_id=row.chapter_id,
+                course_id=row.course_id,
+                title=row.title,
+                sort_order=row.sort_order,
+            )
+            for row in rows
+        )
+
+    def _fetch_answer_records(self, student_id: str) -> tuple[AnswerRecord, ...]:
+        # outerjoin Video：章节考试题的 practice_question.video_id 为空，
+        # 需保留记录并由 domain 层回退到 practice_session.chapter_id（决策 D-16）。
+        stmt = (
+            select(
+                PracticeAnswer.answer_id,
+                PracticeAnswer.question_id,
+                PracticeQuestion.question_type,
+                PracticeQuestion.content,
+                PracticeAnswer.is_correct,
+                PracticeAnswer.score,
+                PracticeAnswer.feedback,
+                PracticeAnswer.answered_at,
+                Video.chapter_id.label("video_chapter_id"),
+                PracticeSession.chapter_id.label("session_chapter_id"),
+            )
+            .join(PracticeQuestion, PracticeQuestion.question_id == PracticeAnswer.question_id)
+            .join(PracticeSession, PracticeSession.practice_id == PracticeAnswer.practice_id)
+            .outerjoin(Video, Video.video_id == PracticeQuestion.video_id)
+            .where(PracticeAnswer.student_id == student_id)
+        )
+        rows = self._session.execute(stmt).all()
+        return tuple(
+            AnswerRecord(
+                answer_id=row.answer_id,
+                question_id=row.question_id,
+                question_type=row.question_type,
+                is_correct=row.is_correct,
+                score=float(row.score) if row.score is not None else None,
+                answered_at=row.answered_at,
+                video_chapter_id=row.video_chapter_id,
+                session_chapter_id=row.session_chapter_id,
+                question_stem=_extract_stem(row.content),
+                feedback=row.feedback,
+            )
+            for row in rows
+        )
+
+    def _fetch_chapter_titles(self, chapter_ids: set[str]) -> dict[str, str]:
+        if not chapter_ids:
+            return {}
+        stmt = select(Chapter.chapter_id, Chapter.title).where(
+            Chapter.chapter_id.in_(chapter_ids)
+        )
+        return {
+            chapter_id: title for chapter_id, title in self._session.execute(stmt).all()
+        }
+
+
+__all__ = ["SqlAlchemyAnalyticsRepository"]

@@ -1,0 +1,219 @@
+"""意图识别与分类引导状态机（SA-01）。
+
+业务口径（需求书 FR-001 :347-350、决策 D-14）：
+- 一级分类固定四个，二级分类来自课程表去重；
+- 模糊意向**主动追问澄清**，不瞎猜（:350、:664）；
+- 用户不确定时引导直接找老师咨询；
+- 已选的一级/二级可跨轮保持（多轮记忆由 application 用 MemoryPort 提供历史）。
+
+本模块是纯函数：不查库、不调 LLM，输入文本 + 上一轮状态 + 分类树，输出本轮 Intent。
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+
+from contexts.sales_assistant.domain.value_objects import (
+    LEVEL1_CATEGORIES,
+    CategoryTree,
+    GuidanceAction,
+    Intent,
+    IntentKind,
+)
+from shared.common.util.string_util import normalize_text
+
+# 一级分类的口语别名。刻意保持"无歧义"：
+# Python / 编程 同时可能指向人工智能与后端，**不映射**，交给追问（FR-001 :350 不瞎猜）。
+_LEVEL1_ALIASES: dict[str, tuple[str, ...]] = {
+    "人工智能": ("人工智能", "机器学习", "深度学习", "大模型", "算法", "AI"),
+    "前端开发": ("前端", "HTML", "CSS", "JavaScript", "Vue", "React", "小程序"),
+    "后端开发": ("后端", "服务端", "接口开发", "Java", "Spring", "Go"),
+    "数据库开发": ("数据库", "MySQL", "SQL", "DBA", "Oracle"),
+}
+
+# 用户表达"拿不定主意" → 引导找老师（FR-001 :347）
+_UNCERTAIN_WORDS: tuple[str, ...] = (
+    "不确定",
+    "不知道",
+    "不清楚",
+    "没想好",
+    "随便",
+    "都行",
+    "都可以",
+    "看你的",
+    "你推荐",
+)
+
+# 报名与就业咨询（FR-003）
+_ENROLLMENT_WORDS: tuple[str, ...] = (
+    "报名",
+    "入学",
+    "就业",
+    "找工作",
+    "包分配",
+    "学费",
+    "价格",
+    "多少钱",
+    "优惠",
+    "分期",
+    "证书",
+)
+
+# 学习咨询（FR-004）
+_STUDY_WORDS: tuple[str, ...] = (
+    "自学",
+    "学习周期",
+    "学多久",
+    "多久能",
+    "零基础",
+    "能学会",
+    "难不难",
+    "周末",
+    "时间安排",
+    "上班族",
+)
+
+
+def _contains(text: str, word: str) -> bool:
+    """中文按子串匹配；英文按单词边界匹配，避免 go 命中 django、sql 命中 mysql。"""
+    if word.isascii():
+        pattern = rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])"
+        return re.search(pattern, text) is not None
+    return word in text
+
+
+def _match_level1(text: str) -> str | None:
+    """命中唯一一个一级分类才返回；命中多个视为歧义，交给追问。"""
+    hits = [
+        level1
+        for level1 in LEVEL1_CATEGORIES
+        if any(_contains(text, alias.casefold()) for alias in _LEVEL1_ALIASES[level1])
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _match_level2(text: str, level1: str | None, tree: CategoryTree) -> tuple[str, str] | None:
+    """返回 (一级, 二级)。长词优先，避免「机器学习」被更短的二级名截断。"""
+    candidates = (
+        [(level1, option) for option in tree.level2_options(level1)]
+        if level1
+        else list(tree.all_level2())
+    )
+    hits = [(l1, option) for l1, option in candidates if _contains(text, option.casefold())]
+    if not hits:
+        return None
+    hits.sort(key=lambda pair: len(pair[1]), reverse=True)
+    return hits[0]
+
+
+def _match_faq(text: str) -> IntentKind | None:
+    if any(word in text for word in _ENROLLMENT_WORDS):
+        return IntentKind.ENROLLMENT
+    if any(word in text for word in _STUDY_WORDS):
+        return IntentKind.STUDY
+    return None
+
+
+def _is_uncertain(text: str) -> bool:
+    return any(word in text for word in _UNCERTAIN_WORDS)
+
+
+def detect_intent(
+    message: str,
+    *,
+    previous: Intent | None = None,
+    tree: CategoryTree | None = None,
+) -> Intent:
+    """判定本轮意向状态。
+
+    优先级：二级分类命中 > FAQ 关键词 > 不确定 > 沿用上一轮 > 一级分类 > 追问。
+    """
+    prev = previous or Intent()
+    category_tree = tree or CategoryTree()
+    text = normalize_text(message).casefold()
+
+    level1 = _match_level1(text) or prev.level1
+
+    matched_level2 = _match_level2(text, level1, category_tree)
+    if matched_level2 is not None:
+        hit_level1, hit_level2 = matched_level2
+        return Intent(
+            level1=hit_level1 or level1,
+            level2=hit_level2,
+            kind=IntentKind.COURSE_INTRO,
+            action=GuidanceAction.RECOMMEND,
+        )
+
+    faq = _match_faq(text)
+    if faq is not None:
+        return Intent(
+            level1=level1,
+            level2=prev.level2 if level1 == prev.level1 else None,
+            kind=faq,
+            action=GuidanceAction.ANSWER_FAQ,
+        )
+
+    if _is_uncertain(text):
+        # 还没选一级：先把四个方向摆出来追问，不要一上来就推给老师（FR-001 :350）
+        if not level1:
+            return Intent(
+                level1=None,
+                level2=None,
+                kind=IntentKind.UNCLEAR,
+                action=GuidanceAction.ASK_LEVEL1,
+            )
+        return Intent(
+            level1=level1,
+            level2=None,
+            kind=IntentKind.CATEGORY_GUIDE,
+            action=GuidanceAction.ASK_TEACHER,
+        )
+
+    # 多轮记忆：本轮没给新信息时沿用上一轮已选的一级 + 二级
+    if level1 and level1 == prev.level1 and prev.level2:
+        return Intent(
+            level1=level1,
+            level2=prev.level2,
+            kind=IntentKind.COURSE_INTRO,
+            action=GuidanceAction.RECOMMEND,
+        )
+
+    if level1:
+        if not category_tree.level2_options(level1):
+            # 该方向没有任何课程 → 如实告知 + 引导留资（ACC-014 :1141）
+            return Intent(
+                level1=level1,
+                level2=None,
+                kind=IntentKind.CATEGORY_GUIDE,
+                action=GuidanceAction.NO_MATCH,
+            )
+        return Intent(
+            level1=level1,
+            level2=None,
+            kind=IntentKind.CATEGORY_GUIDE,
+            action=GuidanceAction.ASK_LEVEL2,
+        )
+
+    return Intent(
+        level1=None,
+        level2=None,
+        kind=IntentKind.UNCLEAR,
+        action=GuidanceAction.ASK_LEVEL1,
+    )
+
+
+def detect_intent_from_history(
+    messages: Sequence[str],
+    *,
+    tree: CategoryTree | None = None,
+) -> Intent:
+    """按时间顺序重放用户消息，还原跨轮状态（多轮记忆，FR-001 :350）。
+
+    application 层把 MemoryPort.history() 里的 user 消息传进来，
+    避免为了记住一级/二级再造一份状态存储。
+    """
+    intent = Intent()
+    for message in messages:
+        intent = detect_intent(message, previous=intent, tree=tree)
+    return intent

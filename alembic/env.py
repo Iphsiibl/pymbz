@@ -14,8 +14,12 @@ import sys
 from logging.config import fileConfig
 from pathlib import Path
 
-from alembic import context
-from sqlalchemy import engine_from_config, pool
+from dotenv import load_dotenv
+
+load_dotenv()  # .env 中的 DATABASE_URL 需在 shared 导入前生效
+
+from alembic import context  # noqa: E402
+from sqlalchemy import engine_from_config, pool  # noqa: E402
 
 # 双保险：alembic.ini 已设 prepend_sys_path = .，这里再按 ini 位置补一次
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,15 +27,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from shared.infrastructure.db import Base  # noqa: E402
+from shared.infrastructure.db.url import database_url_from_env  # noqa: E402
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-_database_url = os.getenv("DATABASE_URL")
+_database_url = database_url_from_env()
 if _database_url:
-    config.set_main_option("sqlalchemy.url", _database_url)
+    # alembic 的 config 用 ConfigParser(BasicInterpolation)，URL 里的 % 会被当成占位符
+    # （密码经 URL 编码后含 %40 等），写入时需转义为 %%，读出来时才会还原成单个 %
+    config.set_main_option("sqlalchemy.url", _database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

@@ -10,7 +10,11 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from dotenv import load_dotenv
+
+load_dotenv()  # .env 中的 DATABASE_URL / LLM_* 必须在任何 shared 导入前生效
+
+from fastapi import FastAPI  # noqa: E402
 
 from api import APP_VERSION
 from api.handlers import register_exception_handlers
