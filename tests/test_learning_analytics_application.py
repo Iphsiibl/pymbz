@@ -7,8 +7,10 @@ from datetime import datetime
 
 from contexts.learning_analytics.application.service import LearningAnalyticsService
 from contexts.learning_analytics.domain.models import (
+    AnalyticsChatContext,
     AnswerRecord,
     ChapterDiagnosisEvidence,
+    ChatTurn,
     StudentLearningData,
     VideoCatalogItem,
     VideoProgressRecord,
@@ -16,7 +18,9 @@ from contexts.learning_analytics.domain.models import (
 )
 from contexts.learning_analytics.domain.ports import (
     AdviceGeneratorPort,
+    AnalyticsChatPort,
     AnalyticsRepositoryPort,
+    ConversationMemoryPort,
 )
 from shared.common.enums import QuestionType
 from shared.common.exception import LLMUnavailableError
@@ -233,3 +237,94 @@ def test_get_student_analytics_reads_repository_only_once() -> None:
     assert repo.calls == ["stu_1001"]
     assert result.student_id == "stu_1001"
     assert result.weak_points[0].advice == "针对性建议"
+
+
+@dataclass
+class FakeChatAgent:
+    response: str = ""
+    error: Exception | None = None
+    calls: list[AnalyticsChatContext] = field(default_factory=list)
+
+    def reply(self, context: AnalyticsChatContext) -> str:
+        self.calls.append(context)
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+
+@dataclass
+class FakeMemory:
+    store: dict[str, list[ChatTurn]] = field(default_factory=dict)
+
+    def get_history(self, conversation_id: str, *, limit: int = 6) -> list[ChatTurn]:
+        return list(self.store.get(conversation_id, []))[-limit:]
+
+    def append_turn(
+        self,
+        conversation_id: str,
+        *,
+        user_message: str,
+        assistant_reply: str,
+    ) -> None:
+        self.store.setdefault(conversation_id, []).extend(
+            [
+                ChatTurn(role="user", content=user_message),
+                ChatTurn(role="assistant", content=assistant_reply),
+            ]
+        )
+
+
+def test_chat_with_agent_records_memory_and_supports_include_analytics() -> None:
+    repo = FakeAnalyticsRepository(data=_sample_data())
+    chat_agent = FakeChatAgent(response="  先巩固第 1 章再继续第 2 章视频  ")
+    memory = FakeMemory()
+    assert isinstance(chat_agent, AnalyticsChatPort)
+    assert isinstance(memory, ConversationMemoryPort)
+
+    service = LearningAnalyticsService(
+        repo,
+        FakeAdviceGenerator(responses={"chap_001": "概念易错"}),
+        chat_agent=chat_agent,
+        chat_memory=memory,
+    )
+
+    first = service.chat_with_agent(
+        "stu_1001",
+        message="帮我安排复习优先级",
+        conversation_id="conv_1",
+        include_analytics=True,
+    )
+    assert first.reply == "先巩固第 1 章再继续第 2 章视频"
+    assert first.generated_by == "agent"
+    assert first.conversation_id == "conv_1"
+    assert first.analytics is not None
+    assert len(first.quick_questions) == 3
+
+    # 第二轮追问能看到第一轮历史
+    second = service.chat_with_agent("stu_1001", message="具体看哪个视频", conversation_id="conv_1")
+    assert second.analytics is None
+    assert len(chat_agent.calls[1].history) == 2
+    assert chat_agent.calls[1].history[0].content == "帮我安排复习优先级"
+
+
+def test_chat_with_agent_falls_back_when_agent_missing_fails_or_blank() -> None:
+    repo = FakeAnalyticsRepository(data=_sample_data())
+
+    r_none = LearningAnalyticsService(repo, FakeAdviceGenerator()).chat_with_agent("stu_1001")
+    assert r_none.generated_by == "fallback"
+    assert "第 1 章 机器学习基础" in r_none.reply
+
+    r_err = LearningAnalyticsService(
+        repo,
+        FakeAdviceGenerator(),
+        chat_agent=FakeChatAgent(error=LLMUnavailableError("超时")),
+    ).chat_with_agent("stu_1001", message="薄弱项怎么补强")
+    assert r_err.generated_by == "fallback"
+    assert "第 1 章 机器学习基础" in r_err.reply
+
+    r_blank = LearningAnalyticsService(
+        repo,
+        FakeAdviceGenerator(),
+        chat_agent=FakeChatAgent(response="   "),
+    ).chat_with_agent("stu_1001")
+    assert r_blank.generated_by == "fallback"

@@ -479,3 +479,77 @@ def test_blank_student_id_returns_422_envelope(
     body = resp.json()
     assert body["code"] == int(ErrorCode.VALIDATION_ERROR)
     assert body["data"] is None
+
+    resp_post = client.post("/api/v1/analytics/agent", json={"studentId": "   "})
+    assert resp_post.status_code == 422
+    assert resp_post.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
+
+
+def test_post_analytics_agent_chat_with_real_llm_fallback_and_memory(
+    error_app: FastAPI, session: Session
+) -> None:
+    _seed_full_scenario(session)
+
+    # 1. 默认 FakeLLMAdapter -> 首屏初始诊断走确定性兜底，支持 includeAnalytics
+    client_fb = _build_client(error_app, session, llm=None)
+    resp_fb = client_fb.post(
+        "/api/v1/analytics/agent",
+        json={"studentId": "stu_1001", "includeAnalytics": True},
+    )
+    assert resp_fb.status_code == 200
+    body_fb = resp_fb.json()
+    assert body_fb["code"] == int(ErrorCode.OK)
+    data_fb = body_fb["data"]
+    assert data_fb["studentId"] == "stu_1001"
+    assert data_fb["generatedBy"] == "fallback"
+    assert "第 1 章 机器学习基础" in data_fb["reply"]
+    assert len(data_fb["quickQuestions"]) == 3
+    assert data_fb["analytics"]["profile"]["completedVideoCount"] == 3
+
+    # 2. LLM 正常输出 + 多轮 conversationId 追问
+    llm = FakeLLMAdapter(
+        responses=[
+            '{"action": "final", "advice": "第 1 章基础薄弱"}',
+            '{"action": "final", "advice": "第 3 章评估指标易混"}',
+            '{"action": "final", "reply": "本周建议优先攻克第 1 章基础，再复盘第 3 章。"}',
+            '{"action": "final", "reply": "第 1 章重点复盘过拟合与正则化要点即可。"}',
+        ]
+    )
+    client_ai = _build_client(error_app, session, llm=llm)
+    r1 = client_ai.post(
+        "/api/v1/analytics/agent",
+        json={
+            "studentId": "stu_1001",
+            "message": "帮我安排本周复习优先级",
+            "conversationId": "conv_demo_1",
+        },
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()["data"]
+    assert d1["generatedBy"] == "agent"
+    assert d1["conversationId"] == "conv_demo_1"
+    assert d1["reply"] == "本周建议优先攻克第 1 章基础，再复盘第 3 章。"
+    assert d1["analytics"] is None
+
+    # 第二轮追问：薄弱点归因命中缓存，聊天 Agent 带上上一轮历史回答
+    r2 = client_ai.post(
+        "/api/v1/analytics/agent",
+        json={
+            "studentId": "stu_1001",
+            "message": "第 1 章具体复习什么？",
+            "conversationId": "conv_demo_1",
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["data"]["reply"] == "第 1 章重点复盘过拟合与正则化要点即可。"
+    assert "帮我安排本周复习优先级" in llm.calls[-1].prompt
+
+    # 3. LLM 异常时依然返回 200 + 确定性兜底回复
+    client_err = _build_client(error_app, session, llm=_FailingLLM())
+    r_err = client_err.post(
+        "/api/v1/analytics/agent",
+        json={"studentId": "stu_1001", "message": "薄弱项怎么补强"},
+    )
+    assert r_err.status_code == 200
+    assert r_err.json()["data"]["generatedBy"] == "fallback"
+    assert "第 1 章 机器学习基础" in r_err.json()["data"]["reply"]

@@ -1,6 +1,6 @@
 """学情分析领域值对象（纯 Python，不依赖 ORM 或 shared.infrastructure）。
 
-需求依据：FR-022~FR-024（学习画像、掌握度趋势、薄弱点归因）与 §8.5.2。
+需求依据：FR-022~FR-024（学习画像、掌握度趋势、薄弱点归因）及对话式诊断追问。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from shared.common.enums import QuestionType
 
 @dataclass(frozen=True, slots=True)
 class VideoCatalogItem:
-    """已购课程下的视频目录只读快照（用于识别薄弱章节未看视频）。"""
+    """已购课程下的视频目录只读快照（用于识别未看视频与个性化诊断建议）。"""
 
     video_id: str
     chapter_id: str
@@ -138,9 +138,43 @@ class StudentAnalytics:
     weak_points: tuple[WeakPoint, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ChatTurn:
+    """多轮学情对话中的单条消息快照（纯领域值对象，不依赖 shared.infrastructure.memory）。"""
+
+    role: str
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class AnalyticsChatContext:
+    """供学情对话诊断 Agent 消费的完整确定性事实与对话上下文。"""
+
+    student_id: str
+    analytics: StudentAnalytics
+    unwatched_videos: tuple[VideoCatalogItem, ...] = ()
+    message: str | None = None
+    history: tuple[ChatTurn, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AnalyticsChatReply:
+    """学情对话诊断 Agent 的输出视图。"""
+
+    student_id: str
+    reply: str
+    generated_by: str
+    conversation_id: str | None = None
+    quick_questions: tuple[str, ...] = ()
+    analytics: StudentAnalytics | None = None
+
+
 __all__ = [
+    "AnalyticsChatContext",
+    "AnalyticsChatReply",
     "AnswerRecord",
     "ChapterDiagnosisEvidence",
+    "ChatTurn",
     "StudentAnalytics",
     "StudentLearningData",
     "StudentProfile",

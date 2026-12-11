@@ -5,17 +5,22 @@ from __future__ import annotations
 from datetime import datetime
 
 from contexts.learning_analytics.domain.models import (
+    AnalyticsChatContext,
     AnswerRecord,
+    StudentAnalytics,
     StudentLearningData,
+    StudentProfile,
     TrendPoint,
     VideoCatalogItem,
     VideoProgressRecord,
+    WeakPoint,
     WeakPointCandidate,
 )
 from contexts.learning_analytics.domain.rules import (
     aggregate_mastery_trend,
     build_chapter_diagnosis_evidence,
     build_fallback_advice,
+    build_fallback_chat_reply,
     build_student_profile,
     calculate_last_active_at,
     calculate_overall_accuracy,
@@ -353,3 +358,83 @@ def test_build_chapter_diagnosis_evidence_truncates_and_sorts_newest_wrong_answe
     assert evidence.unwatched_video_titles == ("1.2 未看完",)
     assert evidence.trend_direction == "declining"
     assert evidence.latest_answered_at == datetime(2026, 12, 8, 6, 0, 0)
+
+
+# ---------------------------------------------------------------- 对话式诊断确定性兜底
+
+
+def test_fallback_chat_reply_covers_empty_weak_priority_and_summary_branches() -> None:
+    empty_analytics = StudentAnalytics(
+        student_id="stu_empty",
+        profile=StudentProfile(0, 0, 0, None, None, None),
+        trend=(),
+        weak_points=(),
+    )
+    empty_reply = build_fallback_chat_reply(AnalyticsChatContext("stu_empty", empty_analytics))
+    assert "暂无课程学习与作答记录" in empty_reply
+
+    weak_analytics = StudentAnalytics(
+        student_id="stu_1001",
+        profile=StudentProfile(1, 2, 3, 0.5, 3.4, datetime(2026, 12, 9, 2, 0)),
+        trend=(),
+        weak_points=(WeakPoint("chap_002", "第 2 章 特征工程", 0.4, "建议回看 2.2 视频"),),
+    )
+    unwatched = (VideoCatalogItem("vid_03", "chap_002", "course_001", "2.2 特征缩放", 2),)
+
+    # 问薄弱点
+    weak_reply = build_fallback_chat_reply(
+        AnalyticsChatContext(
+            "stu_1001", weak_analytics, unwatched, message="重点分析薄弱项怎么补强"
+        )
+    )
+    assert "第 2 章 特征工程" in weak_reply
+    assert "40%" in weak_reply
+
+    # 问优先级/复习计划
+    prio_reply = build_fallback_chat_reply(
+        AnalyticsChatContext(
+            "stu_1001", weak_analytics, unwatched, message="帮我安排本周复习优先级"
+        )
+    )
+    assert "2.2 特征缩放" in prio_reply
+    assert "第 2 章 特征工程" in prio_reply
+
+    # 默认首屏总结（有薄弱项）
+    summary_reply = build_fallback_chat_reply(
+        AnalyticsChatContext("stu_1001", weak_analytics, unwatched, message=None)
+    )
+    assert "50%" in summary_reply
+    assert "主观题均分 3.4 分" in summary_reply
+
+    # 无薄弱项 + 有未看视频 / 全部掌握
+    good_analytics = StudentAnalytics(
+        student_id="stu_good",
+        profile=StudentProfile(1, 2, 3, 0.85, None, datetime(2026, 12, 9, 2, 0)),
+        trend=(),
+        weak_points=(),
+    )
+    assert "未发现正确率低于 60%" in build_fallback_chat_reply(
+        AnalyticsChatContext("stu_good", good_analytics, message="有哪些薄弱点")
+    )
+    assert "2.2 特征缩放" in build_fallback_chat_reply(
+        AnalyticsChatContext("stu_good", good_analytics, unwatched, message="总结")
+    )
+    assert "章节考试" in build_fallback_chat_reply(
+        AnalyticsChatContext("stu_good", good_analytics, (), message="总结")
+    )
+
+    # 仅看视频无作答
+    seed_analytics = StudentAnalytics(
+        student_id="stu_seed",
+        profile=StudentProfile(1, 1, 1, None, None, datetime(2026, 12, 9, 2, 0)),
+        trend=(),
+        weak_points=(),
+    )
+    assert "暂未产生已判分作答" in build_fallback_chat_reply(
+        AnalyticsChatContext("stu_seed", seed_analytics, (), message="帮我安排复习优先级")
+    ) or "建议按以下优先级" in build_fallback_chat_reply(
+        AnalyticsChatContext("stu_seed", seed_analytics, (), message="帮我安排复习优先级")
+    )
+    assert "暂未产生已判分作答" in build_fallback_chat_reply(
+        AnalyticsChatContext("stu_seed", seed_analytics, (), message=None)
+    )
