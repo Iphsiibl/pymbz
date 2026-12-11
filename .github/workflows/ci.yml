@@ -8,9 +8,11 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    # 卡死的测试不再占满 GitHub 默认的 6 小时上限
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: pip
@@ -18,17 +20,23 @@ jobs:
         run: pip install -r requirements-dev.txt
       - name: Dependency contracts (import-linter)
         run: lint-imports --no-logo
+      # 守卫：测试文件必须真的被 pytest 收集到。
+      # pytest 的 testpaths 只收根 tests/，测试放别处会被静默忽略，
+      # 只表现为「覆盖率不足」，看不出「测试根本没跑」（PR #105 就这么翻的车）。
+      - name: Guard every test file is collected
+        run: python scripts/check_test_collection.py
       - name: Tests with coverage gate
         run: pytest
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -47,7 +55,7 @@ jobs:
       group: mbz-deploy
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           # 打 bundle 需要完整历史（浅克隆打出来的 bundle 缺历史，服务器 fetch 会失败）
           fetch-depth: 0
