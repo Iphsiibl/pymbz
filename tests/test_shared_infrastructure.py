@@ -145,6 +145,9 @@ def test_database_url_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_default_database_url_points_to_data_dir(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    # 本地 .env 的占位 MYSQL_PASSWORD 会经 api.main 的 load_dotenv 泄入进程环境，
+    # 触发 url.py 的 MySQL 拼装优先级；测"默认回退 SQLite"必须把它一并隔离。
+    monkeypatch.delenv("MYSQL_PASSWORD", raising=False)
     assert db_session.get_database_url() == "sqlite:///./data/mbz.db"
 
 
