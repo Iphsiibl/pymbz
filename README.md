@@ -91,17 +91,20 @@ npm --prefix frontend run dev     # http://127.0.0.1:5173 ，/api 自动代理�
 
 ## 线上演示环境
 
-已用 Docker Compose（mysql + backend + nginx）部署在京东云 2 核 2G 服务器 `117.72.107.105`：
+已用 Docker Compose（mysql + backend + nginx）部署在京东云 2 核 2G 服务器 `117.72.107.105`，并通过 **Cloudflare Tunnel** 挂在子域上：
 
 | 看什么 | 地址 |
 |---|---|
-| 前端页面 | <http://117.72.107.105:8081/> |
-| 接口文档（Swagger UI） | <http://117.72.107.105:8081/docs> |
-| 健康检查 | <http://117.72.107.105:8081/api/v1/health> |
+| 前端页面（公网，推荐） | <https://demo.youranfeng.cn/> |
+| 接口文档（Swagger UI） | <https://demo.youranfeng.cn/docs> |
+| 健康检查 | <https://demo.youranfeng.cn/api/v1/health> |
+| 前端页面（直连服务器） | <http://117.72.107.105:8081/> |
 
-- **访问前提**：云上安全组需放行 TCP `8081`。没放行时走 SSH 隧道：`ssh -L 8081:127.0.0.1:8081 root@117.72.107.105`，然后开 <http://127.0.0.1:8081/>。
+- **公网地址怎么来的**：`demo.youranfeng.cn` 在 Cloudflare 里配成 CNAME 指向隧道（`<隧道ID>.cfargotunnel.com`，橙云代理），服务器上 `cloudflared` systemd 服务把请求回源到 `127.0.0.1:8081`。好处：不用备案、不用开 8081 公网端口、源站 IP 对外不可见。
+- **直连地址的前提**：云上安全组需放行 TCP `8081`。没放行时走 SSH 隧道：`ssh -L 8081:127.0.0.1:8081 root@117.72.107.105`，然后开 <http://127.0.0.1:8081/>。
+- **主域还没备案**：`http://youranfeng.cn/` 会被京东云以「未备案」拦截（403），所以演示地址走 `demo` 子域；备案下来后主域即可正常使用。
 - **当前状态**：前端页面能正常打开，但业务数据是 mock（`frontend/src/api/*.js` 里 `USE_MOCK = true`）；后端业务接口（practice / teaching / sales / analytics）尚未开放，现在只有 `/api/v1/health` 可用。
-- **怎么更新**：合并 PR 到 `main` 后 GitHub Actions 自动跑 CI 并部署到服务器（`git pull` + `docker compose up -d --build` + 健康检查）。细节见 `docs/部署手册.md` §8。
+- **怎么更新**：合并 PR 到 `main` 后 GitHub Actions 自动跑 CI 并部署到服务器（代码走 git bundle、前端产物走 scp、`docker compose up -d --build` + 重建 nginx 容器 + 健康检查）。细节见 `docs/部署手册.md` §8。
 
 ---
 

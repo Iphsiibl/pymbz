@@ -75,6 +75,22 @@ jobs:
           git bundle verify deploy.bundle
           ls -lh deploy.bundle
 
+      - name: 清空服务器上的旧前端产物
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          fingerprint: ${{ vars.SSH_FINGERPRINT }}
+          # dist 是 nginx 容器的 bind mount 源目录：整体替换会让旧容器仍指向
+          # 已被删除的 inode（页面停在旧版本）。这里先清空重建，下面的
+          # --force-recreate nginx 再让挂载重新绑定一次。
+          script: |
+            set -e
+            rm -rf /opt/mbz/frontend/dist
+            mkdir -p /opt/mbz/frontend/dist
+
       - name: 上传前端 dist 到服务器
         uses: appleboy/scp-action@v1.0.0
         with:
@@ -122,6 +138,9 @@ jobs:
             echo "代码已更新到 $(git rev-parse --short HEAD)"
             # 全量重建：compose 文件或 nginx 配置改动也要生效（只重建 backend 会漏掉）
             docker compose up -d --build
+            # 前端 dist 是 bind mount：产物目录被替换后旧容器还指着已删除的 inode，
+            # 页面会一直停在旧版本。强制重建 nginx 让挂载重新绑定到当前目录。
+            docker compose up -d --force-recreate nginx
             docker image prune -f
             # 后端要等 MySQL 就绪 + alembic 迁移，轮询健康检查
             for i in $(seq 1 30); do
