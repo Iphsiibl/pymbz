@@ -279,6 +279,10 @@ docs/接口清单.xlsx
 # .importlinter                （依赖契约）
 # .env.example                 （若创建，作为 .env 的模板提交）
 # alembic/versions/            （迁移脚本，已就绪）
+# 上面的 `data/` 规则本意是忽略仓库根的运行时数据目录（数据库、参考站点副本），
+# 但它会连 `scripts/data/` 一起忽略——那里的四页课程快照是 `scripts/seed.py` 的
+# 唯一数据源（主页 32 门课程），必须进仓库，所以在这里显式放行。
+!scripts/data/
 
 # 部署时从 CI runner 传下来的代码包（用完即删）
 deploy.bundle
