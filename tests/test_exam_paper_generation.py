@@ -14,11 +14,18 @@ SP-01 题量映射 `plan_counts`（需求书 FR-014 :428、FR-015 :432）：
 
 from __future__ import annotations
 
+import re
+import time
+from typing import Any
+
 import pytest
 
 from contexts.exam_paper_generation.domain.blanking import blank_code, count_blanks
 from contexts.exam_paper_generation.domain.planning import allocate_counts, plan_counts
-from shared.common.exception import ValidationError
+from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
+from contexts.self_practice.domain.ports import CHAPTER_EXAM_PLAN, QuestionPlan, VideoContent
+from shared.common.enums import QuestionType
+from shared.common.exception import LLMUnavailableError, ValidationError
 
 
 @pytest.mark.parametrize(
@@ -236,3 +243,257 @@ def test_allocate_counts_is_deterministic_on_ties() -> None:
     second = allocate_counts(plan=plan, lengths=lengths)
     assert first == second
     assert first["vid_a"].scenario == 1  # 字典序最小者拿场景题
+
+
+# ------------------------------------------------------------------ SP-10 出题适配器
+
+_VIDEO_MARK = re.compile(r"\[(vid_[a-z0-9]+)\]")
+
+
+def _video_of(prompt: str) -> str:
+    match = _VIDEO_MARK.search(prompt)
+    return match.group(1) if match else ""
+
+
+def _video(video_id: str, *, with_code: bool = False) -> VideoContent:
+    """构造带 video_id 标记的课件；`with_code` 时附带 >=15 行代码块。"""
+    body = f"[{video_id}] " + "机器学习是让程序从数据中学习规律的方法。" * 20
+    if with_code:
+        lines = "\n".join(f"    step_{i} = value * {i}" for i in range(18))
+        body += f"\n\n```python\ndef demo(value):\n{lines}\n    return step_17\n```"
+    return VideoContent(video_id=video_id, content=body)
+
+
+def _indefinite_item() -> dict[str, Any]:
+    return {
+        "type": "indefinite",
+        "stem": "下列哪些属于监督学习？",
+        "options": [
+            {"label": "A", "text": "分类"},
+            {"label": "B", "text": "聚类"},
+            {"label": "C", "text": "回归"},
+            {"label": "D", "text": "降维"},
+        ],
+        "answer": [0, 2],
+        "explanation": "分类与回归都有标签",
+    }
+
+
+def _essay_item() -> dict[str, Any]:
+    return {"type": "essay", "stem": "简述过拟合的成因", "points": ["容量过大", "数据不足"]}
+
+
+def _code_item() -> dict[str, Any]:
+    return {
+        "type": "code",
+        "stem": "补全下列代码",
+        "code": "n = len(arr)\ntotal = 0\nprint(total)\n",
+        "blanks": 1,
+    }
+
+
+def _scenario_item() -> dict[str, Any]:
+    return {
+        "type": "scenario",
+        "scenario": "训练集准确率 99%、测试集 62%",
+        "stem": "请给出判断与处理思路",
+        "points": ["先判断过拟合", "再考虑正则化"],
+    }
+
+
+class _StubLLM:
+    """按 prompt 里的 video_id 标记决定行为，**不依赖调用顺序**（并行安全）。
+
+    `FakeLLMAdapter` 的 `responses` 按调用次数取，并行下会乱序，
+    所以并行与失败隔离测试用这个替身。
+    """
+
+    def __init__(
+        self,
+        *,
+        fail_videos: frozenset[str] = frozenset(),
+        items: list[dict[str, Any]] | None = None,
+        payload_by_video: dict[str, Any] | None = None,
+        slow_videos: frozenset[str] = frozenset(),
+        slow_seconds: float = 0.3,
+    ) -> None:
+        self._fail = set(fail_videos)
+        self._items = [_indefinite_item()] if items is None else items
+        self._payload_by_video = payload_by_video or {}
+        self._slow = set(slow_videos)
+        self._slow_seconds = slow_seconds
+        self.prompts: list[str] = []
+
+    def complete_json(
+        self,
+        prompt: str,
+        *,
+        schema: dict[str, Any] | None = None,
+        system: str | None = None,
+    ) -> dict[str, Any]:
+        video_id = _video_of(prompt)
+        self.prompts.append(prompt)
+        if video_id in self._slow:
+            time.sleep(self._slow_seconds)
+        if video_id in self._fail:
+            raise LLMUnavailableError("模拟该视频 LLM 不可用")
+        if video_id in self._payload_by_video:
+            return self._payload_by_video[video_id]
+        return {"questions": list(self._items)}
+
+
+def _generator(llm: _StubLLM, **kwargs: Any) -> LLMQuestionGenerator:
+    return LLMQuestionGenerator(llm=llm, **kwargs)  # type: ignore[arg-type]
+
+
+def test_plan_counts_delegates_to_domain() -> None:
+    plan = _generator(_StubLLM()).plan_counts(content_length=5172, has_code_block=False)
+    assert (plan.indefinite, plan.essay, plan.code, plan.scenario) == (15, 5, 0, 1)
+
+
+def test_generate_by_video_returns_empty_for_no_videos() -> None:
+    generator = _generator(_StubLLM())
+    assert generator.generate_by_video(video_contents=[], plan=QuestionPlan(1, 0, 0, 0)) == []
+
+
+def test_generate_by_video_sets_source_video_id() -> None:
+    llm = _StubLLM()
+    generator = _generator(llm)
+    contents = [_video("vid_01"), _video("vid_02")]
+    questions = generator.generate_by_video(
+        video_contents=contents, plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0)
+    )
+    assert len(llm.prompts) == 2
+    assert {question.video_id for question in questions} == {"vid_01", "vid_02"}
+
+
+def test_single_video_failure_does_not_block_others() -> None:
+    llm = _StubLLM(fail_videos=frozenset({"vid_02"}))
+    contents = [_video("vid_01"), _video("vid_02")]
+    questions = _generator(llm).generate_by_video(
+        video_contents=contents, plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0)
+    )
+    assert questions
+    assert {question.video_id for question in questions} == {"vid_01"}
+
+
+def test_slow_video_times_out_without_blocking_others() -> None:
+    llm = _StubLLM(slow_videos=frozenset({"vid_02"}), slow_seconds=0.3)
+    contents = [_video("vid_01"), _video("vid_02")]
+    questions = _generator(llm, timeout=0.05).generate_by_video(
+        video_contents=contents, plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0)
+    )
+    assert {question.video_id for question in questions} == {"vid_01"}
+
+
+def test_malformed_payload_fails_only_that_video() -> None:
+    llm = _StubLLM(payload_by_video={"vid_02": {"unexpected": True}})
+    contents = [_video("vid_01"), _video("vid_02")]
+    questions = _generator(llm).generate_by_video(
+        video_contents=contents, plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0)
+    )
+    assert {question.video_id for question in questions} == {"vid_01"}
+
+
+def test_invalid_question_is_dropped_not_fatal() -> None:
+    llm = _StubLLM(items=[_indefinite_item(), {"type": "indefinite", "stem": "缺选项"}])
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 1
+    assert questions[0].content["stem"] == "下列哪些属于监督学习？"
+
+
+@pytest.mark.parametrize(
+    "bad_item",
+    [
+        {"type": "unknown", "stem": "未知题型"},
+        {"stem": "缺 type"},
+        "不是对象",
+        {"type": "essay", "stem": "缺 points"},
+        {"type": "indefinite", "stem": "选项数不对", "options": [], "answer": [0]},
+        {
+            "type": "indefinite",
+            "stem": "下标越界",
+            "options": _indefinite_item()["options"],
+            "answer": [9],
+        },
+        {"type": "code", "stem": "已含占位符", "code": "n = ___(1)___"},
+        {"type": "code", "stem": "挖空数越界", "code": "n = len(arr)", "blanks": 9},
+    ],
+)
+def test_invalid_items_are_dropped(bad_item: Any) -> None:
+    llm = _StubLLM(items=[_indefinite_item(), bad_item])
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 1
+
+
+def test_indefinite_shape_matches_contract() -> None:
+    llm = _StubLLM(items=[_indefinite_item()])
+    question = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )[0]
+    assert question.question_type is QuestionType.INDEFINITE
+    assert [option["label"] for option in question.content["options"]] == ["A", "B", "C", "D"]
+    assert question.reference_answer == {"answer": [0, 2]}
+    assert question.explanation == "分类与回归都有标签"
+
+
+def test_essay_and_scenario_shapes() -> None:
+    llm = _StubLLM(items=[_essay_item(), _scenario_item()])
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=0, essay=2, code=0, scenario=0),
+    )
+    by_type = {question.question_type: question for question in questions}
+    assert by_type[QuestionType.ESSAY].content == {"stem": "简述过拟合的成因"}
+    assert by_type[QuestionType.ESSAY].reference_answer == {"points": ["容量过大", "数据不足"]}
+    assert by_type[QuestionType.SCENARIO].content == {
+        "scenario": "训练集准确率 99%、测试集 62%",
+        "stem": "请给出判断与处理思路",
+    }
+
+
+def test_code_question_is_blanked_by_domain() -> None:
+    llm = _StubLLM(items=[_code_item()])
+    question = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01", with_code=True)],
+        plan=QuestionPlan(indefinite=0, essay=0, code=1, scenario=0),
+    )[0]
+    assert question.question_type is QuestionType.CODE
+    assert question.content["blanks"] == 1
+    assert count_blanks(question.content["code"]) == 1
+    assert question.reference_answer == {"answer": ["len(arr)"]}
+
+
+def test_question_ids_are_unique() -> None:
+    llm = _StubLLM(items=[_indefinite_item(), _indefinite_item()])
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 2
+    assert len({question.question_id for question in questions}) == 2
+
+
+def test_video_with_zero_share_is_not_called() -> None:
+    llm = _StubLLM()
+    long_video = VideoContent(video_id="vid_long", content="[vid_long] " + "讲解内容。" * 500)
+    short_video = VideoContent(video_id="vid_short", content="[vid_short] 短")
+    questions = _generator(llm).generate_by_video(
+        video_contents=[long_video, short_video],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert len(llm.prompts) == 1
+    assert _video_of(llm.prompts[0]) == "vid_long"
+    assert {question.video_id for question in questions} == {"vid_long"}
+
+
+def test_generate_chapter_exam_not_implemented_yet() -> None:
+    with pytest.raises(NotImplementedError):
+        _generator(_StubLLM()).generate_chapter_exam(summaries=[], plan=CHAPTER_EXAM_PLAN)
