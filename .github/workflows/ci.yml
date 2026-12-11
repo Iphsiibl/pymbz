@@ -52,27 +52,46 @@ jobs:
           npm run build
 
       - name: 上传前端 dist 到服务器
-        uses: appleboy/scp-action@v0.1.7
+        uses: appleboy/scp-action@v1.0.0
         with:
           host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
+          # 仓库变量 SSH_FINGERPRINT（服务器主机公钥指纹）：设了就校验，防中间人
+          fingerprint: ${{ vars.SSH_FINGERPRINT }}
           source: "frontend/dist"
           target: /opt/mbz/frontend
           strip_components: 1
           overwrite: true
 
-      - name: 服务器拉代码并重建后端
-        uses: appleboy/ssh-action@v1.2.2
+      - name: 服务器拉代码并重建容器
+        uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
+          fingerprint: ${{ vars.SSH_FINGERPRINT }}
           script: |
             set -e
             cd /opt/mbz
+            # .env 被 .gitignore（不入库），缺失就直接失败，避免起一堆坏容器
+            test -f .env || { echo "::error::服务器缺少 /opt/mbz/.env"; exit 1; }
             git pull --ff-only origin main
-            docker compose up -d --build backend
+            # 全量重建：compose 文件或 nginx 配置改动也要生效（只重建 backend 会漏掉）
+            docker compose up -d --build
             docker image prune -f
-            curl -fsS http://127.0.0.1/api/v1/health
-            echo "部署完成，健康检查通过"
+            # 后端要等 MySQL 就绪 + alembic 迁移，轮询健康检查
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:8081/api/v1/health; then
+                echo ""
+                echo "部署完成，健康检查通过"
+                exit 0
+              fi
+              echo "等待后端就绪 ($i/30)..."
+              sleep 5
+            done
+            echo "::error::健康检查 150 秒内未通过"
+            docker compose logs backend --tail 50
+            exit 1

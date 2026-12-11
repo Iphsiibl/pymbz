@@ -133,6 +133,10 @@ def seed() -> None:
                 description="分组项目联调用示例课程",
             )
         )
+        # 按依赖顺序 flush：模型里只声明了 FK、没有 ORM relationship，
+        # SQLAlchemy 不保证插入顺序；SQLite 默认不校验外键看不出来，
+        # MySQL/InnoDB 会直接报 "Cannot add or update a child row"。
+        session.flush()
         session.add(
             Chapter(
                 chapter_id=CHAPTER_ID,
@@ -143,8 +147,10 @@ def seed() -> None:
                 sort_order=1,
             )
         )
+        session.flush()
         videos = build_videos()
         session.add_all(videos)
+        session.flush()
         now = utc_now_naive()
         session.add_all(
             [
