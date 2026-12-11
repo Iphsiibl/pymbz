@@ -1,0 +1,191 @@
+# self_practice · 自主练习 / 章节考试（组员 1）
+
+把「学生勾选视频 → 出题 → 作答 → 判分 → 回顾」串成一条闭环，并额外支持固定 20/5/1/1 的章节考试。
+出题与批改分别委托给两个生产者上下文，本模块只做编排、落库与接口。
+
+| | |
+|---|---|
+| 后端范围 | `contexts/self_practice/`（四层）+ `contexts/exam_paper_generation/`（两层）+ `contexts/exam_grading/`（两层） |
+| 需求依据 | FR-010~FR-021、FR-036~FR-040、§15.1.1~§15.1.4 |
+| 验收 | ACC-007~ACC-010、ACC-011~ACC-013、ACC-015~ACC-017 |
+| 冻结契约 | `domain/ports.py`（签名不改）、`docs/契约/API契约.md` §2.7~§2.11 |
+
+## 1. 范围
+
+**做**
+
+- 4 个 REST 接口：`generate` / `chapter-exam` / `grade` / `{practiceId}`
+- LangGraph 状态机：出题与判分两条流程共用一张图，`interrupt()` 等作答
+- 三张表的读写：`practice_session` / `practice_question` / `practice_answer`
+- 每日限额、防作弊脱敏、批改异常转人工
+
+**不做（已裁量）**
+
+| 项 | 原因 |
+|---|---|
+| `GET /practice/available-videos` | 平台已有课程列表接口（规划 §1.2） |
+| `GET /practice/history` | 历史列表本轮不做；回顾按 `practiceId` 查 |
+| 真实鉴权 | v1.0 学员端无鉴权，仅预留 `token` / `studentId`（决策 P-04） |
+| 前端页面 | `frontend/src/views/practice|exam/` 仍为占位，未接入 |
+| 每日限额之外的频率控制 | 仅按自然日计数（FR-040） |
+
+## 2. 分层结构
+
+```text
+contexts/self_practice/
+  domain/                 # 纯规则，不依赖任何 infrastructure
+    ports.py              # ★ 冻结：QuestionGenerationPort / GradingPort + 值对象
+    repositories.py       # PracticeRepository Protocol + SessionRecord / QuestionRecord / AnswerRecord
+  application/            # 编排，只依赖 domain + shared.common
+    state.py              # PracticeState（TypedDict）
+    graph.py              # PracticeGraph：9 节点 + 条件边 + 中断/恢复
+  infrastructure/         # 技术实现
+    practice_repository.py# SQLAlchemy 实现三张表读写
+  interface/              # 对外入口
+    auth.py               # token 预留（不校验）
+    dependencies.py       # 唯一装配点：注入两个生产者 + checkpointer
+    schemas.py            # Pydantic 请求模型（camelCase）
+    routes.py             # 4 个接口，一律 return ok(...)
+    dev_app.py            # 独立 FastAPI（8001），不 import api/
+
+contexts/exam_paper_generation/   # 生产者（两层）
+  domain/  planning.py / blanking.py / prompts.py
+  infrastructure/ generator.py    # 并行出题 + 失败隔离 + 补题 + 非 JSON 丢弃
+
+contexts/exam_grading/            # 生产者（两层）
+  domain/  grading.py / prompts.py
+  infrastructure/ grader.py       # 确定性判分 + LLM 批改 + 转人工
+```
+
+**依赖方向**（`.importlinter` 强制，5 条契约）
+
+```text
+interface → (application, infrastructure) → domain
+生产者 infrastructure → 生产者 domain
+生产者只允许额外依赖 shared + contexts.self_practice.domain.ports
+self_practice 不得 import 生产者；装配只在 interface/dependencies.py
+```
+
+## 3. 端口
+
+| 端口 | 定义位置 | 实现 | 要点 |
+|---|---|---|---|
+| `QuestionGenerationPort` | `domain/ports.py`（冻结） | `exam_paper_generation.infrastructure.generator.LLMQuestionGenerator` | 按视频并行、失败隔离、缺额补题、每道题 `video_id` 指来源视频 |
+| `GradingPort` | `domain/ports.py`（冻结） | `exam_grading.infrastructure.grader.LLMAnswerGrader` | 不定项/代码填空不调 LLM；论述/场景走 LLM；异常抛 `LLMUnavailableError` |
+| `PracticeRepository` | `domain/repositories.py` | `infrastructure.practice_repository.SqlPracticeRepository` | 三表读写 + 中国自然日限额 + `commit()` 事务提交 |
+
+`generate_chapter_exam` 复用并行出题实现，章节考试题的 `video_id` 统一为 `None`。
+
+## 4. API 端点
+
+前缀 `/api/v1/practice`，响应统一 `{code, message, data}`，字段 camelCase。
+
+| 方法 | 路径 | 说明 | 主要错误码 |
+|---|---|---|---|
+| POST | `/generate` | 发起自主练习，返回 `practiceId` + 脱敏题目 + `warnings` | 10001、20001、20004 |
+| POST | `/chapter-exam` | 发起章节考试（固定 20/5/1/1） | 10001、20001、20005 |
+| POST | `/grade` | 提交作答，返回汇总 + `results`（含答案与解析） | 20002、20003、20006 |
+| GET | `/{practiceId}` | 回顾；未提交不返回答案与解析 | 20002 |
+
+错误码定义在 `shared/common/exception/codes.py`，本模块只用既有编号。
+
+## 5. 数据表（只读模型，不改）
+
+| 表 | 写入时机 | 关键字段 |
+|---|---|---|
+| `practice_session` | `persist_questions` 建 1 条；`persist_answers` 更新 | `practice_id`、`student_id`、`session_type`、`video_ids`、`status`、`total_score`、`full_score`、`submitted_at` |
+| `practice_question` | `persist_questions` 批量插入 | `question_id`、`practice_id`、`video_id`、`question_type`、`content`、`reference_answer`、`explanation` |
+| `practice_answer` | `persist_answers` 批量插入 | `answer_id`、`practice_id`、`question_id`、`answer_content`、`is_correct`、`score`、`feedback` |
+
+表模型在 `shared/infrastructure/db/models.py`，本模块不修改。
+
+## 6. 关键规则
+
+| 规则 | 口径 | 依据 |
+|---|---|---|
+| 题量映射 | `<1500 → 10+3`；`1500–4000 → 12+4`；`>4000 → 15+5` | FR-014 |
+| 代码填空 | 仅当任一视频含 ≥15 行代码块，否则静默跳过 | FR-015 |
+| 场景分析 | 恒 1 道 | FR-015 |
+| 章节考试 | 固定 20 不定项 + 5 论述 + 1 代码 + 1 场景 | FR-037 |
+| 字数口径 | `string_util.count_chars` / `has_long_code_block` | 端口契约 §3 |
+| 出题上下文 | 后端从 `video.content_md` 读，组装 `VideoContent` | 决策 D-18 |
+| 多视频 | 并行出题、无单视频保底、失败隔离、缺额补题 | 决策 D-17 |
+| 每日限额 | 练习 2 次 / 考试 1 次，独立计数，中国自然日，校验在 LLM 之前 | FR-040 |
+| 判分 | 不定项集合相等；代码逐空 strip 后严格相等；主观题 LLM | FR-019 |
+| 计分 | 口径 A：每题 1 分；转人工不计入 `fullScore` | API 契约 §2.8 |
+| 防作弊 | `generate` / `chapter-exam` / 未提交回顾不返回 `referenceAnswer` / `explanation` | API 契约 §2.7、§2.11 |
+| 非 JSON | `complete_json` 内重试一次；仍失败丢弃该批题并记日志 | 需求书 :784 |
+| 批改异常 | 该题 `isCorrect=null`、`score=null` 转人工，不阻塞其它题 | 需求书 :785 |
+
+## 7. 状态机
+
+9 节点，两条流程共用一张图：
+
+```text
+generate: START → prepare → plan → generate → persist_questions → await_answer(interrupt)
+grade   : START → collect_answers → grade → persist_answers → summarize → END
+```
+
+- `thread_id = practiceId`，`grade` 用 `Command(resume=...)` 从断点恢复。
+- `persist_questions` 之后清空 `contents` / `summaries` / `questions` / `plan`，题目从 DB 读回，checkpoint 只留轻量字段。
+- `results` 在 state 中存 dict（不存 dataclass），避免 checkpoint 反序列化自定义类型。
+- 入口幂等：已提交会话再次 `grade` 返回 20003。
+
+## 8. 运行与测试
+
+```bash
+# 依赖（项目根）
+.venv/bin/python -m pip install -r requirements-dev.txt
+
+# 独立开发服务（不 import api/）
+.venv/bin/uvicorn contexts.self_practice.interface.dev_app:app --port 8001 --reload
+
+# 测试
+.venv/bin/python -m pytest
+.venv/bin/lint-imports
+```
+
+**环境变量**
+
+| 变量 | 说明 | 默认 |
+|---|---|---|
+| `DATABASE_URL` | 业务库 | `sqlite:///./data/mbz.db` |
+| `LLM_PROVIDER` | `fake` / `real` | `fake` |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 真实 LLM（`real` 时必填，密钥只走环境变量） | — |
+| `LLM_RESPONSE_FORMAT` | `json_object` 开服务端 JSON 模式 | 空 |
+| `MBZ_CHECKPOINT_DB` | LangGraph checkpoint 文件 | `data/mbz_checkpoint.db` |
+
+**checkpoint**：`SqliteSaver` + WAL，按路径缓存连接，支持多 worker 共用；目录不存在时自动创建。
+
+**交付联调**：`data/mbz_sample_videos.json` + `scripts/e2e/practice_e2e.py`（`seed` / `run`），可用真实 LLM 跑完整链路。
+
+## 9. 已知限制
+
+| 项 | 影响 | 处理 |
+|---|---|---|
+| 无 `history` 接口 | 换设备后前端拿不到 `practiceId` 列表，无法自行恢复历史 | 已知 `practiceId` 时回顾可用；要列表需补接口 |
+| 无 `available-videos` 接口 | 前端需从平台课程接口取视频列表 | 平台已有该能力 |
+| 无真实鉴权 | 知道 `practiceId` 即可查看作答与答案 | v1.0 决策 P-04；接入前不要公网开放 |
+| `courseDocument` 覆盖未实现 | 契约 §2.7 的“传了则覆盖”不生效 | 与决策 D-18 口径冲突，待组长拍板 |
+| 前端两页未接入 | `PracticeView.vue` / `ExamView.vue` 仍是占位，`practice.js` 仍 `USE_MOCK=true` | 本轮不做 |
+| 生产路由未聚合 | `api/routes/practice.py` 仍是空 router，生产入口 404 | 组长取消两行注释 |
+| 单视频超时按整批丢弃 | 一次 LLM 调用生成多题，JSON 失败时整批丢弃 | 契约允许；日志区分“非 JSON” |
+
+## 10. 文件索引
+
+| 文件 | 职责 |
+|---|---|
+| `domain/ports.py` | 冻结端口与值对象（`Question` / `GradeResult` / `QuestionPlan` / `VideoContent` / `VideoSummary`） |
+| `domain/repositories.py` | 仓储 Protocol 与只读投影 |
+| `application/state.py` | `PracticeState` 定义与瘦身约定 |
+| `application/graph.py` | 9 节点、条件边、中断/恢复、判分与汇总 |
+| `infrastructure/practice_repository.py` | 三表读写、限额统计、事务提交 |
+| `interface/dependencies.py` | 装配生产者与 checkpointer（唯一跨上下文 import 点） |
+| `interface/routes.py` | 4 个接口与响应脱敏/回填 |
+| `interface/schemas.py` | 请求模型 |
+| `interface/auth.py` | token 预留 |
+| `interface/dev_app.py` | 独立开发服务 |
+| `接口对接文档.md` | 面向前端的接口与流程说明 |
+| `开发规划.md` | 范围、Issue 映射、风险与工作日志 |
+
+**相关契约**：`docs/契约/端口契约.md`、`docs/契约/API契约.md`、`docs/决策记录.md`（D-01、D-02、D-03、D-04、D-17、D-18）。
