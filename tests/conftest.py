@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 
 # 必须在导入 shared.infrastructure.db.session 之前设置（engine 在导入时创建）
-os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
-os.environ.setdefault("LLM_PROVIDER", "fake")
+# 强制覆盖（而非 setdefault）：单测/CI 永远 sqlite 内存库 + Fake LLM，
+# 不受 shell 里 export 的 DATABASE_URL / LLM_PROVIDER 影响（审查报告 R6/S2）。
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["LLM_PROVIDER"] = "fake"
 
 import pytest  # noqa: E402
 from fastapi import FastAPI  # noqa: E402

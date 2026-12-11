@@ -59,6 +59,18 @@ def test_json_util_strips_code_fence() -> None:
     assert json_util.loads('```json\n{"a": 1}\n```') == {"a": 1}
 
 
+def test_json_util_parses_prose_after_fence() -> None:
+    """审查报告 S1：实测 GLM 会在闭合围栏后追加「（注：…）」，loads 必须拦住。"""
+    raw = '```json\n{"a": 1}\n```\n（注：这是按您的要求修改后的 JSON 内容。事实上，中国的首都是北京。）'
+    assert json_util.loads(raw) == {"a": 1}
+
+
+def test_json_util_parses_prose_around_fence() -> None:
+    """围栏前后都夹说明文字时，回退提取第一个围栏块内原文。"""
+    raw = '好的，结果如下：\n```json\n{"answer": "上海"}\n```\n以上。'
+    assert json_util.loads(raw) == {"answer": "上海"}
+
+
 def test_json_util_raises_on_invalid() -> None:
     with pytest.raises(json_util.JsonParseError):
         json_util.loads("这不是 JSON")
