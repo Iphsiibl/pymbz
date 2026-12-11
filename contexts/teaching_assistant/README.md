@@ -81,8 +81,8 @@ TA_VECTOR_DIR=~/.pymbz/vector_store  # 向量库目录(仓库外,可覆盖;旧 d
 #     HF_ENDPOINT=https://hf-mirror.com TA_EMBEDDING_BACKEND=local .venv/Scripts/python.exe -c \
 #       "from contexts.teaching_assistant.infrastructure.vector_store import LocalVectorStore as S; from contexts.teaching_assistant.infrastructure.local_embedding import LocalEmbedding; S(embedder=LocalEmbedding()).rebuild()"
 
-# 4) 测试
-.venv/Scripts/python.exe -m pytest contexts/teaching_assistant/tests -q
+# 4) 测试（测试放在根 tests/ 下，pytest 的 testpaths 只收集那里）
+.venv/Scripts/python.exe -m pytest tests/teaching_assistant -q
 ```
 
 ## 切块方案评测结论（见 data/chunking_eval_report.json）
