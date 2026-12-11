@@ -67,6 +67,15 @@ jobs:
           git bundle verify deploy.bundle
           ls -lh deploy.bundle
 
+      # appleboy/scp-action 与 appleboy/ssh-action 的版本说明（2026-12-11 核实）：
+      #   - scp-action 最新稳定版是 v1.0.0（2025-04-27），当前大版本就是 v1，没有 v2；
+      #     移动标签 v1 与 v1.0.0 指向同一个 commit，切到 v1 没有实质变化且失去可复现性。
+      #   - ssh-action 最新稳定版是 v1.2.5（2026-01-28），同样没有 v2；v1 标签与 v1.2.5 同 commit。
+      #   - 两个都是 composite action（runs.using: composite），不使用 Node 运行时，
+      #     所以不会触发 GitHub 的 Node 20 弃用警告，无需为 Node 24 而动它们。
+      #   - 本文用到的输入（host / port / username / key / fingerprint / source / target /
+      #     strip_components / overwrite / script）在两个版本的 action.yml 里都存在且语义未变。
+      # 结论：这里已经是当前稳定大版本的最新发布，暂无可升级目标，保持不动。
       - name: 上传前端 dist 到服务器
         uses: appleboy/scp-action@v1.0.0
         with:
