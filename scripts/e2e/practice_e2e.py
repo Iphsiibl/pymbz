@@ -33,16 +33,21 @@ from typing import Any
 import httpx
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA_FILE = ROOT / "data" / "mbz_sample_videos.json"
+# 优先本地可覆盖副本（data/ 已 gitignore），没有再回退仓库内置副本
+DATA_CANDIDATES = (
+    ROOT / "data" / "mbz_sample_videos.json",
+    ROOT / "scripts" / "e2e" / "fixtures" / "mbz_sample_videos.json",
+)
 HOST = "127.0.0.1"
 PORT = 8001
 BASE = f"http://{HOST}:{PORT}/api/v1"
 
 
 def _load_sample() -> dict[str, Any]:
-    if not DATA_FILE.exists():
-        raise SystemExit(f"缺少数据集：{DATA_FILE}")
-    return json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    for path in DATA_CANDIDATES:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    raise SystemExit(f"缺少数据集：{DATA_CANDIDATES[0]} 或 {DATA_CANDIDATES[1]}")
 
 
 def seed() -> None:
