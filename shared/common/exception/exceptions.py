@@ -57,6 +57,17 @@ class LLMUnavailableError(AppError):
     message = "智能服务暂时不可用，请稍后重试"
 
 
+class AuthError(AppError):
+    """演示登录失败（账号或口令不对）。
+
+    演示登录**不是安全方案**：没有密码哈希、没有 JWT，口令是明文常量。
+    """
+
+    code = ErrorCode.AUTH_INVALID_CREDENTIALS
+    http_status = 401
+    message = "账号或密码不正确"
+
+
 class LLMInvalidJsonError(AppError):
     """LLM 输出非 JSON 且重试后仍失败（需求书 :784）。"""
 

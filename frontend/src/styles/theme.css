@@ -1,0 +1,59 @@
+/*
+ * 码帮智 · 设计变量（组长维护）
+ *
+ * 视觉基准：docs/设计稿/home-mockup.jpg 与 login-mockup.jpg（H3 生成的首页 / 登录页效果图）。
+ * 品牌色取「深墨绿 + 暖砂金 + 米白」，自然优雅、不抢内容。
+ */
+
+:root {
+  /* 品牌色 */
+  --mbz-brand: #0e5a54;
+  --mbz-brand-dark: #0a4340;
+  --mbz-brand-soft: #e7f0ee;
+  --mbz-sand: #c9a96a;
+  --mbz-sand-soft: #f3ead9;
+
+  /* 中性色 */
+  --mbz-bg: #f7f6f2;
+  --mbz-surface: #ffffff;
+  --mbz-ink: #1e2b29;
+  --mbz-muted: #6b7a77;
+  --mbz-line: #e8e4da;
+
+  /* 形状与阴影 */
+  --mbz-radius-lg: 20px;
+  --mbz-radius-md: 14px;
+  --mbz-radius-sm: 10px;
+  --mbz-shadow-sm: 0 6px 18px rgba(16, 40, 38, 0.06);
+  --mbz-shadow-md: 0 14px 40px rgba(16, 40, 38, 0.1);
+
+  /* Element Plus 主题色对齐品牌色 */
+  --el-color-primary: #0e5a54;
+  --el-color-primary-light-3: #558b88;
+  --el-color-primary-light-5: #86aca9;
+  --el-color-primary-light-7: #b8cfcb;
+  --el-color-primary-light-8: #d1e1de;
+  --el-color-primary-light-9: #eaf3f1;
+  --el-color-primary-dark-2: #0b4843;
+  --el-border-radius-base: 10px;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--mbz-bg);
+  color: var(--mbz-ink);
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue', Arial,
+    system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}

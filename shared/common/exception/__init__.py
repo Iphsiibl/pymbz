@@ -3,6 +3,7 @@
 from shared.common.exception.codes import ErrorCode
 from shared.common.exception.exceptions import (
     AppError,
+    AuthError,
     ConflictError,
     DailyLimitExceededError,
     LLMInvalidJsonError,
@@ -13,6 +14,7 @@ from shared.common.exception.exceptions import (
 
 __all__ = [
     "AppError",
+    "AuthError",
     "ConflictError",
     "DailyLimitExceededError",
     "ErrorCode",

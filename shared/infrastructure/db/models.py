@@ -67,6 +67,15 @@ class Course(Base):
     subject_level1: Mapped[str | None] = mapped_column(String(100))  # 一级分类
     subject_level2: Mapped[str | None] = mapped_column(String(100))  # 二级分类
     description: Mapped[str | None] = mapped_column(Text)
+    # [补充] 首页课程卡片要封面：存静态资源相对路径（如 /covers/ai-ml.jpg），前端直接用。
+    cover_url: Mapped[str | None] = mapped_column(String(500))
+    # [补充] 上游课程快照字段（决策 D-14 档位 A：一次性导入，运行时只读本地库）。
+    # 课时数与时长**如实入库**，没有就留空——不要为了凑数从章节/视频编造。
+    lesson_num: Mapped[int | None] = mapped_column(Integer)
+    duration_seconds: Mapped[int | None] = mapped_column(Integer)
+    # [补充] 是否在主页课程列表展示：联调用课程（course_001）置 False，只留在库里给
+    # 学情 / 练习演示用，不出现在主页。
+    listed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False

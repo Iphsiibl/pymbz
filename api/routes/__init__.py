@@ -4,6 +4,8 @@
 领域自己在 contexts/<领域>/interface/routes.py 里定义 router（DDD 的 interface 层）。
 """
 
-from api.routes import analytics, health, practice, sales, teaching
+from __future__ import annotations
 
-__all__ = ["analytics", "health", "practice", "sales", "teaching"]
+from api.routes import analytics, auth, catalog, health, me, practice, sales, teaching
+
+__all__ = ["analytics", "auth", "catalog", "health", "me", "practice", "sales", "teaching"]

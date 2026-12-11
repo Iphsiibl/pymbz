@@ -1,0 +1,293 @@
+"""本地学习数据仓储（只读）。
+
+「我的课程」与「个人中心」的所有数字都来自本地表：
+- `student_video_progress`：哪些视频学完了、什么时候学完的；
+- `video` / `course` / `chapter`：课程与课时；
+- `practice_session` / `practice_answer`：练习次数与判分结果。
+
+口径说明（写在这里，避免以后有人「补」出假数据）：
+1. 本地**没有订单表**，所以「我的课程」= 该学员在 `student_video_progress` 里出现过的课程；
+2. 学习时长 = 已完成视频的时长之和，按**中国自然日**切分今日 / 本周 / 本月 / 本季度；
+3. 学习进度 = 已完成视频数 / 该课视频总数（没有视频时为 0）；
+4. 排名类指标需要多学员横向比较，本地只有演示数据 → 不返回，页面显示「暂无排名」。
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.orm import Session
+
+from contexts.platform.domain.models import LearningSnapshot, MyCourseCard, MyCoursePage
+from shared.common.util.date_util import to_cn, utc_now_naive
+from shared.infrastructure.db.models import Chapter as ChapterModel
+from shared.infrastructure.db.models import Course as CourseModel
+from shared.infrastructure.db.models import PracticeAnswer as PracticeAnswerModel
+from shared.infrastructure.db.models import PracticeSession as PracticeSessionModel
+from shared.infrastructure.db.models import StudentVideoProgress as ProgressModel
+from shared.infrastructure.db.models import Video as VideoModel
+
+
+def _quarter_start(moment: date) -> date:
+    """自然季度起点（Q1 从 1 月 1 日起）。"""
+    first_month = 3 * ((moment.month - 1) // 3) + 1
+    return date(moment.year, first_month, 1)
+
+
+def _in_period(moment: datetime, *, today: date) -> tuple[bool, bool, bool, bool]:
+    """一个时间点是否落在今日 / 本周 / 本月 / 本季度内（全部按中国自然日）。"""
+    local = to_cn(moment).date()
+    week_start = today - timedelta(days=today.weekday())
+    return (
+        local == today,
+        week_start <= local <= today,
+        local.year == today.year and local.month == today.month,
+        _quarter_start(local) <= local <= today,
+    )
+
+
+class SqlLearningRepository:
+    """`LearningRepositoryPort` 的本地表实现。"""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    # ------------------------------------------------------------------ 我的课程
+
+    def list_my_courses(
+        self,
+        *,
+        student_id: str,
+        keyword: str | None = None,
+        page: int = 1,
+        page_size: int = 8,
+    ) -> MyCoursePage:
+        course_ids = self._studied_course_ids(student_id)
+        if not course_ids:
+            return MyCoursePage(items=(), total=0, page=page, page_size=page_size)
+
+        statement = select(CourseModel).where(CourseModel.course_id.in_(course_ids))
+        if keyword:
+            like = f"%{keyword}%"
+            statement = statement.where(
+                or_(CourseModel.title.like(like), CourseModel.description.like(like))
+            )
+
+        total = int(
+            self._session.execute(select(func.count()).select_from(statement.subquery())).scalar_one()
+        )
+        rows = (
+            self._session.execute(
+                statement.order_by(CourseModel.course_id)
+                .limit(page_size)
+                .offset((page - 1) * page_size)
+            )
+            .scalars()
+            .all()
+        )
+
+        progress = self._progress_by_course(student_id, course_ids)
+        chapter_counts = self._chapter_counts(course_ids)
+        items = tuple(self._build_card(row, progress, chapter_counts) for row in rows)
+        return MyCoursePage(items=items, total=total, page=page, page_size=page_size)
+
+    def _studied_course_ids(self, student_id: str) -> list[str]:
+        """该学员有学习记录的课程 id（去重、排序）。"""
+        rows = self._session.execute(
+            select(VideoModel.course_id)
+            .join(ProgressModel, ProgressModel.video_id == VideoModel.video_id)
+            .where(ProgressModel.student_id == student_id)
+            .distinct()
+        ).scalars()
+        return sorted(set(rows))
+
+    def _progress_by_course(
+        self, student_id: str, course_ids: list[str]
+    ) -> dict[str, tuple[int, int, datetime | None]]:
+        """每门课 -> (视频数, 已完成视频数, 最近一次完成时间)。"""
+        if not course_ids:
+            return {}
+        rows = self._session.execute(
+            select(
+                VideoModel.course_id,
+                func.count(VideoModel.video_id),
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                ProgressModel.id.is_not(None),
+                                ProgressModel.completed_at.is_not(None),
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                func.max(ProgressModel.completed_at),
+            )
+            .outerjoin(
+                ProgressModel,
+                and_(
+                    ProgressModel.video_id == VideoModel.video_id,
+                    ProgressModel.student_id == student_id,
+                ),
+            )
+            .where(VideoModel.course_id.in_(course_ids))
+            .group_by(VideoModel.course_id)
+        ).all()
+        return {
+            course_id: (int(total), int(done or 0), last_at)
+            for course_id, total, done, last_at in rows
+        }
+
+    def _chapter_counts(self, course_ids: list[str]) -> dict[str, int]:
+        if not course_ids:
+            return {}
+        rows = self._session.execute(
+            select(ChapterModel.course_id, func.count(ChapterModel.chapter_id))
+            .where(ChapterModel.course_id.in_(course_ids))
+            .group_by(ChapterModel.course_id)
+        ).all()
+        return {course_id: int(count) for course_id, count in rows}
+
+    def _video_totals(self, course_ids: list[str]) -> dict[str, int]:
+        """每门课的视频总时长（秒）。"""
+        if not course_ids:
+            return {}
+        rows = self._session.execute(
+            select(
+                VideoModel.course_id,
+                func.coalesce(func.sum(VideoModel.duration_seconds), 0),
+            )
+            .where(VideoModel.course_id.in_(course_ids))
+            .group_by(VideoModel.course_id)
+        ).all()
+        return {course_id: int(total) for course_id, total in rows}
+
+    def _build_card(
+        self,
+        row: CourseModel,
+        progress: dict[str, tuple[int, int, datetime | None]],
+        chapter_counts: dict[str, int],
+    ) -> MyCourseCard:
+        """把课程行折算成「我的课程」卡片（进度按视频数算）。"""
+        video_count, completed_count, last_learned = progress.get(row.course_id, (0, 0, None))
+        percent = round(completed_count * 100 / video_count) if video_count else 0
+        video_seconds = self._video_totals([row.course_id]).get(row.course_id, 0)
+        return MyCourseCard(
+            course_id=row.course_id,
+            title=row.title,
+            cover_url=row.cover_url,
+            description=row.description,
+            subject_level1=row.subject_level1,
+            subject_level2=row.subject_level2,
+            lesson_num=row.lesson_num if row.lesson_num is not None else video_count,
+            duration_seconds=(
+                row.duration_seconds if row.duration_seconds is not None else video_seconds
+            ),
+            chapter_count=chapter_counts.get(row.course_id, 0),
+            video_count=video_count,
+            completed_video_count=completed_count,
+            progress_percent=percent,
+            last_learned_at=last_learned,
+        )
+
+    # ------------------------------------------------------------------ 学习汇总
+
+    def get_learning_snapshot(self, *, student_id: str) -> LearningSnapshot:
+        today = to_cn(utc_now_naive()).date()
+
+        completed_videos = self._completed_videos(student_id)
+        day_seconds = week_seconds = month_seconds = quarter_seconds = 0
+        for seconds, completed_at in completed_videos:
+            in_day, in_week, in_month, in_quarter = _in_period(completed_at, today=today)
+            if in_day:
+                day_seconds += seconds
+            if in_week:
+                week_seconds += seconds
+            if in_month:
+                month_seconds += seconds
+            if in_quarter:
+                quarter_seconds += seconds
+
+        course_ids = self._studied_course_ids(student_id)
+        progress = self._progress_by_course(student_id, course_ids)
+        total_video_count = sum(total for total, _, _ in progress.values())
+        completed_video_count = sum(done for _, done, _ in progress.values())
+        completed_course_count = sum(
+            1 for total, done, _ in progress.values() if total > 0 and done >= total
+        )
+
+        practice_count = int(
+            self._session.execute(
+                select(func.count(PracticeSessionModel.practice_id)).where(
+                    PracticeSessionModel.student_id == student_id
+                )
+            ).scalar_one()
+        )
+        graded_count, correct_count = self._answer_counts(student_id)
+        last_active = self._last_active_at(student_id, completed_videos)
+
+        return LearningSnapshot(
+            learning_course_count=len(course_ids),
+            completed_course_count=completed_course_count,
+            total_video_count=total_video_count,
+            completed_video_count=completed_video_count,
+            total_study_seconds=sum(seconds for seconds, _ in completed_videos),
+            day_study_seconds=day_seconds,
+            week_study_seconds=week_seconds,
+            month_study_seconds=month_seconds,
+            quarter_study_seconds=quarter_seconds,
+            practice_count=practice_count,
+            graded_answer_count=graded_count,
+            correct_answer_count=correct_count,
+            last_active_at=last_active,
+        )
+
+    def _completed_videos(self, student_id: str) -> list[tuple[int, datetime]]:
+        """已完成视频 -> (时长秒, 完成时间)。"""
+        rows = self._session.execute(
+            select(VideoModel.duration_seconds, ProgressModel.completed_at)
+            .join(ProgressModel, ProgressModel.video_id == VideoModel.video_id)
+            .where(
+                ProgressModel.student_id == student_id,
+                ProgressModel.completed_at.is_not(None),
+            )
+        ).all()
+        return [(int(seconds or 0), completed_at) for seconds, completed_at in rows]
+
+    def _answer_counts(self, student_id: str) -> tuple[int, int]:
+        """(已判分题数, 判为正确的题数)。"""
+        row = self._session.execute(
+            select(
+                func.count(PracticeAnswerModel.answer_id),
+                func.coalesce(
+                    func.sum(
+                        case((PracticeAnswerModel.is_correct.is_(True), 1), else_=0)  # noqa: E712
+                    ),
+                    0,
+                ),
+            ).where(
+                PracticeAnswerModel.student_id == student_id,
+                PracticeAnswerModel.is_correct.is_not(None),
+            )
+        ).one()
+        return int(row[0]), int(row[1])
+
+    def _last_active_at(
+        self, student_id: str, completed_videos: list[tuple[int, datetime]]
+    ) -> datetime | None:
+        """最近活跃时间 = 最近一次完成视频 与 最近一次作答 的较晚者。"""
+        candidates = [completed_at for _, completed_at in completed_videos]
+        answered = self._session.execute(
+            select(func.max(PracticeAnswerModel.answered_at)).where(
+                PracticeAnswerModel.student_id == student_id
+            )
+        ).scalar_one()
+        if answered is not None:
+            candidates.append(answered)
+        return max(candidates) if candidates else None
+
+
+__all__ = ["SqlLearningRepository"]

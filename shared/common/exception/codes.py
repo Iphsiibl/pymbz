@@ -40,3 +40,6 @@ class ErrorCode(IntEnum):
 
     # ---- 智能助教 ----
     TEACHING_NO_EVIDENCE = 60001
+
+    # ---- 平台门户（演示登录）----
+    AUTH_INVALID_CREDENTIALS = 70001

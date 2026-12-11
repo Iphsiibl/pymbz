@@ -5,6 +5,7 @@
 | 状态 | **已冻结**。前端据此用 mock 先行开发，Day 6 起逐接口替换真实数据（规划 `:223`） |
 | 改动流程 | 提 Issue → 组长同意 → 同步前端负责人与领域负责人 → 改本文件 |
 | 权威性 | 路径与字段以本文件为准；需求书 §15.1 与规划 §4 冲突处见 `docs/决策记录.md` D-03、D-04、D-12 |
+| 本次新增 | 2026-12-11 组长新增 §2.12 / §2.13 / §2.14（平台门户：课程目录只读 + 演示账号登录），不改动原有 11 个接口 |
 
 ---
 
@@ -17,8 +18,8 @@
 | 请求体 | **不加壳**，直接是业务 JSON |
 | 字段命名 | **camelCase**（`practiceId` / `questionId` / `sessionType`）。数据库列名是 snake_case，由应用层转换 |
 | 时间格式 | ISO8601 **带 `+08:00` 偏移**，如 `2026-12-09T10:00:00+08:00`。库里存 naive UTC，输出前用 `date_util.to_cn()` 转换 |
-| 鉴权 | v1.0 **无**。学员端接口直接传 `studentId`（决策 P-04） |
-| 列表分页 | v1.0 不分页（数据量小）。要加先提 Issue |
+| 鉴权 | v1.0 **无**。学员端接口直接传 `studentId`（决策 P-04）。演示登录（§2.14）另发一个简单 token，仅供页面演示 |
+| 列表分页 | 原 11 个接口**不分页**（数据量小）。**课程目录接口（§2.12）分页**——主页需要，契约在此登记 |
 | 错误码 | 见 `shared/common/exception/codes.py`，下表 §3 |
 | 文档 | 启动后 `GET /docs` 可看 OpenAPI |
 
@@ -55,7 +56,7 @@
 
 ---
 
-## 1. 接口清单（11 个）
+## 1. 接口清单（15 个）
 
 | # | 方法 | 路径 | 负责人 | 需求依据 |
 |---|---|---|---|---|
@@ -70,6 +71,10 @@
 | 9 | POST | `/api/v1/practice/chapter-exam` | 组员 1 | §15.1.3 `:1042`、FR-037 |
 | 10 | GET | `/api/v1/practice/history` | 组员 1 | §15.1.4 `:1071`、FR-021、FR-039 |
 | 11 | GET | `/api/v1/practice/{practiceId}` | 组员 1 | FR-021 `:456` |
+| 12 | GET | `/api/v1/catalog/courses` | 组长 | **[补充]** 主页课程列表：分类 + 搜索 + 分页，只读本地 course/chapter/video |
+| 13 | GET | `/api/v1/catalog/categories` | 组长 | **[补充]** 主页分类导航 |
+| 14 | POST | `/api/v1/auth/login` | 组长 | **[补充]** 演示账号登录（**非安全方案**，仅演示观感） |
+| 15 | GET | `/api/v1/auth/demo-accounts` | 组长 | **[补充]** 演示账号清单（登录页一键填充用） |
 
 ---
 
@@ -368,6 +373,211 @@ Query：`studentId`（必填）、`sessionType`（可选，`practice` / `chapter
 
 ---
 
+### 2.12 GET `/api/v1/catalog/courses` — 课程列表（主页用）
+
+**[补充] 2026-12-11 组长新增。** 主页课程列表：数据**只读本地 `course` / `chapter` / `video` 三张表**，
+不接上游课程系统（与决策 D-14 的「v1.0 用本地 course 表」一致）。
+
+Query：
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `level1` | 否 | 一级分类，如 `人工智能` |
+| `level2` | 否 | 二级分类，如 `机器学习` |
+| `keyword` | 否 | 在课程标题 / 简介里模糊匹配 |
+| `page` | 否 | 页码，从 1 开始，默认 1 |
+| `pageSize` | 否 | 每页条数，默认 9，取值 1–24 |
+
+响应 `data`：
+
+```json
+{ "items": [
+    { "courseId": "1947866074820304898",
+      "title": "第五模块: Transformer热身赛",
+      "subjectLevel1": "人工智能",
+      "subjectLevel2": "大模型算法开发岗",
+      "description": "本模块是 Transformer 模型的入门启蒙内容，专为想要踏入 AI 核心模型领域的学习者设计。",
+      "coverUrl": "/covers/upstream/c1-transformer.jpg",
+      "lessonNum": 8,
+      "chapterCount": 0,
+      "videoCount": 0,
+      "durationSeconds": 5293 },
+    { "courseId": "1928275357156421633",
+      "title": "MYSQL技术",
+      "subjectLevel1": "数据库开发",
+      "subjectLevel2": "数据库与JDBC",
+      "description": "这门MySQL课程旨在全面培养学员的数据库管理与操作技能……",
+      "coverUrl": "/covers/upstream/c19-mysql.jpg",
+      "lessonNum": 20,
+      "chapterCount": 0,
+      "videoCount": 0,
+      "durationSeconds": null } ],
+  "total": 32,
+  "page": 1,
+  "pageSize": 9,
+  "totalPages": 4 }
+```
+
+规则：
+
+- 分类与关键词条件**下推到 SQL**，不在应用层过滤。
+- 只返回 `course.listed = true` 的课程：联调课程 `course_001` 留在库里给学情 / 练习演示，**不出现在主页**。
+- `lessonNum` / `durationSeconds` **如实来自上游课程快照**（上游字段 `lessonNum` / `duration`）；上游为 0 就返回 0，前端显示「暂无课时」。
+  本地课程没有这两个字段时，**沿用**章节 / 视频聚合的结果（不编造）。
+- **`durationSeconds` 允许为 `null`**：上游 `duration` 本身可能是 null（如 `MYSQL技术`），
+  此时**如实返回 null**，前端显示「暂无时长」——**不编造 0**。
+- `chapterCount` / `videoCount` 是本地章节 / 视频表的聚合值；上游快照没有章节与视频，因此为 0，**不编造**。
+- `coverUrl` 是静态资源相对路径（本地生成的封面在 `frontend/public/covers/upstream/`），没有封面时为 `null`。
+- `description` 是**去掉 HTML 标签、解开 `&nbsp;` `&ldquo;` 等实体后的纯文本**；卡片上截断展示，详情页展示完整。
+- 无匹配时 `items` 为空数组、`total` 为 0，**不抛异常**。
+- `pageSize` 越界（<1 或 >24）→ `422` + `10001`。
+
+> **数据来源**：上游课程系统**全部 4 页**快照（上游共 38 门 / 4 页）。四页合计 **38 条记录**，
+> 但 **JavaSE 六部分在第 1 / 2 / 3 页重复出现**，按课程 id 去重后是 **32 门**——
+> 主页展示的是这 32 门，不是 38 门。原文存 `scripts/data/upstream_courses_page1..4.json`，
+> `scripts/seed.py` 合并四页后按 id 去重（首次出现优先）逐字段读入，**课程名一字不改**。
+> 分类名取自上游分类树（上游 `GET /eduservice/subject/getAllSubject` 的实时返回，
+> 与 `data/mbz-edu-frontend/src/api/course.js` 的 `FALLBACK_SUBJECTS` 一致）。
+> 有两门课的分类 id 不在上游树里，**按内容推断**并登记在 `scripts/seed.py` 的 override 表中：
+> `第十一模块：LangChain与Agent全栈实战` → 大模型应用开发岗；`每章作业详解` → 后端开发 / 作业讲解。
+> 运行时**不调用上游 API**（决策 D-14 档位 A）。
+
+### 2.13 GET `/api/v1/catalog/categories` — 分类导航
+
+**[补充] 2026-12-11 组长新增。** 主页的分类胶囊。
+
+响应 `data`：
+
+```json
+{ "categories": [
+    { "level1": "人工智能", "children": ["大模型算法开发岗", "大模型应用开发岗"] },
+    { "level1": "前端开发", "children": ["JavaScript", "jquery"] },
+    { "level1": "后端开发", "children": ["Java基础", "JavaEE", "框架技术", "操作系统与架构设计", "实战项目", "作业讲解"] },
+    { "level1": "数据库开发", "children": ["数据库与JDBC"] } ] }
+```
+
+规则：
+
+- 一级分类固定四类在前（人工智能 / 前端开发 / 后端开发 / 数据库开发），其余分类按名称排在后面。
+- 二级分类来自 `course.subject_level2` 去重；**缺分类的老数据不进分类导航**（课程列表里仍然可见）。
+- 只统计 `listed = true` 的课程，分类导航跟着主页列表走。
+- 分类来自本地课程数据，**不随上游系统变化**。
+
+### 2.14 POST `/api/v1/auth/login` — 演示账号登录
+
+**[补充] 2026-12-11 组长新增。**
+
+> **这不是安全方案**：账号口令是明文常量，没有密码哈希、没有 JWT，token 是进程内随机串、
+> 无签名无持久化（进程重启即失效）。只为演示环境让页面流程完整，不要用于真实场景。
+
+请求：
+
+```json
+{ "username": "stu_1001", "password": "stu123" }
+```
+
+响应 `data`：
+
+```json
+{ "token": "z3i4iaU9gn4EqhMc_HknbS2kI2ZCM2_wWiECiV-4k7s",
+  "user": { "accountId": "acc_stu_1001",
+            "username": "stu_1001",
+            "displayName": "学员 · 张同学",
+            "role": "student" },
+  "expiresIn": 86400 }
+```
+
+规则：
+
+- 演示账号**只有学员一个**：`stu_1001 / stu123`（2026-12-11 用户决定：不做老师端和管理端的演示账号）。
+- 账号或口令不对 → `401` + `70001 AUTH_INVALID_CREDENTIALS`；账号为空 → `422` + `10001`。
+- 登录响应**不回显口令**。
+- token 由前端存在 `localStorage`，刷新后保留；需要鉴权的接口见 §2.16 / §2.17（请求头带 `Authorization: Bearer <token>`）。
+
+### 2.15 GET `/api/v1/auth/demo-accounts` — 演示账号清单
+
+**[补充] 2026-12-11 组长新增。** 登录页的快捷入口。
+
+响应 `data`：
+
+```json
+{ "accounts": [
+    { "accountId": "acc_stu_1001", "username": "stu_1001",
+      "displayName": "学员 · 张同学", "role": "student", "password": "stu123",
+      "studentId": "stu_1001" } ] }
+```
+
+规则：**明文返回口令是刻意的**（演示环境一键填充），仅限演示环境；正式环境绝不能这样返回。
+
+`studentId` 是这个演示账号映射到的本地学员 id（本地没有学员表，只有这一条映射关系），
+「我的课程 / 个人中心」用它读本地学习数据；映射不上时为 `null`。
+
+### 2.16 GET `/api/v1/me/courses` — 我的课程
+
+**[补充] 2026-12-11 组长新增。** 「我的课程」页。数据**只读本地 `course` / `video` /
+`student_video_progress`**，不接上游课程系统。
+
+请求头：`Authorization: Bearer <token>`（2.14 签发的演示 token）。
+
+Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1）、`pageSize`（默认 8，1~24）。
+
+响应 `data`：
+
+```json
+{ "items": [ { "courseId": "course_001", "title": "机器学习入门",
+               "coverUrl": "/covers/ai-ml.jpg", "description": "分组项目联调用示例课程",
+               "subjectLevel1": "人工智能", "subjectLevel2": "机器学习",
+               "lessonNum": 3, "durationSeconds": 5400,
+               "chapterCount": 1, "videoCount": 3, "completedVideoCount": 3,
+               "progressPercent": 100, "lastLearnedAt": "2026-12-11T21:05:48+08:00" } ],
+  "total": 1, "page": 1, "pageSize": 8, "totalPages": 1 }
+```
+
+规则：
+
+- **口径**：本地**没有订单表**，所以「我的课程」= 该账号在 `student_video_progress` 里出现过的课程，
+  不是上游的「已购课程」。页面与文档都写明了这一点。
+- 进度 = 已完成视频数 / 该课视频总数（没有视频时为 0）；`completed_at` 为空的视频不算完成。
+- 时间输出统一是**北京时间（+08:00）**（库里存 naive UTC）。
+- 未登录 / token 失效 → `401` + `70001 AUTH_INVALID_CREDENTIALS`。
+
+### 2.17 GET `/api/v1/me/profile` — 个人中心
+
+**[补充] 2026-12-11 组长新增。** 「个人中心」页。请求头同 2.16。
+
+响应 `data`：
+
+```json
+{ "accountId": "acc_stu_1001", "username": "stu_1001", "displayName": "学员 · 张同学",
+  "role": "student", "studentId": "stu_1001",
+  "mobile": null, "avatar": null, "sign": null, "vipLevel": 0,
+  "classId": null, "school": null, "sid": null, "age": null, "disabled": false,
+  "loginTimes": 3, "lastLoginAt": "2026-12-11T21:05:48+08:00",
+  "joinedAt": null, "updatedAt": "2026-12-11T21:05:48+08:00",
+  "learning": { "learningCourseCount": 1, "completedCourseCount": 1,
+                "totalVideoCount": 3, "completedVideoCount": 3,
+                "totalStudySeconds": 5400, "dayStudySeconds": 5400,
+                "weekStudySeconds": 5400, "monthStudySeconds": 5400,
+                "quarterStudySeconds": 5400, "practiceCount": 0,
+                "gradedAnswerCount": 0, "correctAnswerCount": 0,
+                "accuracyPercent": null, "lastActiveAt": "2026-12-11T21:05:48+08:00" } }
+```
+
+规则：
+
+- 字段与上游 `getMemberInfo` 一一对应（见 §2.15 之前的上游字段清单）：
+  `id → accountId`、`nickname → displayName`、`mobile`、`avatar`、`sign`、`isVip → vipLevel`、
+  `classId`、`school`、`sid`、`age`、`isDisabled → disabled`、`loginTimes`、
+  `lastLoginTime → lastLoginAt`、`gmtCreate → joinedAt`、`gmtModified → updatedAt`、
+  `dayStudyTime → learning.dayStudySeconds`（**单位：秒**，页面换算成分钟），
+  `preDayRank` 等四个排名字段**不返回**（本地只有演示数据，没有横向排名，页面显示「暂无排名」）。
+- 本地**没有学员档案表**，因此 `mobile` / `avatar` / `sign` / `classId` / `school` / `sid` /
+  `age` / `joinedAt` 一律为 `null`（前端显示「未绑定 / 未填写 / 普通学员」），**不编造**。
+- `loginTimes` / `lastLoginAt` 是进程内计数（演示账号每次成功登录 +1，进程重启即清零）。
+- `learning.accuracyPercent` 在没有判分记录时为 `null`（**不编造 0**）。
+
+---
+
 ## 3. 错误码
 
 | code | HTTP | 常量 | 含义 |
@@ -389,6 +599,7 @@ Query：`studentId`（必填）、`sessionType`（可选，`practice` / `chapter
 | 50001 | 404 | `SALES_COURSE_NOT_FOUND` | 课程不存在 |
 | 50002 | 422 | `SALES_LEAD_INVALID` | 留资信息不合法（缺联系方式） |
 | 60001 | 422 | `TEACHING_NO_EVIDENCE` | 无课件依据，无法作答 |
+| 70001 | 401 | `AUTH_INVALID_CREDENTIALS` | 演示登录账号或口令不正确 |
 
 错误响应体统一为 `{ "code": 20001, "message": "今日练习出题次数已达上限（每日 2 次）", "data": null }`。
 
