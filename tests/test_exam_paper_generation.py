@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import pytest
 
-from contexts.exam_paper_generation.domain.planning import plan_counts
+from contexts.exam_paper_generation.domain.blanking import blank_code, count_blanks
+from contexts.exam_paper_generation.domain.planning import allocate_counts, plan_counts
+from shared.common.exception import ValidationError
 
 
 @pytest.mark.parametrize(
@@ -78,3 +80,159 @@ def test_real_data_from_platform() -> None:
     shortest_only = plan_counts(content_length=247, has_code_block=False)
     assert (shortest_only.indefinite, shortest_only.essay, shortest_only.code) == (10, 3, 0)
     assert shortest_only.total == 14
+
+
+# ------------------------------------------------------------------ SP-02 代码挖空
+
+_SAMPLE_CODE = """\
+def demo(arr):
+    n = len(arr)
+    total = 0
+    for i in range(n):
+        total += i
+    return total
+"""
+
+_CODE_WITH_COMPARE = """\
+a = 1
+if a == 1:
+    b = 2
+"""
+
+_CODE_WITH_COMMENT = """\
+x = 1  # 初始化
+y = 2
+"""
+
+
+def test_count_blanks_counts_placeholders() -> None:
+    assert count_blanks("n = len(arr)") == 0
+    assert count_blanks("n = ___(1)___") == 1
+    assert count_blanks("a = ___(1)___\nb = ___(2)___") == 2
+
+
+def test_blank_code_zero_returns_original() -> None:
+    code, answers = blank_code(code=_SAMPLE_CODE, blanks=0)
+    assert code == _SAMPLE_CODE
+    assert answers == []
+
+
+def test_blank_code_blanks_assignment_right_hand_side() -> None:
+    """优先挖赋值语句右侧表达式，保留缩进与变量名。"""
+    code, answers = blank_code(code=_SAMPLE_CODE, blanks=2)
+    assert answers == ["len(arr)", "0"]
+    assert "    n = ___(1)___" in code
+    assert "    total = ___(2)___" in code
+    assert count_blanks(code) == 2
+
+
+def test_blank_code_numbering_follows_answer_order() -> None:
+    code, answers = blank_code(code=_SAMPLE_CODE, blanks=1)
+    assert answers == ["len(arr)"]
+    assert "___(1)___" in code
+    assert "___(2)___" not in code
+
+
+def test_blank_code_ignores_comparison() -> None:
+    """`==` 不是赋值，不能被挖。"""
+    code, answers = blank_code(code=_CODE_WITH_COMPARE, blanks=2)
+    assert answers == ["1", "2"]
+    assert "if a == 1:" in code
+
+
+def test_blank_code_skips_lines_with_inline_comment() -> None:
+    """含行内注释的行整行跳过，避免把注释挖进答案。"""
+    code, answers = blank_code(code=_CODE_WITH_COMMENT, blanks=1)
+    assert answers == ["2"]
+    assert "x = 1  # 初始化" in code
+
+
+def test_blank_code_raises_when_not_enough_candidates() -> None:
+    """挖不出指定数量时抛错，由调用方按「丢弃该题并记日志」处理。"""
+    with pytest.raises(ValidationError):
+        blank_code(code=_CODE_WITH_COMMENT, blanks=2)
+
+
+# ------------------------------------------------------------------ 题量比例分配
+
+#: 平台实测 8 个视频的课件字数（2026-12-10 抓取）
+_REAL_LENGTHS = {
+    "vid_01": 618,
+    "vid_02": 608,
+    "vid_03": 353,
+    "vid_04": 708,
+    "vid_05": 612,
+    "vid_06": 1192,
+    "vid_07": 247,
+    "vid_08": 834,
+}
+
+
+def _sum_by_type(shares: dict[str, object], attr: str) -> int:
+    return sum(getattr(plan, attr) for plan in shares.values())  # type: ignore[attr-defined]
+
+
+def test_allocate_counts_preserves_totals() -> None:
+    """分配后各题型总数必须与 plan 完全一致（最大余数法）。"""
+    plan = plan_counts(content_length=5172, has_code_block=False)
+    shares = allocate_counts(plan=plan, lengths=_REAL_LENGTHS)
+    assert set(shares) == set(_REAL_LENGTHS)
+    assert _sum_by_type(shares, "indefinite") == plan.indefinite == 15
+    assert _sum_by_type(shares, "essay") == plan.essay == 5
+    assert _sum_by_type(shares, "code") == plan.code == 0
+    assert _sum_by_type(shares, "scenario") == plan.scenario == 1
+
+
+def test_allocate_counts_has_no_per_video_floor() -> None:
+    """无单视频保底：字数很短的视频可能分到 0 道。"""
+    plan = plan_counts(content_length=5172, has_code_block=False)
+    shares = allocate_counts(plan=plan, lengths=_REAL_LENGTHS)
+    assert shares["vid_07"].essay == 0  # 247 字，8 个里最短
+
+
+def test_allocate_counts_gives_more_to_longer_video() -> None:
+    plan = plan_counts(content_length=5172, has_code_block=False)
+    shares = allocate_counts(plan=plan, lengths=_REAL_LENGTHS)
+    assert shares["vid_06"].indefinite > shares["vid_07"].indefinite  # 1192 字 vs 247 字
+
+
+def test_allocate_counts_scenario_goes_to_longest_video() -> None:
+    plan = plan_counts(content_length=5172, has_code_block=False)
+    shares = allocate_counts(plan=plan, lengths=_REAL_LENGTHS)
+    assert shares["vid_06"].scenario == 1
+    assert _sum_by_type(shares, "scenario") == 1
+
+
+def test_allocate_counts_code_goes_to_code_video() -> None:
+    """代码填空只给含 >=15 行代码块的视频里字数最长的那个。"""
+    plan = plan_counts(content_length=5172, has_code_block=True)
+    shares = allocate_counts(
+        plan=plan, lengths=_REAL_LENGTHS, code_video_ids=["vid_02", "vid_04"]
+    )
+    assert shares["vid_04"].code == 1  # 708 字 > 608 字
+    assert shares["vid_02"].code == 0
+    assert _sum_by_type(shares, "code") == 1
+
+
+def test_allocate_counts_raises_when_code_planned_but_no_code_video() -> None:
+    plan = plan_counts(content_length=5172, has_code_block=True)
+    with pytest.raises(ValidationError):
+        allocate_counts(plan=plan, lengths=_REAL_LENGTHS)
+
+
+def test_allocate_counts_raises_on_empty_or_zero_lengths() -> None:
+    plan = plan_counts(content_length=5172, has_code_block=False)
+    with pytest.raises(ValidationError):
+        allocate_counts(plan=plan, lengths={})
+    with pytest.raises(ValidationError):
+        allocate_counts(plan=plan, lengths={"vid_01": 0, "vid_02": 0})
+
+
+def test_allocate_counts_is_deterministic_on_ties() -> None:
+    """字数相同时按 video_id 字典序取，保证结果可复现。"""
+    plan = plan_counts(content_length=100, has_code_block=False)
+    lengths = {"vid_b": 50, "vid_a": 50}
+    first = allocate_counts(plan=plan, lengths=lengths)
+    second = allocate_counts(plan=plan, lengths=lengths)
+    assert first == second
+    assert first["vid_a"].scenario == 1  # 字典序最小者拿场景题
