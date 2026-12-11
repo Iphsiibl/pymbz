@@ -41,9 +41,12 @@ modules =
     contexts.exam_grading
 ignore_imports =
     contexts.exam_paper_generation -> contexts.self_practice.domain.ports
-    contexts.exam_paper_generation.* -> contexts.self_practice.domain.ports
+    contexts.exam_paper_generation.** -> contexts.self_practice.domain.ports
     contexts.exam_grading -> contexts.self_practice.domain.ports
-    contexts.exam_grading.* -> contexts.self_practice.domain.ports
+    contexts.exam_grading.** -> contexts.self_practice.domain.ports
+; Day 6 composition root: only self_practice.interface.dependencies may wire the producers.
+    contexts.self_practice.interface.dependencies -> contexts.exam_paper_generation.infrastructure.generator
+    contexts.self_practice.interface.dependencies -> contexts.exam_grading.infrastructure.grader
 ; The ignore_imports above only match once the producers are implemented.
 ; Without this option import-linter treats "no matches" as an error, so the
 ; empty skeleton cannot pass. A typo in a pattern then shows up as a real

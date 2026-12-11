@@ -1,0 +1,292 @@
+"""练习 4 个 REST 接口测试（TestClient + dependency_overrides）。
+
+用独立 dev_app（不 import api/），覆盖：generate 脱敏、grade 判分、
+未提交回顾不给答案、已提交回顾给答案、不存在 404、重复提交 409。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from langgraph.checkpoint.sqlite import SqliteSaver
+from sqlalchemy.orm import Session
+
+from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
+from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
+from contexts.self_practice.application.graph import PracticeGraph
+from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
+from contexts.self_practice.interface.dependencies import get_graph, get_repository
+from contexts.self_practice.interface.routes import router
+from shared.common.exception import AppError, ErrorCode
+from shared.infrastructure.db.models import Course, Video
+from shared.infrastructure.db.session import get_session, init_db
+from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
+
+
+@pytest.fixture
+def api_client(session: Session) -> TestClient:
+    init_db()
+    session.add(Course(course_id="c1", title="课程", subject_level1="计算机"))
+    session.add(
+        Video(
+            video_id="v1",
+            chapter_id="ch1",
+            course_id="c1",
+            title="视频1",
+            content_md="这是讲解内容用于出题。" * 20,
+        )
+    )
+    session.flush()
+
+    app = FastAPI()
+
+    @app.exception_handler(AppError)
+    async def _app_error(request: Any, exc: AppError) -> JSONResponse:
+        return JSONResponse(status_code=exc.http_status, content={
+            "code": int(exc.code), "message": exc.message, "data": None
+        })
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(request: Any, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={
+            "code": int(ErrorCode.VALIDATION_ERROR),
+            "message": "请求参数不合法",
+            "data": jsonable_encoder(exc.errors()),
+        })
+
+    app.include_router(router, prefix="/api/v1/practice")
+
+    def _repo():
+        return SqlPracticeRepository(session=session)
+
+    cached_graph: dict[str, Any] = {}
+
+    def _graph():
+        if "graph" in cached_graph:
+            return cached_graph["graph"]
+        llm = FakeLLMAdapter(default_json={
+            "questions": [{
+                "type": "indefinite",
+                "stem": "下列哪个是监督学习？",
+                "options": [
+                    {"label": "A", "text": "分类"},
+                    {"label": "B", "text": "聚类"},
+                    {"label": "C", "text": "降维"},
+                    {"label": "D", "text": "生成"},
+                ],
+                "answer": [0],
+                "explanation": "分类有标签",
+            }]
+        })
+        cached_graph["graph"] = PracticeGraph(
+            repository=SqlPracticeRepository(session=session),
+            generator=LLMQuestionGenerator(llm=llm),
+            grader=LLMAnswerGrader(llm=FakeLLMAdapter()),
+            checkpointer=SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False)),
+        )
+        return cached_graph["graph"]
+
+    app.dependency_overrides[get_session] = lambda: session
+    app.dependency_overrides[get_repository] = _repo
+    app.dependency_overrides[get_graph] = _graph
+    return TestClient(app)
+
+
+def test_generate_returns_questions_without_reference(api_client: TestClient) -> None:
+    response = api_client.post(
+        "/api/v1/practice/generate",
+        json={
+            "studentId": "stu_1",
+            "courseId": "c1",
+            "videos": [{"videoId": "v1"}],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["sessionType"] == "practice"
+    assert data["questions"]
+    assert "referenceAnswer" not in data["questions"][0]
+    assert "explanation" not in data["questions"][0]
+
+
+def test_generate_grade_and_review(api_client: TestClient) -> None:
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_1", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+
+    unreviewed = api_client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    assert unreviewed["status"] == "in_progress"
+    assert "referenceAnswer" not in unreviewed["questions"][0]
+
+    question_id = unreviewed["questions"][0]["questionId"]
+    graded = api_client.post(
+        "/api/v1/practice/grade",
+        json={"practiceId": practice_id, "answers": [{"questionId": question_id, "answer": [0]}]},
+    )
+    assert graded.status_code == 200, graded.json()
+    assert graded.json()["data"]["correctCount"] >= 1
+
+    reviewed = api_client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    assert reviewed["status"] == "submitted"
+    assert "referenceAnswer" in reviewed["questions"][0]
+
+
+def test_grade_returns_results_with_reference_answer(api_client: TestClient) -> None:
+    """契约 §2.8：判分响应必须带 results 与参考答案/解析。"""
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_res", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    question_id = generated["questions"][0]["questionId"]
+    graded = api_client.post(
+        "/api/v1/practice/grade",
+        json={"practiceId": practice_id, "answers": [{"questionId": question_id, "answer": [0]}]},
+    ).json()["data"]
+    assert graded["questionCount"] == len(generated["questions"])
+    result = next(item for item in graded["results"] if item["questionId"] == question_id)
+    assert result["isCorrect"] is True
+    assert result["score"] == 1.0
+    assert result["referenceAnswer"] == {"answer": [0]}
+    assert "explanation" in result
+
+
+def test_review_returns_my_answer_and_counts(api_client: TestClient) -> None:
+    """契约 §2.11：已提交回顾带 myAnswer / isCorrect / score / feedback 与 correctCount。"""
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_rev", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    answers = [{"questionId": q["questionId"], "answer": [0]} for q in generated["questions"]]
+    api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": answers}
+    )
+    reviewed = api_client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    assert reviewed["correctCount"] == len(generated["questions"])
+    first = reviewed["questions"][0]
+    assert first["myAnswer"] == [0]
+    assert first["isCorrect"] is True
+    assert first["score"] == 1.0
+    assert first["feedback"]
+
+
+def test_review_time_has_cn_offset(api_client: TestClient) -> None:
+    """契约 §0：时间必须是带 +08:00 的 ISO8601。"""
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_time", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    reviewed = api_client.get(f"/api/v1/practice/{generated['practiceId']}").json()["data"]
+    assert reviewed["startedAt"].endswith("+08:00")
+
+
+def test_unknown_question_id_returns_20006(api_client: TestClient) -> None:
+    """契约 §2.8 接口对接文档：不属于该练习的 questionId → 404 + 20006。"""
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_q", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    response = api_client.post(
+        "/api/v1/practice/grade",
+        json={
+            "practiceId": generated["practiceId"],
+            "answers": [{"questionId": "q_not_mine", "answer": [0]}],
+        },
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == int(ErrorCode.PRACTICE_QUESTION_NOT_FOUND)
+
+
+def test_all_content_missing_returns_20004(api_client: TestClient) -> None:
+    """契约 §2.7：练习所有视频无内容 → 422 + 20004。"""
+    response = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_20004", "videos": [{"videoId": "missing"}]},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == int(ErrorCode.PRACTICE_VIDEO_CONTENT_MISSING)
+
+
+def test_all_summaries_empty_returns_20005(api_client: TestClient) -> None:
+    """契约 §2.9：章节考试全部摘要为空 → 422 + 20005。"""
+    response = api_client.post(
+        "/api/v1/practice/chapter-exam",
+        json={
+            "studentId": "stu_20005",
+            "videos": [{"videoId": "v1", "title": "空", "summary": ""}],
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == int(ErrorCode.PRACTICE_NO_EXAMABLE_CONTENT)
+
+
+def test_review_not_found(api_client: TestClient) -> None:
+    response = api_client.get("/api/v1/practice/pr_missing")
+    assert response.status_code == 404
+    assert response.json()["code"] == int(ErrorCode.PRACTICE_NOT_FOUND)
+
+
+def test_chapter_exam_uses_summary_and_returns_questions(api_client: TestClient) -> None:
+    response = api_client.post(
+        "/api/v1/practice/chapter-exam",
+        json={
+            "studentId": "stu_exam",
+            "chapterId": "ch1",
+            "courseId": "c1",
+            "courseTitle": "课程",
+            "videos": [
+                {"videoId": "v1", "title": "视频1", "summary": "这是知识点摘要。" * 10}
+            ],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["sessionType"] == "chapter_exam"
+    assert data["questions"]
+
+
+def test_daily_limit_blocks_third_practice(api_client: TestClient) -> None:
+    payload = {"studentId": "stu_limit", "videos": [{"videoId": "v1"}]}
+    assert api_client.post("/api/v1/practice/generate", json=payload).status_code == 200
+    assert api_client.post("/api/v1/practice/generate", json=payload).status_code == 200
+    third = api_client.post("/api/v1/practice/generate", json=payload)
+    assert third.status_code == 429
+    assert third.json()["code"] == int(ErrorCode.PRACTICE_DAILY_LIMIT_EXCEEDED)
+
+
+def test_generate_with_missing_content_returns_warning(api_client: TestClient) -> None:
+    response = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_warn", "videos": [{"videoId": "missing"}]},
+    )
+    assert response.status_code == 422  # 全部视频无内容则无法出题
+
+
+def test_duplicate_submit_conflict(api_client: TestClient) -> None:
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_1", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    answers = [
+        {"questionId": q["questionId"], "answer": [0]}
+        for q in generated["questions"]
+    ]
+    assert api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": answers}
+    ).status_code == 200
+    second = api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": answers}
+    )
+    assert second.status_code == 409
+    assert second.json()["code"] == int(ErrorCode.PRACTICE_ALREADY_SUBMITTED)

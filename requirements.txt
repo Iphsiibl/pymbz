@@ -8,3 +8,8 @@ pymysql>=1.1,<2.0
 cryptography>=42.0
 httpx>=0.27
 python-dotenv>=1.0
+
+# 出题 / 判分状态机（LangGraph，方案 B：SqliteSaver 落盘 checkpoint）
+langgraph>=1.3,<2.0
+langgraph-checkpoint-sqlite>=3.1,<4.0
+langchain-core>=1.9,<2.0
