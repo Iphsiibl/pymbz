@@ -132,7 +132,9 @@ jobs:
             # 代码来自 runner 传下来的 bundle（完整历史），不依赖服务器连 GitHub
             git fetch /opt/mbz/deploy.bundle HEAD
             rm -f /opt/mbz/deploy.bundle
-            git reset --hard FETCH_HEAD
+            # 强制回到 main 分支再指向新提交：服务器仓库若停在别的分支上，
+            # git reset --hard 会把提交写到那个分支，main 原地不动。
+            git checkout -B main FETCH_HEAD
             # 同步 origin/main 指针，免得 git status 一直显示落后
             git update-ref refs/remotes/origin/main FETCH_HEAD
             echo "代码已更新到 $(git rev-parse --short HEAD)"
