@@ -70,6 +70,23 @@ def test_fake_model_flow(monkeypatch):
     assert out == [[2.0, 1.0, 0.0], [4.0, 1.0, 0.0]]
 
 
+def test_fastembed_bge_branch_normalizes(monkeypatch):
+    """真本地模型 fastembed/BGE 分支：批量产出、逐条 L2 归一化、不调 API。"""
+    emb = LocalEmbedding(dim=3)
+
+    class FakeBGE:
+        def embed(self, texts, **kwargs):
+            return iter([[float(len(t)), 3.0, 0.0] for t in texts])
+
+    monkeypatch.setattr(emb, "_backend", "fastembed-bge")
+    monkeypatch.setattr(emb, "_model", FakeBGE())
+    monkeypatch.setattr(emb, "_loaded", True)
+    out = emb.embed(["ab", "abcd"])
+    assert len(out) == 2
+    for v in out:
+        assert abs(math.sqrt(sum(x * x for x in v)) - 1.0) < 1e-6
+
+
 def test_singleton_reused(monkeypatch):
     _no_model(monkeypatch)
     get_local_embedder.cache_clear()

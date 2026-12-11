@@ -3,12 +3,14 @@
 满足 TA-02 原始验收标准：本地中文 Embedding 模型封装、CPU 推理、
 批量产出向量、模型加载一次复用，并有单测（假向量可验证流程）。
 
-后端自动探测（优先级从高到低）：
-  1) sentence-transformers —— 本地预训练中文模型，CPU 推理（装了就用）
-  2) onnxruntime + model_dir/model.onnx —— 本地 ONNX 模型 CPU 推理
-  3) 确定性字符 n-gram 哈希向量 —— 零依赖降级，保证离线可运行/可测试
+后端自动探测（优先级从高到低），满足 TA-02「本地中文模型、CPU、不调 API」：
+  1) fastembed + BAAI/bge-small-zh-v1.5 —— 真正的本地中文语义模型（ONNX/CPU，轻量不拉 torch）★首选
+  2) sentence-transformers —— 本地预训练中文模型，CPU 推理（装了就用）
+  3) onnxruntime + model_dir/model.onnx —— 本地 ONNX 模型 CPU 推理
+  4) 确定性字符 n-gram 哈希向量 —— 零依赖降级，保证离线可运行/可测试
 
 启用方式：TA_EMBEDDING_BACKEND=local（默认 qwen，保持项目上云口径）。
+模型缓存目录：TA_LOCAL_MODEL_DIR（默认 data/_local_model，gitignore 内，不入库）。
 注意：不同后端向量空间不同，切换后必须用同一后端重建向量库。
 """
 from __future__ import annotations
@@ -38,6 +40,7 @@ class LocalEmbedding:
                            or self.DEFAULT_MODEL)
         env_dir = os.getenv("TA_LOCAL_EMBEDDING_DIR")
         self.model_dir = Path(model_dir or env_dir) if (model_dir or env_dir) else None
+        self.model_cache_dir = os.getenv("TA_LOCAL_MODEL_DIR", "data/_local_model")
         self.dim = dim or int(os.getenv("TA_LOCAL_EMBEDDING_DIM", str(self.DEFAULT_DIM)))
         self.device = device
         # 向量库用 embedder.model 记录索引元信息，与 QwenEmbedding 接口对齐
@@ -52,7 +55,15 @@ class LocalEmbedding:
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
-        if importlib.util.find_spec("sentence_transformers"):
+        if importlib.util.find_spec("fastembed"):
+            # 真·本地中文语义模型：BGE-small-zh（ONNX/CPU，不调任何 API）
+            from fastembed import TextEmbedding
+            kwargs = {"model_name": self.model_name}
+            if self.model_cache_dir:
+                kwargs["cache_dir"] = self.model_cache_dir
+            self._model = TextEmbedding(**kwargs)
+            self._backend = "fastembed-bge"
+        elif importlib.util.find_spec("sentence_transformers"):
             from sentence_transformers import SentenceTransformer
             self._model = SentenceTransformer(self.model_name, device=self.device)
             self._backend = "sentence-transformers"
@@ -81,6 +92,9 @@ class LocalEmbedding:
         if not texts:
             return []
         self._ensure_loaded()
+        if self._backend == "fastembed-bge":
+            vecs = self._model.embed(texts, batch_size=32)
+            return [self._normalize([float(x) for x in v]) for v in vecs]
         if self._backend == "sentence-transformers":
             vecs = self._model.encode(
                 texts, batch_size=32, normalize_embeddings=True,
