@@ -9,13 +9,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
 from contexts.self_practice.domain.ports import GradeResult, Question
@@ -32,6 +33,15 @@ from shared.infrastructure.db.models import PracticeAnswer, PracticeQuestion, Pr
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def _answer_id(practice_id: str, question_id: str) -> str:
+    """确定性作答主键：同一会话同一题重复写入落到同一行（主键上限 64）。"""
+    raw = f"ans_{practice_id}_{question_id}"
+    if len(raw) <= 64:
+        return raw
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+    return f"ans_{digest}"
 
 
 class SqlPracticeRepository:
@@ -222,11 +232,16 @@ class SqlPracticeRepository:
         manual_ids: Sequence[str],
     ) -> None:
         manual = set(manual_ids)
+        # 幂等：重复提交（前端超时重试）先清掉旧作答，再批量写，避免同一题两条记录
+        self._session.execute(
+            delete(PracticeAnswer).where(PracticeAnswer.practice_id == practice_id)
+        )
         for result in answers:
             is_manual = result.question_id in manual
             self._session.add(
                 PracticeAnswer(
-                    answer_id=_new_id("ans"),
+                    # 确定性主键：同一 (practice_id, question_id) 重复写入也不会出现两条
+                    answer_id=_answer_id(practice_id, result.question_id),
                     practice_id=practice_id,
                     question_id=result.question_id,
                     student_id=student_id,

@@ -15,17 +15,18 @@ from typing import Any
 
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
-from contexts.self_practice.application.graph import PracticeGraph
-from contexts.self_practice.domain.ports import Question
+from contexts.self_practice.application.graph import PracticeGraph, _lock_for
+from contexts.self_practice.domain.ports import GradeResult, Question
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
 from shared.common.enums import PracticeStatus, QuestionType, SessionType
-from shared.common.exception import LLMUnavailableError
-from shared.infrastructure.db.models import Course, Video
+from shared.common.exception import ConflictError, LLMUnavailableError
+from shared.infrastructure.db.models import Course, PracticeAnswer, Video
 from shared.infrastructure.db.session import init_db
 from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
 
@@ -251,7 +252,9 @@ def test_grade_scores_answers(repo: PracticeRepository) -> None:
     assert result["total_score"] == result["full_score"]
 
 
-def test_manual_grading_does_not_block_others(repo: PracticeRepository) -> None:
+def test_grader_exception_scores_zero_without_blocking(repo: PracticeRepository) -> None:
+    """最后防线：某一题判分抛异常时按 0 分处理，不影响其他题与满分口径。"""
+
     class _FlakyGrader:
         def __init__(self) -> None:
             self.calls = 0
@@ -283,4 +286,55 @@ def test_manual_grading_does_not_block_others(repo: PracticeRepository) -> None:
     answers = [{"questionId": q.question_id, "answer": [0]} for q in questions]
     result = graph.invoke_grade(thread_id="pr_test_4", answers=answers)
     assert result["stage"] == "done"
-    assert result["full_score"] == float(len(questions) - 1)  # 转人工题不计入
+    # 不再有转人工：满分恒等于题目数，异常题按 0 分计入
+    assert result["full_score"] == float(len(questions))
+    assert result["correct_count"] == len(questions) - 1
+    assert result["total_score"] == float(len(questions) - 1)
+
+
+def test_save_answers_is_idempotent(repo: PracticeRepository, session: Session) -> None:
+    """重复提交（前端超时重试）不应产生两条同一题作答。"""
+    repo.create_session(
+        practice_id="pr_idem",
+        student_id="stu_1",
+        session_type=SessionType.PRACTICE,
+        course_id=None,
+        course_title=None,
+        chapter_id=None,
+        video_ids=["v1"],
+    )
+    results = [
+        GradeResult(question_id="q_idem", is_correct=True, score=1.0, feedback="正确")
+    ]
+    for _ in range(2):
+        repo.save_answers(
+            practice_id="pr_idem",
+            student_id="stu_1",
+            answers=results,
+            answer_contents={"q_idem": [0]},
+            manual_ids=[],
+        )
+    count = session.scalar(
+        select(func.count())
+        .select_from(PracticeAnswer)
+        .where(PracticeAnswer.practice_id == "pr_idem")
+    )
+    assert count == 1
+
+
+def test_grade_rejected_while_grading(repo: PracticeRepository) -> None:
+    """同一会话判分进行中时，重复提交直接 409，不重复烧 LLM。"""
+    graph = _graph(repo, questions=[_indefinite_item()])
+    out = graph.invoke_generate(
+        {
+            "student_id": "stu_1",
+            "session_type": SessionType.PRACTICE,
+            "video_ids": ["v1"],
+        },
+        thread_id="pr_lock",
+    )
+    practice_id = out["__interrupt__"][0].value["practiceId"]
+    lock = _lock_for(practice_id)
+    with lock:
+        with pytest.raises(ConflictError):
+            graph.invoke_grade(thread_id=practice_id, answers=[])
