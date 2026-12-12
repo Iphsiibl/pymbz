@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { fetchMyCourses } from '@/api/me'
 import { useRequest } from '@/composables/useRequest'
 import StudyLinks from '@/components/StudyLinks.vue'
+import CourseSkeleton from '@/components/CourseSkeleton.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import Icon from '@/components/Icon.vue'
@@ -40,7 +41,8 @@ function clear() {
         <button class="action secondary">搜索</button>
       </form>
     </div>
-    <div class="card-grid" v-if="data?.items.length">
+    <CourseSkeleton v-if="loading" />
+    <div class="card-grid" v-else-if="data?.items.length">
       <CourseCard v-for="item in data.items" :key="item.courseId" :course="item" owned>
         <div v-if="item.videoCount" class="progress">
           <div class="line spread muted">

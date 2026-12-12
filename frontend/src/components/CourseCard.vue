@@ -22,12 +22,12 @@ defineProps({
     "
   >
     <div class="art">
-      <img loading="lazy" :src="cover(course)" alt="" />
+      <img width="640" height="360" decoding="async" loading="lazy" :src="cover(course)" alt="" />
       <span v-if="course.subjectLevel1">{{ course.subjectLevel1 }}</span>
       <div v-if="selectable && selected" class="check"><Icon name="check" /></div>
     </div>
     <div class="body">
-      <h3>{{ course.title }}</h3>
+      <h3>{{ course.title }}<Icon v-if="!selectable && !owned" class="arrow" name="arrow" /></h3>
       <CourseMeta :course="course" />
       <slot />
     </div>
@@ -44,8 +44,32 @@ defineProps({
     var(--mbz-shadow-sm),
     0 0 0 1px #1b1b2310;
   transition:
-    transform 0.22s,
+    transform 0.32s var(--ease-out),
     box-shadow 0.22s;
+}
+.course:is(:hover, :focus-visible) .art img {
+  transform: scale(1.045);
+}
+.course:is(:hover, :focus-visible) h3 {
+  color: var(--mbz-brand-dark);
+}
+.arrow {
+  position: absolute;
+  right: 14px;
+  bottom: 18px;
+  color: var(--mbz-brand-dark);
+  opacity: 0;
+  transform: translateX(-5px);
+  transition: 0.2s var(--ease-out);
+}
+@media (min-width: 1200px) and (hover: hover) {
+  .course:is(:hover, :focus-visible) .arrow {
+    opacity: 1;
+    transform: none;
+  }
+  .body:has(.arrow) :deep(.meta) {
+    padding-right: 15px;
+  }
 }
 .course:hover {
   transform: translateY(-4px);
@@ -57,7 +81,9 @@ button.course {
   text-align: left;
 }
 .course[aria-pressed='true'] {
-  box-shadow: 0 0 0 2px var(--mbz-brand), var(--mbz-shadow-sm);
+  box-shadow:
+    0 0 0 2px var(--mbz-brand),
+    var(--mbz-shadow-sm);
 }
 .check {
   position: absolute;
@@ -81,6 +107,7 @@ button.course {
 .art img {
   width: 100%;
   height: 100%;
+  transition: transform 0.48s var(--ease-out);
   object-fit: cover;
   display: block;
 }
@@ -96,14 +123,17 @@ button.course {
   color: #35363c;
 }
 .body {
-  padding: 17px 18px 19px;
+  position: relative;
+  padding: 17px 16px 19px;
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: 12px;
 }
 .body h3 {
-  font-size: 18px;
+  transition: color 0.2s;
+  font-size: clamp(16px, 1.32vw, 18px);
+  text-wrap: pretty;
   line-height: 1.45;
   letter-spacing: -0.25px;
   margin: 0 0 auto;
