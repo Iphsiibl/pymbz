@@ -4,6 +4,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pymupdf
 import pytest
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
@@ -18,7 +19,40 @@ from contexts.teaching_assistant.interface.routes import (
 _DOC = "14_Milvus向量数据库"
 
 
-def test_resolve_real_document():
+@pytest.fixture
+def courseware(tmp_path, monkeypatch):
+    """自建最小课件（PDF + Markdown），让文件定位测试不依赖被 gitignore 的真实 data/。
+
+    CI 全新 checkout 没有 data/raw、data/clean，直接用真实课件会让测试挂掉
+    （PR #118 的 CI 失败原因）。这里用临时文件覆盖 RAW_DIR/CLEAN_DIR，
+    测试仍真实走 resolve / locate / 路由返回逻辑。
+    """
+    raw = tmp_path / "raw"
+    clean = tmp_path / "clean"
+    raw.mkdir()
+    clean.mkdir()
+
+    doc = pymupdf.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 100), "Chapter 1 Milvus Quick Start")
+    p2 = doc.new_page()
+    p2.insert_text((72, 100), "Chapter 2 Summary Overview")
+    doc.save(raw / f"{_DOC}.pdf")
+    doc.close()
+
+    (clean / f"{_DOC}.md").write_text(
+        "# Milvus 向量数据库\n\n## Milvus 快速入门\n\nMilvus 是开源向量数据库。\n\n"
+        "## 总结概述\n\n本节总结全文。",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(document_store, "RAW_DIR", raw)
+    monkeypatch.setattr(document_store, "CLEAN_DIR", clean)
+    # 路由内部调用的是 document_store 模块的函数，patch 模块属性即可生效
+    return raw, clean
+
+
+def test_resolve_real_document(courseware):
     pdf = document_store.resolve_pdf(_DOC)
     md = document_store.resolve_markdown(f"{_DOC}.md")
     assert pdf is not None and pdf.name == f"{_DOC}.pdf"
@@ -38,7 +72,7 @@ def test_missing_document_returns_none(monkeypatch):
     assert document_store.resolve_markdown(_DOC) is None
 
 
-def test_get_source_pdf_returns_inline_file():
+def test_get_source_pdf_returns_inline_file(courseware):
     response = get_source_pdf(_DOC)
     assert isinstance(response, FileResponse)
     assert response.media_type == "application/pdf"
@@ -53,13 +87,14 @@ def test_get_source_pdf_missing_raises_404(monkeypatch):
     assert exc.value.status_code == 404
 
 
-def test_locate_pdf_page_by_anchor():
-    assert document_store.locate_pdf_page(_DOC, "Milvus 快速入门") == 1
-    assert document_store.locate_pdf_page(_DOC, "## Milvus 快速入门") == 1
-    assert document_store.locate_pdf_page(_DOC, "不存在的章节标题xyz") is None
+def test_locate_pdf_page_by_anchor(courseware):
+    assert document_store.locate_pdf_page(_DOC, "Chapter 1 Milvus Quick Start") == 1
+    assert document_store.locate_pdf_page(_DOC, "## Chapter 1 Milvus Quick Start") == 1
+    assert document_store.locate_pdf_page(_DOC, "Chapter 2 Summary Overview") == 2
+    assert document_store.locate_pdf_page(_DOC, "nonexistent heading xyz") is None
 
 
-def test_get_source_pdf_redirects_to_evidence_page(monkeypatch):
+def test_get_source_pdf_redirects_to_evidence_page(courseware, monkeypatch):
     monkeypatch.setattr(routes, "locate_pdf_page", lambda doc_id, anchor: 7)
     response = get_source_pdf(_DOC, anchor="## 任意标题")
     assert isinstance(response, RedirectResponse)
@@ -68,13 +103,13 @@ def test_get_source_pdf_redirects_to_evidence_page(monkeypatch):
     assert "anchor=" not in response.headers["location"]
 
 
-def test_get_source_markdown_returns_text():
+def test_get_source_markdown_returns_text(courseware):
     response = get_source_markdown(_DOC)
     assert isinstance(response, PlainTextResponse)
     assert "Milvus" in response.body.decode("utf-8")
 
 
-def test_locate_in_content_md_hit_and_miss():
+def test_locate_in_content_md_hit_and_miss(courseware):
     """anchor 能在 content_md 定位（溯源真实），编造的标题定位不到。"""
     assert document_store.locate_in_content_md(_DOC, "Milvus 快速入门") is True
     assert document_store.locate_in_content_md(_DOC, "## Milvus 快速入门") is True
