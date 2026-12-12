@@ -54,7 +54,7 @@ def _answer(
         question_type=question_type,
         is_correct=is_correct,
         score=score,
-        answered_at=answered_at or datetime(2026, 12, 9, 2, 0, 0),
+        answered_at=answered_at or datetime(2026, 12, 9, 10, 0, 0),
         video_chapter_id=video_chapter_id,
         session_chapter_id=session_chapter_id,
         question_stem=question_stem,
@@ -101,8 +101,8 @@ def test_subjective_avg_score_returns_none_when_no_subjective_scores() -> None:
 
 
 def test_last_active_at_picks_latest_between_video_and_answer() -> None:
-    t1 = datetime(2026, 12, 8, 10, 0, 0)
-    t2 = datetime(2026, 12, 9, 12, 0, 0)
+    t1 = datetime(2026, 12, 8, 18, 0, 0)
+    t2 = datetime(2026, 12, 9, 20, 0, 0)
     progress = [
         VideoProgressRecord("course_001", "vid_01", "chap_001", completed_at=t2),
         VideoProgressRecord("course_001", "vid_02", "chap_001", completed_at=None),
@@ -110,7 +110,7 @@ def test_last_active_at_picks_latest_between_video_and_answer() -> None:
     answers = [_answer(answered_at=t1)]
     assert calculate_last_active_at(progress, answers) == t2
 
-    t3 = datetime(2026, 12, 10, 1, 0, 0)
+    t3 = datetime(2026, 12, 10, 9, 0, 0)
     assert calculate_last_active_at(progress, [_answer(answered_at=t3)]) == t3
 
 
@@ -124,19 +124,19 @@ def test_build_student_profile_counts_distinct_courses_and_completed_videos() ->
     data = StudentLearningData(
         student_id="stu_1001",
         progress_records=(
-            VideoProgressRecord("course_001", "vid_01", "chap_001", datetime(2026, 12, 8, 12, 0)),
+            VideoProgressRecord("course_001", "vid_01", "chap_001", datetime(2026, 12, 8, 20, 0)),
             VideoProgressRecord("course_001", "vid_02", "chap_001", None),
-            VideoProgressRecord("course_002", "vid_03", "chap_002", datetime(2026, 12, 9, 8, 0)),
+            VideoProgressRecord("course_002", "vid_03", "chap_002", datetime(2026, 12, 9, 16, 0)),
         ),
         purchased_course_total_videos=5,
         answer_records=(
-            _answer(answer_id="a1", is_correct=True, answered_at=datetime(2026, 12, 9, 9, 0)),
+            _answer(answer_id="a1", is_correct=True, answered_at=datetime(2026, 12, 9, 17, 0)),
             _answer(
                 answer_id="a2",
                 question_type=QuestionType.ESSAY,
                 is_correct=False,
                 score=3.5,
-                answered_at=datetime(2026, 12, 9, 7, 0),
+                answered_at=datetime(2026, 12, 9, 15, 0),
             ),
         ),
     )
@@ -146,7 +146,7 @@ def test_build_student_profile_counts_distinct_courses_and_completed_videos() ->
     assert profile.total_video_count == 5
     assert profile.overall_accuracy == 0.5
     assert profile.subjective_avg_score == 3.5
-    assert profile.last_active_at == datetime(2026, 12, 9, 9, 0)
+    assert profile.last_active_at == datetime(2026, 12, 9, 17, 0)
 
 
 # ---------------------------------------------------------------- LA-02 章节归属判定（决策 D-16）
@@ -171,39 +171,39 @@ def test_aggregate_mastery_trend_groups_by_chapter_and_cn_date_sorted_asc() -> N
         _answer(
             answer_id="a1",
             is_correct=True,
-            answered_at=datetime(2026, 12, 8, 17, 0, 0),
+            answered_at=datetime(2026, 12, 9, 1, 0, 0),
             video_chapter_id="chap_001",
         ),
         _answer(
             answer_id="a2",
             is_correct=False,
-            answered_at=datetime(2026, 12, 9, 2, 0, 0),
+            answered_at=datetime(2026, 12, 9, 10, 0, 0),
             video_chapter_id=None,
             session_chapter_id="chap_001",
         ),
         _answer(
             answer_id="a3",
             is_correct=True,
-            answered_at=datetime(2026, 12, 8, 2, 0, 0),
+            answered_at=datetime(2026, 12, 8, 10, 0, 0),
             video_chapter_id="chap_001",
         ),
         _answer(
             answer_id="a4",
             is_correct=False,
-            answered_at=datetime(2026, 12, 8, 3, 0, 0),
+            answered_at=datetime(2026, 12, 8, 11, 0, 0),
             video_chapter_id="chap_002",
         ),
         _answer(
             answer_id="a5",
             is_correct=None,
             score=None,
-            answered_at=datetime(2026, 12, 8, 4, 0, 0),
+            answered_at=datetime(2026, 12, 8, 12, 0, 0),
             video_chapter_id="chap_001",
         ),
         _answer(
             answer_id="a6",
             is_correct=True,
-            answered_at=datetime(2026, 12, 8, 5, 0, 0),
+            answered_at=datetime(2026, 12, 8, 13, 0, 0),
             video_chapter_id=None,
             session_chapter_id=None,
         ),
@@ -333,7 +333,7 @@ def test_build_chapter_diagnosis_evidence_truncates_and_sorts_newest_wrong_answe
     data = StudentLearningData(
         student_id="stu_1001",
         progress_records=(
-            VideoProgressRecord("course_001", "vid_01", "chap_001", datetime(2026, 12, 8, 1, 0)),
+            VideoProgressRecord("course_001", "vid_01", "chap_001", datetime(2026, 12, 8, 9, 0)),
         ),
         purchased_course_total_videos=2,
         answer_records=answers,
