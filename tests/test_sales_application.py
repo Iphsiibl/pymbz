@@ -334,7 +334,7 @@ class FakeLeads:
         self.drafts.append(draft)
         return LeadRecord(
             lead_id=f"lead_{len(self.drafts):03d}",
-            created_at=datetime(2026, 12, 9, 2, 5, 0),  # naive UTC
+            created_at=datetime(2026, 12, 9, 10, 5, 0),  # naive 北京时间
         )
 
 
