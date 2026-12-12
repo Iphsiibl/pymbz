@@ -18,6 +18,7 @@ state 瘦身：`persist_questions` 之后清空 contents / questions / warnings�
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from typing import Any
 
@@ -47,6 +48,16 @@ from shared.common.util.string_util import count_chars, has_long_code_block
 from shared.infrastructure.observability import get_logger
 
 logger = get_logger(__name__)
+
+#: 判分提交锁：同一 practice_id 同时只允许一个判分请求，防前端超时重试造成重复批改。
+#: 进程内有效；多 worker 部署时需换成数据库行锁（MySQL SELECT ... FOR UPDATE）。
+_GRADE_LOCKS: dict[str, threading.Lock] = {}
+_GRADE_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(practice_id: str) -> threading.Lock:
+    with _GRADE_LOCKS_GUARD:
+        return _GRADE_LOCKS.setdefault(practice_id, threading.Lock())
 
 
 class PracticeGraph:
@@ -113,20 +124,30 @@ class PracticeGraph:
 
     def invoke_grade(self, *, thread_id: str, answers: Sequence[dict[str, Any]]) -> dict[str, Any]:
         """提交作答，从断点续跑到判分汇总。"""
-        # 入口幂等校验：已完成的 thread 不能再 resume（LangGraph 会直接返回旧状态）。
-        session = self._repo.get_session(practice_id=thread_id)
-        if session is None:
-            raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
-        if session.status == PracticeStatus.SUBMITTED:
-            raise ConflictError("该练习已提交", code=ErrorCode.PRACTICE_ALREADY_SUBMITTED)
-        result: dict[str, Any] = self._graph.invoke(
-            Command(
-                resume={"answers": list(answers)},
-                update={"mode": "grade", "practice_id": thread_id},
-            ),
-            self._config(thread_id),
-        )
-        return result
+        # 同一会话同时只允许一个判分请求：前端超时重试时直接拒绝，避免重复烧 LLM。
+        lock = _lock_for(thread_id)
+        if not lock.acquire(blocking=False):
+            raise ConflictError(
+                "该练习正在判分中，请勿重复提交",
+                code=ErrorCode.PRACTICE_ALREADY_SUBMITTED,
+            )
+        try:
+            # 入口幂等校验：已完成的 thread 不能再 resume（LangGraph 会直接返回旧状态）。
+            session = self._repo.get_session(practice_id=thread_id)
+            if session is None:
+                raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
+            if session.status == PracticeStatus.SUBMITTED:
+                raise ConflictError("该练习已提交", code=ErrorCode.PRACTICE_ALREADY_SUBMITTED)
+            result: dict[str, Any] = self._graph.invoke(
+                Command(
+                    resume={"answers": list(answers)},
+                    update={"mode": "grade", "practice_id": thread_id},
+                ),
+                self._config(thread_id),
+            )
+            return result
+        finally:
+            lock.release()
 
     @staticmethod
     def _config(thread_id: str) -> dict[str, Any]:
@@ -304,9 +325,7 @@ class PracticeGraph:
         }
 
     def _grade(self, state: PracticeState) -> dict[str, Any]:
-        """逐题判分；单题 LLM 异常转人工，不阻塞其它题。"""
-        from shared.common.exception import LLMUnavailableError
-
+        """逐题判分；适配器已做 rubric 兜底，这里只保留最后防线，不产生转人工。"""
         questions = {q.question_id: q for q in self._repo.get_questions(
             practice_id=state.get("practice_id") or ""
         )}
@@ -316,7 +335,6 @@ class PracticeGraph:
             if isinstance(item, dict)
         }
         results: list[GradeResult] = []
-        manual_ids: list[str] = []
         for question_id, question_record in questions.items():
             from contexts.self_practice.domain.ports import Question
 
@@ -333,15 +351,14 @@ class PracticeGraph:
                     question=question, answer=answer_map.get(question_id)
                 )
                 results.append(grade_result)
-            except LLMUnavailableError as exc:
-                logger.warning("题目 %s 批改异常，转人工：%s", question_id, exc)
-                manual_ids.append(question_id)
+            except Exception as exc:  # 最后防线：正常路径不该到这里
+                logger.exception("题目 %s 判分异常，按 0 分处理：%s", question_id, exc)
                 results.append(
                     GradeResult(
                         question_id=question_id,
                         is_correct=False,
                         score=0.0,
-                        feedback="批改服务暂时不可用，已转人工批改",
+                        feedback="自动判分异常，按 0 分处理",
                     )
                 )
         return {
@@ -354,7 +371,7 @@ class PracticeGraph:
                 }
                 for result in results
             ],
-            "manual_ids": manual_ids,
+            "manual_ids": [],
             "stage": "graded",
         }
 

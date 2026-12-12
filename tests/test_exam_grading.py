@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from contexts.exam_grading.domain.grading import grade_code, grade_indefinite
+from contexts.exam_grading.domain.rubric import grade_by_rubric
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.self_practice.domain.ports import GradingPort, Question
 from shared.common.enums import QuestionType
@@ -251,12 +252,14 @@ def test_empty_answer_is_wrong_without_llm() -> None:
 
 
 @pytest.mark.parametrize("error", [LLMUnavailableError(), LLMInvalidJsonError()])
-def test_llm_failure_raises_unavailable_for_manual_review(error: Exception) -> None:
-    """LLM 不可用或输出非 JSON：抛 LLMUnavailableError，由调用方转人工。"""
-    with pytest.raises(LLMUnavailableError):
-        LLMAnswerGrader(llm=_RaisingLLM(error)).grade(
-            question=_essay_question(), answer="回答"
-        )
+def test_llm_failure_falls_back_to_rubric(error: Exception) -> None:
+    """LLM 不可用或输出非 JSON：不再抛异常，改为 rubric 确定性兜底。"""
+    result = LLMAnswerGrader(llm=_RaisingLLM(error)).grade(
+        question=_essay_question(), answer="模型容量过大，训练数据不足，缺少正则化"
+    )
+    assert result.is_correct is True
+    assert result.score == 1.0
+    assert "自动判定" in result.feedback
 
 
 @pytest.mark.parametrize(
@@ -269,10 +272,53 @@ def test_llm_failure_raises_unavailable_for_manual_review(error: Exception) -> N
         "不是对象",
     ],
 )
-def test_malformed_grading_result_raises_for_manual_review(payload: Any) -> None:
+def test_malformed_grading_result_falls_back_to_rubric(payload: Any) -> None:
+    """LLM 返回结构异常：同样走 rubric 兜底，不抛异常。"""
     llm = FakeLLMAdapter(default_json=payload)
-    with pytest.raises(LLMUnavailableError):
-        LLMAnswerGrader(llm=llm).grade(question=_essay_question(), answer="回答")
+    result = LLMAnswerGrader(llm=llm).grade(
+        question=_essay_question(), answer="模型容量过大"
+    )
+    assert result.is_correct is False  # 只命中 1/3，低于阈值
+    assert "自动判定" in result.feedback
+
+
+def test_llm_temperature_is_zero() -> None:
+    """批改固定 temperature=0，降低同一答案两次判分的抖动。"""
+    llm = FakeLLMAdapter(default_json={"is_correct": True, "feedback": "可以"})
+    LLMAnswerGrader(llm=llm).grade(question=_essay_question(), answer="回答")
+    assert llm.calls[0].temperature == 0.0
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("模型容量过大；训练数据不足；缺少正则化", True),  # 3/3
+        ("容量过大，数据不足", True),  # 2/3，达到 0.6
+        ("模型容量过大", False),  # 1/3，低于 0.6
+    ],
+)
+def test_rubric_matches_by_point_coverage(answer: str, expected: bool) -> None:
+    correct, feedback = grade_by_rubric(
+        reference_answer={"points": ["模型容量过大", "训练数据不足", "缺少正则化"]},
+        answer=answer,
+    )
+    assert correct is expected
+    assert feedback.startswith("要点命中")
+
+
+def test_rubric_keyword_pile_is_correct() -> None:
+    """口径：堆砌要点也算覆盖，表达与逻辑不扣分。"""
+    correct, _ = grade_by_rubric(
+        reference_answer={"points": ["正则化", "早停", "数据增强"]},
+        answer="正则化 早停 数据增强",
+    )
+    assert correct is True
+
+
+def test_rubric_without_points_is_wrong() -> None:
+    correct, feedback = grade_by_rubric(reference_answer={}, answer="任意作答")
+    assert correct is False
+    assert "无参考要点" in feedback
 
 
 def test_grader_satisfies_port() -> None:

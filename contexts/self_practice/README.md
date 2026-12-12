@@ -112,11 +112,13 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 | 出题上下文 | 后端从 `video.content_md` 读，组装 `VideoContent` | 决策 D-18 |
 | 多视频 | 并行出题、无单视频保底、失败隔离、缺额补题 | 决策 D-17 |
 | 每日限额 | 练习 2 次 / 考试 1 次，独立计数，中国自然日，校验在 LLM 之前 | FR-040 |
-| 判分 | 不定项集合相等；代码逐空 strip 后严格相等；主观题 LLM | FR-019 |
-| 计分 | 口径 A：每题 1 分；转人工不计入 `fullScore` | API 契约 §2.8 |
+| 判分 | 不定项集合相等；代码逐空 strip 后严格相等；主观题 LLM 按**知识点覆盖**判（`temperature=0`） | FR-019 |
+| 主观题口径 | 只看要点覆盖，表达方式、逻辑结构、语言组织不扣分 | 2026-12-12 定 |
+| 计分 | 口径 A：每题 1 分；`fullScore` 恒等于 `questionCount` | API 契约 §2.8 |
 | 防作弊 | `generate` / `chapter-exam` / 未提交回顾不返回 `referenceAnswer` / `explanation` | API 契约 §2.7、§2.11 |
-| 非 JSON | `complete_json` 内重试一次；仍失败丢弃该批题并记日志 | 需求书 :784 |
-| 批改异常 | 该题 `isCorrect=null`、`score=null` 转人工，不阻塞其它题 | 需求书 :785 |
+| 非 JSON | 出题：`complete_json` 内重试一次；仍失败丢弃该批题并记日志 | 需求书 :784 |
+| 批改异常 | **rubric 确定性兜底**（要点命中 >= 0.6 判对），不转人工、不阻塞其它题 | 需求书 :510、:682 |
+| 重复提交 | 判分中重复提交 → `409/20003`；作答按 `(practice_id, question_id)` 幂等写入 | FR-040 配套 |
 
 ## 7. 状态机
 
@@ -171,6 +173,9 @@ grade   : START → collect_answers → grade → persist_answers → summarize 
 | 前端两页未接入 | `PracticeView.vue` / `ExamView.vue` 仍是占位，`practice.js` 仍 `USE_MOCK=true` | 本轮不做 |
 | 生产路由未聚合 | `api/routes/practice.py` 仍是空 router，生产入口 404 | 组长取消两行注释 |
 | 单视频超时按整批丢弃 | 一次 LLM 调用生成多题，JSON 失败时整批丢弃 | 契约允许；日志区分“非 JSON” |
+| rubric 兜底可能误判 | 关键词/3-gram 匹配较粗，措辞差异大时会漏判或误判 | 仅作 LLM 故障降级；阈值 0.6 可调 |
+| 判分锁仅进程内 | 多 worker 部署时锁不共享，仍可能并发判分两次 | 生产换 MySQL 行锁（`SELECT ... FOR UPDATE`） |
+| 批改为同步接口 | 主观题多时请求需 10–25s，前端需长超时；无“判分中”状态可轮询 | 短期前端防重 + 超时；要轮询需加 `grading` 状态（契约变更） |
 
 ## 10. 文件索引
 
@@ -180,7 +185,7 @@ grade   : START → collect_answers → grade → persist_answers → summarize 
 | `domain/repositories.py` | 仓储 Protocol 与只读投影 |
 | `application/state.py` | `PracticeState` 定义与瘦身约定 |
 | `application/graph.py` | 9 节点、条件边、中断/恢复、判分与汇总 |
-| `infrastructure/practice_repository.py` | 三表读写、限额统计、事务提交 |
+| `infrastructure/practice_repository.py` | 三表读写、限额统计、幂等写作答、事务提交 |
 | `interface/dependencies.py` | 装配生产者与 checkpointer（唯一跨上下文 import 点） |
 | `interface/routes.py` | 4 个接口与响应脱敏/回填 |
 | `interface/schemas.py` | 请求模型 |
