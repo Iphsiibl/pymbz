@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1473766052836982786",
+    "courseTitle": "JavaSE 第三部分",
+    "chapterId": "demo_1473766052836982786_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1473766052836982786_01",
+      "title": "【演示】接口多态与异常边界",
+      "durationSeconds": 3600,
+      "courseDocument": "# 接口多态与异常边界\n\n## 案例问题\n\n同一套练习如何同时支持选择题和问答题的评分规则？\n\n## 核心原理\n\n接口定义调用约定，实现类提供不同算法。父类型引用可以指向不同实现对象，实例方法的覆盖在运行时根据实际类型分派。\n\n## 推演与实现\n\n配置精确匹配和关键词匹配两种教学规则。调用方只依赖 Rule，通过构造不同实现更换策略。关键词规则只用于演示多态，不能判断真实论述答案是否正确。\n\n```java\ninterface Rule {\n    boolean accepts(String answer);\n}\nclass Exact implements Rule {\n    @Override public boolean accepts(String answer) {\n        return \"A\".equals(answer);\n    }\n}\nclass Keyword implements Rule {\n    @Override public boolean accepts(String answer) {\n        return answer.contains(\"接口\");\n    }\n}\nclass Check {\n    static boolean test(Rule rule, String answer) {\n        return answer != null && rule.accepts(answer.trim());\n    }\n}\n```\n\n## 边界与验证\n\n实现接口方法需保留 public 可见性。重写使用 Override 注解及早发现签名错误。空引用由入口统一处理，业务不匹配与程序异常分开。若需要共享状态或模板流程，可以在接口之外使用抽象基类。\n\n## 课堂练习\n\n增加一个忽略大小写的实现，确认调用方无需增加类型判断。",
+      "summary": "接口定义调用约定，实现类提供不同算法。父类型引用可以指向不同实现对象，实例方法的覆盖在运行时根据实际类型分派。配置精确匹配和关键词匹配两种教学规则。调用方只依赖 Rule，通过构造不同实现更换策略。关键词规则只用于演示多态，不能判断真实论述答案是否正确。实现接口方法需保留 public 可见性。重写使用 Override 注解及早发现签名错误。空引用由入口统一处理，业务不匹配与程序异常分开。若需要共享状态或模板流程，可以在接口之外使用抽象基类。"
+    }
+  ]
+}

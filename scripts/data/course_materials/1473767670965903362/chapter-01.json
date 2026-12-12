@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1473767670965903362",
+    "courseTitle": "SpringBoot实战项目（物业管理系统）",
+    "chapterId": "demo_1473767670965903362_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1473767670965903362_01",
+      "title": "【演示】物业报修工单的状态流转",
+      "durationSeconds": 3600,
+      "courseDocument": "# 物业报修工单的状态流转\n\n## 案例问题\n\n两名维修人员同时接单，怎样确保只有一人领取成功？\n\n## 核心原理\n\n工单可从待处理变为已接单，再变为已完成。服务层管理状态转换，数据库条件更新同时比较工单编号、当前状态和版本号。\n\n## 推演与实现\n\n两名人员看到的版本都是 4。首个事务更新状态并把版本变成 5。后一个请求再使用版本 4 时，受影响行数为零。应用需区分不存在和已被领取的情况。\n\n```java\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.stereotype.Service;\nimport org.springframework.transaction.annotation.Transactional;\n@Service\nclass RepairService {\n    private final JdbcTemplate db;\n    RepairService(JdbcTemplate db) {\n        this.db = db;\n    }\n    @Transactional\n    public boolean claim(long id, long worker, int version) {\n        String sql = \"UPDATE ticket SET worker=?, state='TAKEN', \"\n                   + \"version=version+1 WHERE id=? \"\n                   + \"AND state='OPEN' AND version=?\";\n        int changed = db.update(sql, worker, id, version);\n        return changed == 1;\n    }\n}\n```\n\n## 边界与验证\n\n先读取再无条件保存会覆盖其他人的修改。事务边界应覆盖领取和相关业务记录，外部通知应考虑提交失败。报修人员身份从可信会话获得。\n\n## 课堂练习\n\n模拟两个请求使用相同版本，观察第二次更新的行数，再分析重复点击时应返回什么提示。",
+      "summary": "工单可从待处理变为已接单，再变为已完成。服务层管理状态转换，数据库条件更新同时比较工单编号、当前状态和版本号。两名人员看到的版本都是 4。首个事务更新状态并把版本变成 5。后一个请求再使用版本 4 时，受影响行数为零。应用需区分不存在和已被领取的情况。先读取再无条件保存会覆盖其他人的修改。事务边界应覆盖领取和相关业务记录，外部通知应考虑提交失败。报修人员身份从可信会话获得。"
+    }
+  ]
+}

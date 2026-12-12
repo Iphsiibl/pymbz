@@ -61,7 +61,10 @@ http.interceptors.response.use(
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(USER_KEY)
       if (window.location.pathname !== '/login') {
-        window.location.assign('/login')
+        window.location.replace(
+          '/login?redirect=' +
+            encodeURIComponent(window.location.pathname + window.location.search),
+        )
       }
     }
     return Promise.reject(wrapped)

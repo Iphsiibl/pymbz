@@ -39,3 +39,21 @@ export async function fetchKnowledgePoints(courseId) {
   if (!courseId) return { courseId: '', courseTitle: '', lessonNum: 0, total: 0, items: [] }
   return http.get(`/catalog/courses/${encodeURIComponent(courseId)}/knowledge-points`)
 }
+
+// 目录接口每页最多 24 门。详情也要能定位未在首页展示的已购课程。
+export async function loadCatalog(courseId) {
+  const items = []
+  let page = 1
+  do {
+    const result = await fetchCourses({ page, pageSize: 24, includeUnlisted: Boolean(courseId) })
+    if (courseId) {
+      const match = result.items.find((item) => item.courseId === courseId)
+      if (match) return match
+    } else {
+      items.push(...result.items)
+    }
+    if (page >= (result.totalPages || 1)) break
+    page++
+  } while (true)
+  return courseId ? null : items
+}

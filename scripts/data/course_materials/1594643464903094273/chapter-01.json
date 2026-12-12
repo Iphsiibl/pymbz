@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1594643464903094273",
+    "courseTitle": "Git版本控制工具",
+    "chapterId": "demo_1594643464903094273_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1594643464903094273_01",
+      "title": "【演示】工作区、暂存区与提交历史",
+      "durationSeconds": 3600,
+      "courseDocument": "# 工作区、暂存区与提交历史\n\n## 案例问题\n\n同一个文件改了两次，为什么提交中只包含第一次修改？\n\n## 核心原理\n\n工作区保存正在编辑的文件，暂存区记录下次提交的候选快照，HEAD 通常指向当前分支的最新提交。git add 将当时的内容写入暂存区。\n\n## 推演与实现\n\n在独立练习目录里先提交一份大纲。切换到练习分支，追加第二行并暂存，随后追加第三行。git diff 查看未暂存差异，git diff --cached 查看相对 HEAD 的已暂存差异。\n\n```bash\n# 以下操作只在独立练习目录执行\ngit init -b main\ngit config user.name Demo\ngit config user.email demo@example.invalid\necho Intro > outline.txt\ngit add outline.txt\ngit commit -m \"docs(course): initial outline\"\ngit switch -c lesson\necho Arrays >> outline.txt\ngit add outline.txt\necho Lists >> outline.txt\ngit diff\ngit diff --cached\ngit status --short\ngit commit -m \"docs(course): add arrays\"\ngit show HEAD:outline.txt\ngit status --short\n```\n\n## 边界与验证\n\n普通 git commit 采纳暂存区快照，之后的未暂存修改仍保留。提交是本地操作，远端同步是另一项操作。分支移动不会自动把提交复制到其他分支。\n\n## 课堂练习\n\n对照最终提交的文件内容与工作区，解释为什么第三行仍显示为修改。仅在一次性空目录练习。",
+      "summary": "工作区保存正在编辑的文件，暂存区记录下次提交的候选快照，HEAD 通常指向当前分支的最新提交。git add 将当时的内容写入暂存区。在独立练习目录里先提交一份大纲。切换到练习分支，追加第二行并暂存，随后追加第三行。git diff 查看未暂存差异，git diff --cached 查看相对 HEAD 的已暂存差异。普通 git commit 采纳暂存区快照，之后的未暂存修改仍保留。提交是本地操作，远端同步是另一项操作。分支移动不会自动把提交复制到其他分支。"
+    }
+  ]
+}

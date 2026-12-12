@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1473766052925063170",
+    "courseTitle": "JavaSE第五部分",
+    "chapterId": "demo_1473766052925063170_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1473766052925063170_01",
+      "title": "【演示】装饰器、代理与接口组合",
+      "durationSeconds": 3600,
+      "courseDocument": "# 装饰器、代理与接口组合\n\n## 案例问题\n\n怎样给课程简介增加标签，同时让原始实现仍能单独使用？\n\n## 核心原理\n\n装饰器与被包装对象实现同一个接口，通过组合增强已有行为。静态代理也常采用相同结构，但关注访问控制或调用管理。适配器用于把已有接口转换成调用方需要的形态。\n\n## 推演与实现\n\n把标题提供者作为构造参数传入包装类。调用 render 时先委托给原对象，再添加标签。多个装饰器可以逐层包装，顺序决定最终文字排列。\n\n```java\ninterface Text {\n    String render();\n}\nclass Label implements Text {\n    private final Text inner;\n    private final String prefix;\n    Label(Text inner, String prefix) {\n        this.inner = inner;\n        this.prefix = prefix;\n    }\n    public String render() {\n        return prefix + inner.render();\n    }\n    public static void main(String[] args) {\n        Text raw = () -> \"集合\";\n        Text tagged = new Label(raw, \"[基础]\");\n        System.out.println(new Label(tagged, \"[Java]\").render());\n    }\n}\n```\n\n## 边界与验证\n\n包装对象必须调用内部对象的方法。若错误地递归调用自身，将无法结束。工厂可集中选择组合方式，调用方只需要知道接口。多个请求共享对象时避免把请求专属状态放入静态可变字段。\n\n## 课堂练习\n\n交换两个标签的包装顺序，画出调用栈和返回顺序。",
+      "summary": "装饰器与被包装对象实现同一个接口，通过组合增强已有行为。静态代理也常采用相同结构，但关注访问控制或调用管理。适配器用于把已有接口转换成调用方需要的形态。把标题提供者作为构造参数传入包装类。调用 render 时先委托给原对象，再添加标签。多个装饰器可以逐层包装，顺序决定最终文字排列。包装对象必须调用内部对象的方法。若错误地递归调用自身，将无法结束。工厂可集中选择组合方式，调用方只需要知道接口。多个请求共享对象时避免把请求专属状态放入静态可变字段。"
+    }
+  ]
+}

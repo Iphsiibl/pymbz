@@ -40,13 +40,16 @@ watch(
 
 <template>
   <div class="chat-panel">
-    <div ref="listRef" class="chat-list">
+    <div ref="listRef" class="chat-list" aria-live="polite">
+      <div class="welcome" v-if="!messages.length && !loading">
+        <img src="/mark.svg" alt="" width="42" height="42" />
+        <strong>今天想了解哪个知识点？</strong>
+        <span>输入你的问题，或选择下方的示例。</span>
+      </div>
       <div v-for="(m, i) in messages" :key="i" class="chat-item" :class="m.role">
         <div class="bubble">{{ m.content }}</div>
         <ul v-if="m.sources?.length" class="sources">
-          <li v-for="(s, j) in m.sources" :key="j">
-            {{ s.chapterTitle }} · {{ s.anchor }}
-          </li>
+          <li v-for="(s, j) in m.sources" :key="j">{{ s.chapterTitle }} · {{ s.anchor }}</li>
         </ul>
       </div>
       <div v-if="loading" class="chat-item assistant">
@@ -79,6 +82,20 @@ watch(
   overflow-y: auto;
   padding: 16px;
 }
+.welcome {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  text-align: center;
+  min-height: 100%;
+  color: var(--mbz-muted);
+  font-size: 14px;
+}
+.welcome strong {
+  font-size: 19px;
+  color: var(--mbz-ink);
+}
 .chat-item {
   margin-bottom: 12px;
   display: flex;
@@ -96,9 +113,10 @@ watch(
   border-radius: 8px;
   background: #f3f4f6;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .chat-item.user .bubble {
-  background: #dbeafe;
+  background: var(--mbz-brand-soft);
 }
 .bubble.muted {
   color: #9ca3af;

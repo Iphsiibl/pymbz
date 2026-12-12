@@ -1,0 +1,127 @@
+<script setup>
+import { RouterLink } from 'vue-router'
+import { cover } from '@/utils/courses'
+import CourseMeta from './CourseMeta.vue'
+import Icon from './Icon.vue'
+
+defineProps({
+  course: { type: Object, required: true },
+  owned: Boolean,
+  selectable: Boolean,
+  selected: Boolean,
+})
+</script>
+<template>
+  <component
+    :is="selectable ? 'button' : RouterLink"
+    class="course"
+    v-bind="
+      selectable
+        ? { type: 'button', 'aria-pressed': selected }
+        : { to: { name: owned ? 'learn' : 'course-detail', params: { courseId: course.courseId } } }
+    "
+  >
+    <div class="art">
+      <img loading="lazy" :src="cover(course)" alt="" />
+      <span v-if="course.subjectLevel1">{{ course.subjectLevel1 }}</span>
+      <div v-if="selectable && selected" class="check"><Icon name="check" /></div>
+    </div>
+    <div class="body">
+      <h3>{{ course.title }}</h3>
+      <CourseMeta :course="course" />
+      <slot />
+    </div>
+  </component>
+</template>
+<style scoped>
+.course {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--mbz-radius-md);
+  background: white;
+  overflow: hidden;
+  box-shadow:
+    var(--mbz-shadow-sm),
+    0 0 0 1px #1b1b2310;
+  transition:
+    transform 0.22s,
+    box-shadow 0.22s;
+}
+.course:hover {
+  transform: translateY(-4px);
+  box-shadow: var(--mbz-shadow-md);
+}
+button.course {
+  border: 0;
+  padding: 0;
+  text-align: left;
+}
+.course[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--mbz-brand), var(--mbz-shadow-sm);
+}
+.check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: white;
+  background: var(--mbz-brand);
+  border: 2px solid white;
+  border-radius: 50%;
+}
+.art {
+  aspect-ratio: 16/9;
+  position: relative;
+  background: #fff1e4;
+  overflow: hidden;
+}
+.art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.art span {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  background: #ffffffe8;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #35363c;
+}
+.body {
+  padding: 17px 18px 19px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+}
+.body h3 {
+  font-size: 18px;
+  line-height: 1.45;
+  letter-spacing: -0.25px;
+  margin: 0 0 auto;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .body {
+    padding: 12px;
+    gap: 9px;
+  }
+  .body h3 {
+    font-size: 15px;
+  }
+  .art span {
+    font-size: 10px;
+    top: 5px;
+    left: 5px;
+    padding: 2px 5px;
+  }
+}
+</style>

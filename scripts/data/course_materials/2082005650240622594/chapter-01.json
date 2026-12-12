@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "2082005650240622594",
+    "courseTitle": "大模型工程化落地算法引擎",
+    "chapterId": "demo_2082005650240622594_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_2082005650240622594_01",
+      "title": "【演示】RAG 召回、重排与证据评估",
+      "durationSeconds": 3600,
+      "courseDocument": "# RAG 召回、重排与证据评估\n\n## 案例问题\n\n课程问答检索到了相关讲义，答案为什么仍然缺少依据？\n\n## 核心原理\n\n检索增强生成先召回候选片段，再重排并筛选证据，最后将证据与问题一起交给生成模型。召回率衡量相关片段覆盖，精确率衡量返回结果中的相关比例。\n\n## 推演与实现\n\n假设标注相关片段为 A、C，原排序 B、A、C。在前两条中仅命中 A，精确率和召回率均为一半。重排若将 C 提到首位，需要再次核对 A 是否仍在窗口内。\n\n```python\ngold = {\"A\", \"C\"}\nscores = {\"A\": .88, \"B\": .32, \"C\": .93}\ncandidates = [\"B\", \"A\", \"C\", \"A\"]\ndef measure(ids, k):\n    unique = list(dict.fromkeys(ids))\n    selected = unique[:k]\n    hits = gold.intersection(selected)\n    precision = len(hits) / max(1, len(selected))\n    recall = len(hits) / len(gold)\n    return precision, recall\nordered = sorted(candidates,\n                 key=scores.get,\n                 reverse=True)\nprint(measure(candidates, 2))\nprint(measure(ordered, 2))\nassert measure(ordered, 2) == (1, 1)\n```\n\n## 边界与验证\n\n切块过短可能割裂条件，过长会挤占上下文。保留文档 ID 和段落锚点，评估时区分检索失败和生成偏离。候选中没有正确片段时，单靠重排无法补回；证据不足时应明确告知。\n\n## 课堂练习\n\n比较不同 K 值的结果。插入重复片段，观察去重在截断前后的差别。",
+      "summary": "检索增强生成先召回候选片段，再重排并筛选证据，最后将证据与问题一起交给生成模型。召回率衡量相关片段覆盖，精确率衡量返回结果中的相关比例。假设标注相关片段为 A、C，原排序 B、A、C。在前两条中仅命中 A，精确率和召回率均为一半。重排若将 C 提到首位，需要再次核对 A 是否仍在窗口内。切块过短可能割裂条件，过长会挤占上下文。保留文档 ID 和段落锚点，评估时区分检索失败和生成偏离。候选中没有正确片段时，单靠重排无法补回；证据不足时应明确告知。"
+    }
+  ]
+}

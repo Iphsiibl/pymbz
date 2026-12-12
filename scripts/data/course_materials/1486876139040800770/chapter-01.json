@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1486876139040800770",
+    "courseTitle": "RabbitMQ消息中间件(最新版本)",
+    "chapterId": "demo_1486876139040800770_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1486876139040800770_01",
+      "title": "【演示】RabbitMQ 路由与消费确认",
+      "durationSeconds": 3600,
+      "courseDocument": "# RabbitMQ 路由与消费确认\n\n## 案例问题\n\n课程发布后搜索服务和通知服务都需要事件，应该使用一个还是两个队列？\n\n## 核心原理\n\n生产者将消息发给交换机，交换机通过绑定选择队列。direct 使用精确路由键匹配。两个服务各用一个队列可以分别收到副本，同一队列的多个消费者通常分担处理。\n\n## 推演与实现\n\n示例使用 Pika 的阻塞通道，两个队列绑定相同路由键。消费者完成业务处理后手动确认，预取数限制未确认消息数量。消费确认与发布者确认作用于不同环节。\n\n```python\ndef setup(channel, handle):\n    exchange = \"course.events\"\n    channel.exchange_declare(\n        exchange=exchange, exchange_type=\"direct\", durable=True)\n    for queue in (\"search\", \"notice\"):\n        channel.queue_declare(queue=queue, durable=True)\n        channel.queue_bind(queue=queue,\n                           exchange=exchange,\n                           routing_key=\"course.published\")\n    channel.basic_qos(prefetch_count=4)\n    def receive(ch, method, properties, body):\n        handle(body)\n        ch.basic_ack(delivery_tag=method.delivery_tag)\n    channel.basic_consume(queue=\"search\",\n                          on_message_callback=receive,\n                          auto_ack=False)\n    channel.start_consuming()\n```\n\n## 边界与验证\n\n消费者在提交业务后、确认前退出可能造成重投。业务处理应允许重复事件。永久失败要设置有限重试和隔离策略，避免重复投递堵塞正常消息。\n\n## 课堂练习\n\n将通知绑定改为另一个键，推演两个队列的接收结果，并说明确认丢失时如何去重。",
+      "summary": "生产者将消息发给交换机，交换机通过绑定选择队列。direct 使用精确路由键匹配。两个服务各用一个队列可以分别收到副本，同一队列的多个消费者通常分担处理。示例使用 Pika 的阻塞通道，两个队列绑定相同路由键。消费者完成业务处理后手动确认，预取数限制未确认消息数量。消费确认与发布者确认作用于不同环节。消费者在提交业务后、确认前退出可能造成重投。业务处理应允许重复事件。永久失败要设置有限重试和隔离策略，避免重复投递堵塞正常消息。"
+    }
+  ]
+}

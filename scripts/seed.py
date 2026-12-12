@@ -3,6 +3,7 @@
 用法（项目根目录）：
 
     python -m scripts.seed
+    python -m scripts.seed --materials-only  # 只补缺失的目录课程、章节和课件
 
 产出：
 1. **联调课程** `course_001`（机器学习入门）：1 个章节、3 个视频（含 contentMd 与 summary）、
@@ -14,42 +15,45 @@
    课程名 / 课时数 / 时长 / 简介**与快照逐字一致**，
    快照原文在 `scripts/data/upstream_courses_page1..4.json`，本脚本不改一个字。
    封面按课程名用 H3 生图模型生成后放在 `frontend/public/covers/upstream/`，
-   这里只存相对路径。
+   这里只存相对路径。另加载 Transformer 原样例和 31 份演示课件。
 3. **演示学员账号**（决策 D-19）：`student` 表里一行 `stu_1001`，
    登录手机号 `13800000000`、口令 `stu123`（库里存 bcrypt 哈希）。
 4. **演示学员的购课记录**（决策 D-20）：`stu_1001` × `course_001` 一行有效购课。
-   course_001 不上主页（listed=False），学员在首页点不到、买不了；而它是本地
-   **唯一带课件、能出题**的课程——不预置的话，改按「已购」口径后练习 / 章节考试
-   就没有可用的课。幂等：已有有效记录不重复插入，退过课的翻回有效。
+   此预置只在全量模式下执行，公开课程不添加购课记录。
 
 全员联调都用这份数据，不要各自造数据。
 
-注意：contentMd / summary 是**造出来的占位内容**（用 filler 拼到目标字数），
+注意：course_001 的 contentMd / summary 是**造出来的占位内容**（用 filler 拼到目标字数），
 目的是让题量映射（FR-014 :428）与代码题判断（FR-015 :432）能被稳定触发；
 真实课件内容由教研提供（需求书 §8.3.15 :469-474）。
 
 老库注意：`course` 表新增过 `cover_url` / `lesson_num` / `duration_seconds` / `listed` 列，
-老库先 `alembic stamp head` 再 `alembic upgrade head`（见 AGENTS.md），否则 seed 会因为列不存在而报错。
+老库先 `alembic stamp head` 再 `alembic upgrade head`（见 AGENTS.md）。
 """
 
+# ruff: noqa: E402  # 必须先加载 .env，再初始化数据库模块
 from __future__ import annotations
 
+import argparse
 import html as html_lib
 import json
 import re
 from pathlib import Path
 
 from dotenv import load_dotenv
+from sqlalchemy.orm import Session
 
 load_dotenv()  # .env 中的 DATABASE_URL 需在 shared 导入前生效
 
-from shared.common.enums import PurchaseStatus
-from shared.common.util.string_util import count_chars, has_long_code_block
 from contexts.platform.infrastructure.demo_accounts import (
     DEMO_STUDENT_ID,
     DEMO_STUDENT_MOBILE,
     build_demo_student_row,
 )
+from scripts.course_materials import seed_course_materials
+from shared.common.enums import PurchaseStatus
+from shared.common.util.date_util import cn_now_naive, now_cn_naive
+from shared.common.util.string_util import count_chars, has_long_code_block, mask_phone
 from shared.infrastructure.db import SessionLocal, init_db
 from shared.infrastructure.db.models import (
     Chapter,
@@ -62,7 +66,6 @@ from shared.infrastructure.db.models import (
     StudentVideoProgress,
     Video,
 )
-from shared.common.util.date_util import cn_now_naive, now_cn_naive
 
 STUDENT_ID = "stu_1001"
 COURSE_ID = "course_001"
@@ -150,7 +153,7 @@ UPSTREAM_COVER_FILES: dict[str, str] = {
     "1528585827788623874": "/covers/upstream/c32-jsp-servlet.jpg",
 }
 
-# 早期为演示临时补的样例课程（course_002~009）：本次用上游快照替换掉，seed 时一并清库。
+# 早期为演示临时补的样例课程（course_002~009）：全量导入时下架，保留已有引用。
 LEGACY_CATALOG_COURSE_IDS: tuple[str, ...] = tuple(f"course_{i:03d}" for i in range(2, 10))
 
 
@@ -174,9 +177,8 @@ def _subject_parent_name(subject_id: str | None) -> str | None:
     """一级分类名。老分类树里有一级分类 id 也不在上游树中，按内容推断。"""
     if not subject_id:
         return None
-    return (
-        UPSTREAM_SUBJECT_PARENT_NAME_OVERRIDES.get(subject_id)
-        or UPSTREAM_SUBJECT_NAMES.get(subject_id)
+    return UPSTREAM_SUBJECT_PARENT_NAME_OVERRIDES.get(subject_id) or UPSTREAM_SUBJECT_NAMES.get(
+        subject_id
     )
 
 
@@ -276,53 +278,22 @@ def build_videos() -> list[Video]:
     ]
 
 
-def seed_upstream_courses(session) -> list[dict[str, object]]:
-    """写入上游快照课程（幂等）：课程名 / 课时数 / 时长 / 简介与快照一致。
-
-    **不编造章节与视频**——上游快照里没有，库里就不写；课时数与时长按快照字段如实入库。
-    """
+def seed_upstream_courses(
+    session: Session, *, missing_only: bool = False
+) -> list[dict[str, object]]:
+    """同步目录快照，保留已有章节、课件及其关联记录。"""
     rows = load_upstream_courses()
-    course_ids = [str(row["course_id"]) for row in rows]
-
-    # 幂等：先清掉同 id 的旧数据（含早期样例课程 course_002~009）
-    session.query(Video).filter(Video.course_id.in_(course_ids)).delete(
-        synchronize_session=False
-    )
-    session.query(Chapter).filter(Chapter.course_id.in_(course_ids)).delete(
-        synchronize_session=False
-    )
-    session.query(Course).filter(Course.course_id.in_(course_ids)).delete(
-        synchronize_session=False
-    )
-    session.query(Video).filter(Video.course_id.in_(LEGACY_CATALOG_COURSE_IDS)).delete(
-        synchronize_session=False
-    )
-    session.query(Chapter).filter(Chapter.course_id.in_(LEGACY_CATALOG_COURSE_IDS)).delete(
-        synchronize_session=False
-    )
-    session.query(Course).filter(Course.course_id.in_(LEGACY_CATALOG_COURSE_IDS)).delete(
-        synchronize_session=False
-    )
-    session.flush()
-
-    for row in rows:
-        session.add(
-            Course(
-                course_id=str(row["course_id"]),
-                title=str(row["title"]),
-                subject_level1=row["subject_level1"],
-                subject_level2=row["subject_level2"],
-                description=row["description"],
-                cover_url=row["cover_url"],
-                lesson_num=int(row["lesson_num"]),
-                duration_seconds=(
-                    int(row["duration_seconds"])
-                    if row["duration_seconds"] is not None
-                    else None
-                ),
-                listed=bool(row["listed"]),
-            )
+    if not missing_only:
+        session.query(Course).filter(Course.course_id.in_(LEGACY_CATALOG_COURSE_IDS)).update(
+            {Course.listed: False}
         )
+    for row in rows:
+        course = session.get(Course, row["course_id"])
+        if course is None:
+            session.add(Course(**row))
+        elif not missing_only:
+            for key, value in row.items():
+                setattr(course, key, value)
     session.flush()
     return rows
 
@@ -334,9 +305,7 @@ def seed_demo_student(session) -> None:
     口令明文 `stu123` 只在这里转成 bcrypt 哈希，库里永远只有哈希。
     """
     row = build_demo_student_row(now=cn_now_naive())
-    existing = (
-        session.query(Student).filter(Student.student_id == DEMO_STUDENT_ID).one_or_none()
-    )
+    existing = session.query(Student).filter(Student.student_id == DEMO_STUDENT_ID).one_or_none()
     if existing is None:
         session.add(row)
         return
@@ -351,8 +320,6 @@ def seed_demo_student(session) -> None:
 def seed_demo_purchase(session) -> None:
     """给演示学员预置 `course_001` 的购课记录（决策 D-20）。
 
-    course_001 不上主页（listed=False），学员点不到、买不了；它是本地唯一
-    带课件、能出题的课程，不预置则练习 / 章节考试没有可用的课。
     幂等：同一 (student_id, course_id) 只有一行（表上有唯一约束）——
     没有就插入，退过课的翻回有效，已有效的不动。
     """
@@ -381,10 +348,18 @@ def seed_demo_purchase(session) -> None:
         row.updated_at = cn_now_naive()
 
 
-def seed() -> None:
+def seed(*, materials_only: bool = False) -> None:
     init_db()
     with SessionLocal() as session:
-        # 幂等：先清掉同 id 的旧数据
+        upstream_rows = seed_upstream_courses(session, missing_only=materials_only)
+        added = seed_course_materials(session, upstream_rows)
+        if materials_only:
+            session.commit()
+            print(f"已检查 {len(upstream_rows)} 门目录课程，新增 {added} 节样例，已有课时保留。")
+            return
+
+        # 仅重建隐藏联调课的演示记录
+        videos = build_videos()
         for model, column in (
             (PracticeAnswer, PracticeAnswer.practice_id),
             (PracticeQuestion, PracticeQuestion.practice_id),
@@ -394,11 +369,10 @@ def seed() -> None:
                 synchronize_session=False
             )
         session.query(StudentVideoProgress).filter(
-            StudentVideoProgress.student_id == STUDENT_ID
+            StudentVideoProgress.student_id == STUDENT_ID,
+            StudentVideoProgress.video_id.in_([v.video_id for v in videos]),
         ).delete(synchronize_session=False)
-        session.query(Video).filter(Video.course_id == COURSE_ID).delete(
-            synchronize_session=False
-        )
+        session.query(Video).filter(Video.course_id == COURSE_ID).delete(synchronize_session=False)
         session.query(Chapter).filter(Chapter.course_id == COURSE_ID).delete(
             synchronize_session=False
         )
@@ -437,7 +411,6 @@ def seed() -> None:
             )
         )
         session.flush()
-        videos = build_videos()
         session.add_all(videos)
         session.flush()
         now = now_cn_naive()
@@ -452,7 +425,7 @@ def seed() -> None:
                 for video in videos
             ]
         )
-        upstream_rows = seed_upstream_courses(session)
+        print(f"新增目录课程样例 {added} 节")
         seed_demo_student(session)
         seed_demo_purchase(session)
         session.commit()
@@ -466,20 +439,27 @@ def seed() -> None:
             )
         total_minutes = sum(v.duration_seconds for v in videos) // 60
         print(f"  三个视频合计 {total_minutes} 分钟（前端 45–120 分钟校验用）")
-        print(f"  上游快照课程 {len(upstream_rows)} 门（四页 38 条去重后；首页课程列表 / 分类导航用）")
+        print(f"  上游快照课程 {len(upstream_rows)} 门（四页去重后）")
         print(
-            f"  演示学员 {DEMO_STUDENT_ID} | 登录手机号 {DEMO_STUDENT_MOBILE} | 口令 stu123"
+            f"  演示学员 {DEMO_STUDENT_ID} | 登录手机号 {mask_phone(DEMO_STUDENT_MOBILE)}"
             "（口令在库里是 bcrypt 哈希；手机号对外展示一律脱敏）"
         )
-        print(f"  已购课程（决策 D-20）：{DEMO_STUDENT_ID} × {COURSE_ID}（唯一能出题的联调课，幂等预置）")
+        print(f"  已购课程（决策 D-20）：{DEMO_STUDENT_ID} × {COURSE_ID}（隐藏联调课，幂等预置）")
         for row in upstream_rows:
             duration = row["duration_seconds"]
-            duration_text = f"{int(duration) // 60} 分钟" if duration is not None else "上游未提供时长"
+            duration_text = (
+                f"{int(duration) // 60} 分钟" if duration is not None else "上游未提供时长"
+            )
             print(
                 f"    {row['course_id']} {row['title']} | {row['subject_level1']} / "
-                f"{row['subject_level2']} | {row['lesson_num']} 课时 | {duration_text}"
+                f"{row['subject_level2']} | {row['lesson_num']} 课时"
+                f" | {duration_text}"
             )
 
 
 if __name__ == "__main__":
-    seed()
+    parser = argparse.ArgumentParser(description="本地联调种子数据")
+    parser.add_argument(
+        "--materials-only", action="store_true", help="只补目录与课件，不写账号、购课或进度"
+    )
+    seed(materials_only=parser.parse_args().materials_only)

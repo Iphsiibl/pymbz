@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1517831806391955457",
+    "courseTitle": "JavaScript+jQuery(最新版)",
+    "chapterId": "demo_1517831806391955457_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1517831806391955457_01",
+      "title": "【演示】事件冒泡与 jQuery 委托",
+      "durationSeconds": 3600,
+      "courseDocument": "# 事件冒泡与 jQuery 委托\n\n## 案例问题\n\n为什么列表初始化以后新加入的按钮点了没有反应？\n\n## 核心原理\n\n直接绑定只作用于当时匹配到的元素。委托把处理器放在稳定的祖先节点上，利用事件冒泡匹配后代选择器。target 是原始触发元素，委托回调里的 this 指向匹配节点。\n\n## 推演与实现\n\n列表项中将标题放在按钮内部的 span。点击文字时 target 是 span，按钮上的 data-id 应从匹配按钮读取。示例使用普通函数保留 jQuery 设置的 this。\n\n```javascript\nfunction mount(list, output) {\n  const root = $(list)\n  const selector = 'button[data-id]'\n  root.off('click.course', selector)\n  root.on('click.course', selector, function () {\n    const id = $(this).attr('data-id')\n    $(output).text(id)\n  })\n  return function add(id, title) {\n    const button = $('<button>').attr('type', 'button')\n    button.attr('data-id', id)\n    $('<span>').text(title).appendTo(button)\n    root.append(button)\n  }\n}\nconst add = mount('#courses', '#selected')\nadd('a', 'Java')\nadd('b', 'Vue')\n```\n\n## 边界与验证\n\n命名空间方便重复挂载时只解除本模块的监听。用 text 写入普通文本。若其他处理器提前停止冒泡，祖先委托可能收不到事件。\n\n## 课堂练习\n\n动态添加第二个按钮并点击内部文字，比较直接绑定与委托的结果。",
+      "summary": "直接绑定只作用于当时匹配到的元素。委托把处理器放在稳定的祖先节点上，利用事件冒泡匹配后代选择器。target 是原始触发元素，委托回调里的 this 指向匹配节点。列表项中将标题放在按钮内部的 span。点击文字时 target 是 span，按钮上的 data-id 应从匹配按钮读取。示例使用普通函数保留 jQuery 设置的 this。命名空间方便重复挂载时只解除本模块的监听。用 text 写入普通文本。若其他处理器提前停止冒泡，祖先委托可能收不到事件。"
+    }
+  ]
+}

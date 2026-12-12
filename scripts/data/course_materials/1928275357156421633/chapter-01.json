@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1928275357156421633",
+    "courseTitle": "MYSQL技术",
+    "chapterId": "demo_1928275357156421633_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1928275357156421633_01",
+      "title": "【演示】连接、分组与零记录统计",
+      "durationSeconds": 3600,
+      "courseDocument": "# 连接、分组与零记录统计\n\n## 案例问题\n\n要保留尚未发生报名的课程，应该怎样写统计 SQL？\n\n## 核心原理\n\n主键唯一标识记录。左连接保留左表行，右表没有匹配时以 NULL 补齐。COUNT 列名忽略空值，COUNT 星号统计结果行数。\n\n## 推演与实现\n\n在 ON 中限制有效报名，再按课程编号和标题分组。课程 B 只有取消记录，连接后仍保留一行，其右侧学员字段为空，所以有效报名数为零。\n\n```sql\nCREATE TEMPORARY TABLE lessons (\n    id INT PRIMARY KEY,\n    title VARCHAR(40)\n);\nCREATE TEMPORARY TABLE joins_demo (\n    lesson INT,\n    student INT,\n    active INT,\n    PRIMARY KEY (lesson, student)\n);\nINSERT INTO lessons VALUES (1,'A'),(2,'B');\nINSERT INTO joins_demo VALUES (1,10,1),(2,11,0);\nSELECT l.id, l.title, COUNT(j.student) AS total\nFROM lessons AS l\nLEFT JOIN joins_demo AS j\n  ON j.lesson = l.id AND j.active = 1\nGROUP BY l.id, l.title\nORDER BY l.id;\n```\n\n## 边界与验证\n\n若把右表状态条件移到 WHERE，空值行会被过滤。复合主键防止同一学员在同一课程重复登记。索引选择需结合过滤条件和实际执行计划。\n\n## 课堂练习\n\n加入没有任何报名记录的课程，分别使用两种 COUNT 表达式观察差异。",
+      "summary": "主键唯一标识记录。左连接保留左表行，右表没有匹配时以 NULL 补齐。COUNT 列名忽略空值，COUNT 星号统计结果行数。在 ON 中限制有效报名，再按课程编号和标题分组。课程 B 只有取消记录，连接后仍保留一行，其右侧学员字段为空，所以有效报名数为零。若把右表状态条件移到 WHERE，空值行会被过滤。复合主键防止同一学员在同一课程重复登记。索引选择需结合过滤条件和实际执行计划。"
+    }
+  ]
+}

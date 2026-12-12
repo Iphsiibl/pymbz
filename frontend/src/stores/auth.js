@@ -31,6 +31,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** 登录 / 注册成功后的会话落盘（token + user），两处共用同一份存储逻辑 */
   function applySession(data) {
+    if (!data?.token || !data?.user?.studentId) throw new Error('登录信息不完整，请重试')
     token.value = data.token
     user.value = data.user
     localStorage.setItem(TOKEN_KEY, data.token)

@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1473767671007846402",
+    "courseTitle": "SpringSecurity框架",
+    "chapterId": "demo_1473767671007846402_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1473767671007846402_01",
+      "title": "【演示】Spring Security 身份与授权规则",
+      "durationSeconds": 3600,
+      "courseDocument": "# Spring Security 身份与授权规则\n\n## 案例问题\n\n哪些用户可以浏览课程，哪些用户可以编辑课程？\n\n## 核心原理\n\n认证建立当前用户身份，授权判断该身份能否执行特定操作。请求按声明顺序匹配访问规则，精确规则通常排在宽泛规则前。\n\n## 推演与实现\n\n示例只公开目录读取，编辑路径要求教师角色，其余请求需要登录。hasRole 使用默认 ROLE_ 前缀。业务层还应判断教师是否拥有目标课程。\n\n```java\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\nimport org.springframework.http.HttpMethod;\nimport org.springframework.security.config.Customizer;\nimport org.springframework.security.config.annotation.web.builders.HttpSecurity;\nimport org.springframework.security.web.SecurityFilterChain;\n@Configuration\nclass CoursePolicy {\n    @Bean\n    SecurityFilterChain chain(HttpSecurity http) throws Exception {\n        http.authorizeHttpRequests(registry -> registry\n            .requestMatchers(HttpMethod.GET, \"/catalog/**\").permitAll()\n            .requestMatchers(\"/edit/**\").hasRole(\"TEACHER\")\n            .anyRequest().authenticated());\n        http.formLogin(Customizer.withDefaults());\n        return http.build();\n    }\n}\n```\n\n## 边界与验证\n\n隐藏按钮不能代替服务端检查。匿名访问保护资源时表单登录可重定向登录页，已认证但权限不足通常返回拒绝访问。测试应覆盖不同身份与 HTTP 方法。\n\n## 课堂练习\n\n列出匿名用户、学员和教师访问两个路径的预期结果，分析规则顺序的影响。",
+      "summary": "认证建立当前用户身份，授权判断该身份能否执行特定操作。请求按声明顺序匹配访问规则，精确规则通常排在宽泛规则前。示例只公开目录读取，编辑路径要求教师角色，其余请求需要登录。hasRole 使用默认 ROLE_ 前缀。业务层还应判断教师是否拥有目标课程。隐藏按钮不能代替服务端检查。匿名访问保护资源时表单登录可重定向登录页，已认证但权限不足通常返回拒绝访问。测试应覆盖不同身份与 HTTP 方法。"
+    }
+  ]
+}

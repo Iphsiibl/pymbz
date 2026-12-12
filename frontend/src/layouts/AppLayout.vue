@@ -1,210 +1,247 @@
 <script setup>
-/**
- * 主布局：顶部导航 + 内容区（组长维护）。
- *
- * 视觉基准：docs/设计稿/home-mockup.jpg 的顶部导航。
- * 右侧在未登录时显示「登录 / 免费试听」，登录后显示当前演示账号与退出按钮。
- */
-import { computed } from 'vue'
-import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import SalesAssistant from '@/components/SalesAssistant.vue'
 import BrandMark from '@/components/BrandMark.vue'
+import SearchBox from '@/components/SearchBox.vue'
+import Icon from '@/components/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
-
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
-
-const navItems = [
-  { to: '/', label: '首页', exact: true },
-  { to: '/chat', label: '对话' },
-  { to: '/practice', label: '自主练习' },
-  { to: '/exam', label: '章节考试' },
-  { to: '/analytics', label: '学情看板' },
-  { to: '/my-courses', label: '我的课程' },
-  { to: '/profile', label: '个人中心' },
+const expanded = ref(false)
+const showSales = computed(() => ['home', 'courses', 'course-detail'].includes(route.name))
+watch(
+  () => route.fullPath,
+  () => (expanded.value = false),
+)
+const nav = [
+  ['/', '首页', ['home']],
+  ['/courses', '课程中心', ['courses', 'course-detail']],
+  ['/my-courses', '学习中心', ['my-courses', 'learn', 'profile', 'practice', 'exam', 'analytics']],
+  ['/teaching', 'AI 助教', ['chat', 'teaching']],
 ]
-
-const isFlush = computed(() => route.meta.fullBleed === true)
-
-function isActive(item) {
-  return item.exact ? route.path === item.to : route.path.startsWith(item.to)
-}
-
 function logout() {
   auth.logout()
-  router.push('/')
+  router.replace('/')
 }
 </script>
-
 <template>
-  <div class="app-layout">
-    <header class="app-header">
-      <RouterLink to="/" class="brand-link" aria-label="码帮智 首页">
-        <BrandMark />
-      </RouterLink>
-
-      <nav class="nav">
+  <header @keydown.esc="expanded = false">
+    <div class="shell bar">
+      <RouterLink to="/" aria-label="码帮智首页"><BrandMark /></RouterLink>
+      <nav :class="{ expanded }" id="main-nav">
         <RouterLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="nav-link"
-          :class="{ active: isActive(item) }"
+          v-for="[path, label, names] in nav"
+          :key="path"
+          :to="path"
+          :class="{ current: names.includes(route.name) }"
+          @click="expanded = false"
         >
-          {{ item.label }}
+          {{ label }}
         </RouterLink>
+        <SearchBox class="mobile-search" @submit="expanded = false" />
       </nav>
-
-      <div class="actions">
+      <div class="account">
+        <SearchBox v-if="route.name !== 'courses'" class="desktop-search" />
         <template v-if="auth.isLoggedIn">
-          <span class="user-chip" :title="auth.user?.displayName">
-            <span class="user-chip__dot" />
-            {{ auth.user?.displayName || auth.user?.mobile }}
-          </span>
-          <button class="btn btn--ghost" type="button" @click="logout">退出</button>
+          <RouterLink class="person" to="/profile" aria-label="个人中心"
+            ><Icon name="user" />{{ auth.user?.displayName || '个人中心' }}</RouterLink
+          >
+          <button class="text-link" @click="logout">退出</button>
         </template>
         <template v-else>
-          <RouterLink to="/login" class="btn btn--ghost">登录</RouterLink>
-          <RouterLink to="/login" class="btn btn--solid">免费试听</RouterLink>
+          <RouterLink :to="{ path: '/login', query: { redirect: route.fullPath } }"
+            >登录</RouterLink
+          >
+          <RouterLink
+            class="action"
+            :to="{ path: '/register', query: { redirect: route.fullPath } }"
+            >免费注册</RouterLink
+          >
         </template>
+        <button
+          class="menu"
+          aria-label="导航菜单"
+          aria-controls="main-nav"
+          :aria-expanded="expanded"
+          @click="expanded = !expanded"
+        >
+          <Icon :name="expanded ? 'close' : 'menu'" :size="23" />
+        </button>
       </div>
-    </header>
-
-    <main class="app-main" :class="{ 'app-main--flush': isFlush }">
-      <RouterView />
-    </main>
-  </div>
+    </div>
+  </header>
+  <main
+    :class="{ legacy: ['chat', 'teaching', 'practice', 'exam', 'analytics'].includes(route.name) }"
+  >
+    <RouterView />
+  </main>
+  <SalesAssistant v-if="showSales" :key="auth.user?.studentId || 'guest'" />
+  <footer :class="{ 'with-sales': showSales }" v-if="!['chat', 'teaching', 'learn'].includes(route.name)">
+    <div class="shell line spread">
+      <span>码帮智 · 在线编程学习</span>
+      <div class="line">
+        <RouterLink to="/courses">课程中心</RouterLink
+        ><RouterLink to="/my-courses">我的课程</RouterLink
+        ><RouterLink to="/profile">个人中心</RouterLink>
+      </div>
+    </div>
+  </footer>
 </template>
-
 <style scoped>
-.app-layout {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--mbz-bg);
-}
-
-.app-header {
-  display: flex;
-  align-items: center;
-  gap: 32px;
-  padding: 14px 40px;
-  background: var(--mbz-surface);
+header {
+  background: white;
   border-bottom: 1px solid var(--mbz-line);
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 100;
 }
-
-.brand-link {
-  display: inline-flex;
-  align-items: center;
-}
-
-.nav {
+.bar,
+.account,
+nav,
+nav a,
+.bar > a,
+.person {
   display: flex;
   align-items: center;
-  gap: 30px;
-  flex: 1;
+  white-space: nowrap;
 }
-
-.nav-link {
+.bar {
+  height: 76px;
+  gap: clamp(28px, 4.3vw, 64px);
+}
+nav {
+  height: 100%;
+  gap: clamp(22px, 2.55vw, 38px);
+  font-weight: 500;
+  font-size: 16px;
+}
+nav a {
+  height: 100%;
+  position: relative;
+}
+nav a.current,
+nav a:hover,
+.account > a:not(.action):hover,
+footer a:hover {
+  color: var(--mbz-brand);
+}
+nav a.current {
+  font-weight: bold;
+}
+.current::after {
+  content: '';
+  position: absolute;
+  bottom: 12px;
+  left: calc(50% - 12px);
+  width: 24px;
+  height: 3px;
+  border-radius: 4px;
+  background: currentColor;
+}
+.account {
+  margin-left: auto;
+  gap: 22px;
+  font-weight: 500;
+}
+.person {
+  gap: 6px;
+  max-width: 124px;
+  overflow: hidden;
+}
+.account .action {
+  min-height: 39px;
+  padding: 0 19px;
+  border-radius: 24px;
+}
+.desktop-search {
+  width: clamp(185px, 19vw, 270px);
+  margin-right: 8px;
+}
+.menu,
+.mobile-search {
+  display: none;
+}
+main {
+  min-height: calc(100vh - 176px);
+}
+.legacy {
+  padding: 24px var(--gutter);
+  margin: auto;
+  max-width: 1380px;
+}
+footer {
+  border-top: 1px solid var(--mbz-line);
+  padding: 28px 0;
   color: var(--mbz-muted);
-  font-size: 15px;
-  padding: 6px 2px;
-  border-bottom: 2px solid transparent;
-  transition: color 0.2s ease, border-color 0.2s ease;
-}
-
-.nav-link:hover {
-  color: var(--mbz-ink);
-}
-
-.nav-link.active {
-  color: var(--mbz-ink);
-  font-weight: 600;
-  border-bottom-color: var(--mbz-brand);
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 38px;
-  padding: 0 20px;
-  border-radius: 999px;
-  font-size: 14px;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition: all 0.2s ease;
-}
-
-.btn--ghost {
-  background: var(--mbz-surface);
-  border-color: var(--mbz-brand);
-  color: var(--mbz-brand);
-}
-
-.btn--ghost:hover {
-  background: var(--mbz-brand-soft);
-}
-
-.btn--solid {
-  background: var(--mbz-brand);
-  color: #fff;
-}
-
-.btn--solid:hover {
-  background: var(--mbz-brand-dark);
-}
-
-.user-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 16px;
-  border-radius: 999px;
-  background: var(--mbz-brand-soft);
-  color: var(--mbz-brand);
   font-size: 14px;
 }
-
-.user-chip__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--mbz-sand);
+footer.with-sales {
+  padding-bottom: calc(86px + env(safe-area-inset-bottom));
 }
-
-.app-main {
-  flex: 1;
+footer .line .line {
+  gap: 24px;
 }
-
-.app-main--flush {
-  padding: 0;
-}
-
-@media (max-width: 900px) {
-  .app-header {
-    padding: 12px 20px;
-    gap: 16px;
+@media (max-width: 1060px) {
+  .desktop-search {
+    display: none;
   }
-
-  .nav {
-    gap: 16px;
-    overflow-x: auto;
+}
+@media (max-width: 820px) {
+  .bar {
+    height: 64px;
+    gap: 12px;
   }
-
-  .nav-link {
-    white-space: nowrap;
+  .account {
+    gap: 14px;
+    font-size: 14px;
+  }
+  .account .action {
+    padding-inline: 14px;
+    min-height: 35px;
+  }
+  nav {
+    display: none;
+    position: absolute;
+    left: 0;
+    top: 100%;
+    height: auto;
+    background: white;
+    width: 100%;
+    padding: 12px var(--gutter) 20px;
+    box-shadow: var(--mbz-shadow-md);
+  }
+  .expanded {
+    display: grid;
+    gap: 4px;
+  }
+  .mobile-search {
+    display: flex;
+    margin-top: 10px;
+  }
+  nav a {
+    padding: 9px 0;
+  }
+  .current::after {
+    display: none;
+  }
+  .menu {
+    display: flex;
+    border: none;
+    background: none;
+    padding: 5px 0 5px 4px;
+  }
+  .legacy {
+    padding: 14px 10px;
+  }
+}
+@media (max-width: 380px) {
+  .account {
+    gap: 9px;
+  }
+  .person {
+    font-size: 0; gap: 0; padding: 6px;
   }
 }
 </style>

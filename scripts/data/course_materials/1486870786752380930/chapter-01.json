@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1486870786752380930",
+    "courseTitle": "VueJS深度讲解",
+    "chapterId": "demo_1486870786752380930_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1486870786752380930_01",
+      "title": "【演示】Vue 响应式筛选与列表标识",
+      "durationSeconds": 3600,
+      "courseDocument": "# Vue 响应式筛选与列表标识\n\n## 案例问题\n\n切换筛选条件时，如何确保选中状态仍对应原来的课程？\n\n## 核心原理\n\nref 包装可变状态，在脚本中通过 value 访问。computed 从依赖派生显示结果，依赖变化时重新计算。模板可自动解包顶层 ref。\n\n## 推演与实现\n\n把关键词与选中 ID 分开保存。过滤只生成可见子集，不修改原始数组。使用稳定课程 ID 作为 key，列表重排后组件仍可复用对应的身份。\n\n```vue\n<script setup>\nimport { ref, computed } from 'vue'\nconst q = ref('')\nconst selected = ref(null)\nconst courses = ref([\n  { id: 'a', title: 'Java' },\n  { id: 'b', title: 'Vue' }\n])\nconst visible = computed(() =>\n  courses.value.filter(c => c.title.includes(q.value.trim()))\n)\n</script>\n<template>\n  <input v-model=\"q\" aria-label=\"搜索\">\n  <button v-for=\"c in visible\" :key=\"c.id\"\n    :aria-pressed=\"selected === c.id\" @click=\"selected = c.id\">\n    {{ c.title }}\n  </button>\n</template>\n```\n\n## 边界与验证\n\n使用数组下标保存选择会在过滤后指向别的对象。计算属性应避免修改源列表。需要请求远程数据时，可使用侦听器管理副作用并丢弃过期响应。\n\n## 课堂练习\n\n先选 Vue 再筛选 Java，清空关键词后检查选中状态是否恢复。",
+      "summary": "ref 包装可变状态，在脚本中通过 value 访问。computed 从依赖派生显示结果，依赖变化时重新计算。模板可自动解包顶层 ref。把关键词与选中 ID 分开保存。过滤只生成可见子集，不修改原始数组。使用稳定课程 ID 作为 key，列表重排后组件仍可复用对应的身份。使用数组下标保存选择会在过滤后指向别的对象。计算属性应避免修改源列表。需要请求远程数据时，可使用侦听器管理副作用并丢弃过期响应。"
+    }
+  ]
+}
