@@ -10,6 +10,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { fetchCategories, fetchCourses } from '@/api/catalog'
+import SalesAssistant from '@/components/SalesAssistant.vue'
 
 const router = useRouter()
 
@@ -261,6 +262,9 @@ onMounted(async () => {
       <span class="footer__links">关于我们 · 联系我们 · 帮助中心</span>
       <span class="footer__copy">© 2026 码帮智 · 教育智能体平台</span>
     </footer>
+
+    <!-- 右下角咨询助手（组员 2）：固定定位，随页面滚动不动 -->
+    <SalesAssistant />
   </div>
 </template>
 
