@@ -58,6 +58,38 @@ _ENROLLMENT_WORDS: tuple[str, ...] = (
     "优惠",
     "分期",
     "证书",
+    "试听",
+)
+
+# 用户在回答"要不要了解这一块"时的肯定表态（**整句相等**才算，避免"可以试听吗"被当成确认）
+_CONFIRM_WORDS: frozenset[str] = frozenset(
+    {
+        "好",
+        "好的",
+        "好呀",
+        "好滴",
+        "行",
+        "可以",
+        "对",
+        "对的",
+        "是的",
+        "是",
+        "嗯",
+        "嗯嗯",
+        "确定",
+        "就这个",
+        "这个",
+        "就它",
+        "要",
+        "想",
+        "了解",
+        "想了解",
+        "想了解下",
+        "继续",
+        "说说",
+        "看看",
+        "没问题",
+    }
 )
 
 # 学习咨询（FR-004）
@@ -119,6 +151,12 @@ def _is_uncertain(text: str) -> bool:
     return any(word in text for word in _UNCERTAIN_WORDS)
 
 
+def _is_confirm(text: str) -> bool:
+    """整句等于肯定词才算确认（去标点后比较），避免把"可以试听吗"当确认。"""
+    key = re.sub(r"[^\w\u4e00-\u9fff]+", "", text)
+    return key in _CONFIRM_WORDS
+
+
 def detect_intent(
     message: str,
     *,
@@ -133,7 +171,8 @@ def detect_intent(
     category_tree = tree or CategoryTree()
     text = normalize_text(message).casefold()
 
-    level1 = _match_level1(text) or prev.level1
+    matched_level1 = _match_level1(text)
+    level1 = matched_level1 or prev.level1
 
     matched_level2 = _match_level2(text, level1, category_tree)
     if matched_level2 is not None:
@@ -170,6 +209,22 @@ def detect_intent(
             action=GuidanceAction.ASK_TEACHER,
         )
 
+    # 上一轮在问"要不要了解这块"，用户答"就这个 / 了解 / 对" → 落实唯一选项，别停在追问里
+    confirming = _is_confirm(text)
+    if confirming and prev.level1 and prev.action in (
+        GuidanceAction.ASK_LEVEL1,
+        GuidanceAction.ASK_LEVEL2,
+        GuidanceAction.CLARIFY,
+    ):
+        options = category_tree.level2_options(prev.level1)
+        if len(options) == 1:
+            return Intent(
+                level1=prev.level1,
+                level2=options[0],
+                kind=IntentKind.COURSE_INTRO,
+                action=GuidanceAction.RECOMMEND,
+            )
+
     # 多轮记忆：本轮没给新信息时沿用上一轮已选的一级 + 二级
     if level1 and level1 == prev.level1 and prev.level2:
         return Intent(
@@ -180,13 +235,37 @@ def detect_intent(
         )
 
     if level1:
-        if not category_tree.level2_options(level1):
+        options = category_tree.level2_options(level1)
+        if not options:
             # 该方向没有任何课程 → 如实告知 + 引导留资（ACC-014 :1141）
             return Intent(
                 level1=level1,
                 level2=None,
                 kind=IntentKind.CATEGORY_GUIDE,
                 action=GuidanceAction.NO_MATCH,
+            )
+        if len(options) == 1 and matched_level1 and prev.level1 == level1 and prev.action in (
+            GuidanceAction.ASK_LEVEL2,
+            GuidanceAction.CLARIFY,
+        ):
+            # 该方向只有这一个细分、用户又明确说了这个方向 → 直接给课程，不再复读追问
+            return Intent(
+                level1=level1,
+                level2=options[0],
+                kind=IntentKind.COURSE_INTRO,
+                action=GuidanceAction.RECOMMEND,
+            )
+        if not matched_level1 and prev.action in (
+            GuidanceAction.ASK_LEVEL1,
+            GuidanceAction.ASK_LEVEL2,
+            GuidanceAction.CLARIFY,
+        ):
+            # 这句没给出方向、细分或咨询意图（如"手机壳"）→ 换个说法确认，别把上一句原样复读
+            return Intent(
+                level1=level1,
+                level2=None,
+                kind=IntentKind.UNCLEAR,
+                action=GuidanceAction.CLARIFY,
             )
         return Intent(
             level1=level1,

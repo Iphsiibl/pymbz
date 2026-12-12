@@ -16,15 +16,20 @@ from dataclasses import dataclass
 from typing import Any
 
 from contexts.sales_assistant.domain.course_match import filter_courses
+from contexts.sales_assistant.domain.faq_query import build_search_query
 from contexts.sales_assistant.domain.intent import detect_intent, detect_intent_from_history
 from contexts.sales_assistant.domain.ports import (
     ConversationRepositoryPort,
     CourseCatalogPort,
     DialogueMemoryPort,
+    DialogueTurn,
+    FaqHit,
+    FaqIndexPort,
     ReplyComposerPort,
     ReplyRequest,
 )
 from contexts.sales_assistant.domain.value_objects import (
+    CategoryTree,
     Course,
     GuidanceAction,
     Intent,
@@ -32,6 +37,9 @@ from contexts.sales_assistant.domain.value_objects import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 次条候选与首条的分差阈值：超过这个差距就只保留一条，避免混入无关主题
+_FAQ_SCORE_GAP = 0.10
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,15 +96,23 @@ class SalesChatUseCase:
         conversations: ConversationRepositoryPort,
         memory: DialogueMemoryPort,
         composer: ReplyComposerPort,
+        faq_index: FaqIndexPort | None = None,
     ) -> None:
         self._catalog = catalog
         self._conversations = conversations
         self._memory = memory
         self._composer = composer
+        self._faq = faq_index
 
     def execute(self, command: ChatCommand) -> ChatOutcome:
         history = list(self._memory.history(command.conversation_id))
         tree = self._catalog.get_tree(conversation_id=command.conversation_id)
+
+        # FAQ 优先：先按上文改写检索句，取 top 候选；命中后以原文为**唯一事实源**
+        # 交给话术层改写（客服口吻）。改写不可用时退回原文，保证一定能答上。
+        hits = self._collect_faq_hits(command, history)
+        if hits:
+            return self._answer_faq(command, hits, tree=tree, history=history)
 
         previous = detect_intent_from_history(
             [turn.content for turn in history if turn.role == "user"],
@@ -122,6 +138,83 @@ class SalesChatUseCase:
             reply=reply.text,
             intent=intent,
             courses=courses,
+            need_lead=need_lead_for(intent),
+            recorded=recorded,
+        )
+
+    def _collect_faq_hits(
+        self,
+        command: ChatCommand,
+        history: Sequence[DialogueTurn],
+    ) -> list[FaqHit]:
+        """改写检索句 → 取 top 候选；只保留与首条足够接近的补充原文。
+
+        补一条是为了复合问题（"学费怎么交、服务多久"）能同时拿到依据；
+        但差距过大的候选会把无关主题混进事实源，宁可不要。
+        """
+        if self._faq is None:
+            return []
+        recent_user = [turn.content for turn in history if turn.role == "user"][-1:]
+        query = build_search_query(command.message, recent_user)
+        if query != command.message:
+            logger.info(
+                "FAQ 检索句已按上文改写：%s -> %s",
+                command.message,
+                query,
+            )
+        hits = list(self._faq.search_topk(query, raw=command.message, k=3))
+        if not hits:
+            return []
+        best = hits[0]
+        extra = [hit for hit in hits[1:2] if best.score - hit.score <= _FAQ_SCORE_GAP]
+        return [best, *extra]
+
+    def _answer_faq(
+        self,
+        command: ChatCommand,
+        hits: Sequence[FaqHit],
+        *,
+        tree: CategoryTree,
+        history: Sequence[DialogueTurn],
+    ) -> ChatOutcome:
+        """FAQ 命中：原文只做事实源，回复由话术层改写成客服口吻。
+
+        改写失败（模型不可用 / 未过校验）时退回首条原文——原文是人工审过的，
+        宁可语气生硬，也不能让用户拿不到答案。
+        """
+        best = hits[0]
+        intent = Intent(
+            level1=None,
+            level2=None,
+            kind=IntentKind.ENROLLMENT if best.category == "enrollment" else IntentKind.STUDY,
+            action=GuidanceAction.ANSWER_FAQ,
+        )
+        result = self._composer.compose(
+            ReplyRequest(
+                intent=intent,
+                courses=(),
+                tree=tree,
+                history=history,
+                faq_hits=tuple(hits),
+            )
+        )
+        text = best.answer if result.degraded else result.text
+        self._memory.append(command.conversation_id, "user", command.message)
+        self._memory.append(command.conversation_id, "assistant", text)
+        recorded = self._record(command, text)
+        logger.info(
+            "FAQ 命中 %s(+%d) score=%.3f degraded=%s conversationId=%s",
+            best.faq_id,
+            len(hits) - 1,
+            best.score,
+            result.degraded,
+            command.conversation_id,
+        )
+        return ChatOutcome(
+            conversation_id=command.conversation_id,
+            reply=text,
+            intent=intent,
+            courses=[],
             need_lead=need_lead_for(intent),
             recorded=recorded,
         )

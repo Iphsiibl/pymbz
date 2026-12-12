@@ -34,6 +34,7 @@ class GuidanceAction(StrEnum):
     RECOMMEND = "recommend"  # 已定位二级分类 → 查课程并推荐
     ANSWER_FAQ = "answer_faq"  # 报名/就业/学习类咨询
     NO_MATCH = "no_match"  # 该方向暂无课程 → 如实告知并引导留资
+    CLARIFY = "clarify"  # 本轮没听出有效信息 → 复述当前问题、换个说法确认（不重复上一句）
 
 
 @dataclass(frozen=True, slots=True)
