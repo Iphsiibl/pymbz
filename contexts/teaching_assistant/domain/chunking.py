@@ -18,6 +18,20 @@ StrategyName = Literal["by_heading", "fixed_size", "heading_fixed", "paragraph"]
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
+# 代码残留行即便写成 '# xxx' 也不是标题（如 '# {'、'# data = ['）
+_INVALID_HEADING_RE = re.compile(r"^[\{\}\[\]\(\)#=`~\\|/>+\-]+$")
+_CODE_HEADING_RE = re.compile(
+    r"=|\bdef\b|\bclass\b|\bimport\b|client\.|print\(|\{|\}|\[|\]"
+)
+
+
+def _valid_heading(title: str) -> bool:
+    t = title.strip()
+    if not t or _INVALID_HEADING_RE.match(t):
+        return False
+    if _CODE_HEADING_RE.search(t):
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -53,7 +67,7 @@ def _split_sections(md: str) -> list[tuple[str, str, list[str]]]:
             buf.append(line)
             continue
         m = _HEADING_RE.match(line) if not in_fence else None
-        if m:
+        if m and _valid_heading(m.group(2)):
             if buf:
                 sections.append((anchor, title, buf))
                 buf = []

@@ -35,6 +35,13 @@ _BULLET_CHARS = ("★", "●", "•", "▪", "◆", "■", "→", "↓", "↑", 
 # PDF 字体缺字产生的替换符：直接清除（多为装饰性 emoji/箭头，正文不丢失）
 _REPLACEMENT = "\ufffd"
 
+# Wingdings/Symbol 字体在 PDF 中被提取成私有区（PUA）字符：
+#   \uf0b7（实心方块项目符）、\uf0d8（勾/箭头，常被渲染成 Ø）
+# 这些字符进入语料后表现为 "Ø删除所有用户" 之类的脏数据，统一清洗成 '•'。
+_PUA_BULLET_REPLACEMENTS = {"\uf0b7": "•", "\uf0d8": "•", "\uf0a7": "•"}
+# 目录树框线字符（纯装饰，无知识价值）
+_BOX_DRAWING_CHARS = set("─│┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬")
+
 
 @dataclass
 class Line:
@@ -58,13 +65,19 @@ class ConvertReport:
 
 
 def _clean_line(s: str) -> str:
-    """规范化单行：去控制字符、合并空白，保留中文标点。"""
+    """规范化单行：去控制字符、框线与字体私有区脏字符，保留中文标点。"""
     s = unicodedata.normalize("NFKC", s)
     out: list[str] = []
     for ch in s:
+        # 字体私有区项目符：映射成普通 '•'（否则会渲染成 Ø 等怪符号）
+        ch = _PUA_BULLET_REPLACEMENTS.get(ch, ch)
         if ch == _REPLACEMENT:  # 字体缺字装饰符，直接丢弃
             continue
+        if ch in _BOX_DRAWING_CHARS:  # 目录树框线，纯装饰
+            continue
         cat = unicodedata.category(ch)
+        if cat == "Co":  # 其余私有区字符：丢弃
+            continue
         if cat == "Cc" and ch not in "\t":
             continue
         out.append(ch)
@@ -95,6 +108,14 @@ def _extract_lines(page: pymupdf.Page) -> list[Line]:
                     weighted[round(s.get("size", 0), 1)] += len(t)
             size = weighted.most_common(1)[0][0] if weighted else 0.0
             is_bullet = text[0] in _BULLET_CHARS
+            # PDF 常把横向排列的多个要点抽到同一行："•A•B•C"。
+            # 拆成独立要点行，才能被切成独立切片，不再粘连成一坨脏数据。
+            if text.count("•") >= 2:
+                for part in text.split("•"):
+                    part = part.strip()
+                    if part:
+                        lines.append(Line(text=f"• {part}", size=size, is_bullet=True))
+                continue
             lines.append(Line(text=text, size=size, is_bullet=is_bullet))
     return lines
 
@@ -106,16 +127,51 @@ def _body_size(lines: list[Line]) -> float:
     return weighted.most_common(1)[0][0] if weighted else 12.0
 
 
+_CODE_START_RE = re.compile(r"^\s*(?:#|//|/\*|\*|>>>|\.\.\.)")
+_CODE_TOKEN_RE = re.compile(
+    r"(?:(?<=\s)|^)(?:def|class|import|from|return|print|await|if|for|while)\b"
+    r"|[=(){}\[\]]|->|\"\"\"|'''"
+)
+
+
+def _looks_like_code(text: str) -> bool:
+    """识别代码/代码注释行，避免 PDF 里的 '# xxx' 被当成 Markdown 标题。"""
+    if _CODE_START_RE.match(text):
+        return True
+    if text.startswith(("\"", "'", "{", "}", "[", "]", "(", ")")):
+        return True
+    if _CODE_TOKEN_RE.search(text):
+        return True
+    return False
+
+
+def _drop_body_line(text: str) -> bool:
+    """清理代码注释、JSON 碎片和明显的可执行代码行；中文正文保留。"""
+    t = text.strip()
+    if t.startswith("#"):
+        return True
+    if t.startswith(("\"", "'", "{", "}", "[", "]")):
+        return True
+    if re.match(r"^(?://|/\*|\*)", t):
+        return True
+    # 少量明确会污染知识库的 API 调用行（保留一般代码正文，避免过度删减）
+    if re.search(r"\b(?:os\.getenv|open)\s*\(", t):
+        return True
+    return False
+
+
 def _heading_level(text: str, size: float, body: float) -> int | None:
     """返回标题层级 1/2/3；非标题返回 None。
 
     判据（保守，避免把 PPT 正文要点误判为标题）：
     A. 带章节编号（如 '1.2 xxx'）：点数+1 为层级（上限 3）。
     B. 无编号但字号显著大于正文（>= body+2.5）且行短（<=32 字）且非列表/句子。
-    纯装饰符号行、列表要点行一律不视为标题。
+    纯装饰符号行、列表要点行、代码/代码注释行一律不视为标题。
     """
     # 列表/装饰符号行先排除
     if text and text[0] in _BULLET_CHARS:
+        return None
+    if _looks_like_code(text):
         return None
 
     m = _SECTION_RE.match(text)
@@ -187,6 +243,10 @@ def convert_pdf(src: Path, dst: Path) -> ConvertReport:
             continue
         if not ln.text:
             flush()
+            continue
+
+        # 明确的代码注释/JSON 碎片不入正文，避免脏数据进入切片与向量库
+        if _drop_body_line(ln.text):
             continue
 
         # 合并断行：上一行以句末标点结尾则先收尾

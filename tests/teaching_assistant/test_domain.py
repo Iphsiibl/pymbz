@@ -4,7 +4,9 @@ from contexts.teaching_assistant.domain.chunking import (
     chunk_document, _split_sections, ALL_STRATEGIES,
 )
 from contexts.teaching_assistant.domain.models import RetrievalHit
-from contexts.teaching_assistant.domain.rules import build_sources, NO_EVIDENCE_ANSWER
+from contexts.teaching_assistant.domain.rules import (
+    build_sources, NO_EVIDENCE_ANSWER, OUT_OF_SCOPE_ANSWER, is_out_of_scope,
+)
 
 
 MD = """# 第一章 总览
@@ -89,3 +91,22 @@ def test_build_sources_truncates_excerpt():
 
 def test_no_evidence_message_exists():
     assert "没有找到" in NO_EVIDENCE_ANSWER
+
+
+def test_out_of_scope_detects_realtime_queries():
+    assert is_out_of_scope("今天北京天气怎么样？") is True
+    assert is_out_of_scope("现在深圳的气温是多少") is True
+    assert is_out_of_scope("今天的股价如何") is True
+    assert "实时信息" in OUT_OF_SCOPE_ANSWER
+
+
+def test_out_of_scope_does_not_block_course_meta_questions():
+    # 问课件内容本身（如何查天气）不应被当成实时查询拦截
+    assert is_out_of_scope("课件里 Agent 是怎么查天气的？") is False
+    assert is_out_of_scope("RAG 是什么？") is False
+
+
+def test_build_sources_exposes_doc_title():
+    hit = RetrievalHit("c1", "15_大模型Agent", "Agent 到底是什么", "# Agent",
+                       "内容", 0.9)
+    assert build_sources([hit])[0].doc_title == "15_大模型Agent"

@@ -2,13 +2,12 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from contexts.teaching_assistant.application.ask_service import AskService
 from contexts.teaching_assistant.interface import dependencies as deps
 from shared.infrastructure.db.base import Base
 from shared.infrastructure.db.models import ConversationMessage  # noqa: F401
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def test_get_ask_service_assembles_all_ports(monkeypatch):
@@ -31,7 +30,7 @@ def test_get_ask_service_assembles_all_ports(monkeypatch):
 
     with patch.object(deps, "_shared_embedder", return_value=FakeEmbedder()), \
          patch.object(deps, "_shared_explainer", return_value=object()), \
-         patch.object(deps, "LocalVectorStore", return_value=FakeStore()):
+         patch.object(deps, "build_vector_store", return_value=FakeStore()):
         # 清空 retrieval 缓存避免跨测试污染
         deps._shared_retrieval.cache_clear()
         svc = deps.get_ask_service(session=session)

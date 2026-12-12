@@ -12,7 +12,9 @@ from contexts.teaching_assistant.domain.models import AskResult, SourceRef
 from contexts.teaching_assistant.domain.ports import (
     ConversationRepositoryPort, EmbeddingPort, ExplanationPort, RetrievalPort,
 )
-from contexts.teaching_assistant.domain.rules import NO_EVIDENCE_ANSWER, build_sources
+from contexts.teaching_assistant.domain.rules import (
+    NO_EVIDENCE_ANSWER, OUT_OF_SCOPE_ANSWER, build_sources, is_out_of_scope,
+)
 from contexts.teaching_assistant.infrastructure.qwen_embedding import _load_dotenv
 
 logger = logging.getLogger(__name__)
@@ -29,8 +31,16 @@ class AskService:
     def ask(self, *, conversation_id: str, student_id: str, question: str) -> AskResult:
         _load_dotenv()
         top_k = int(os.getenv("TA_TOP_K", "5"))
-        min_score = float(os.getenv("TA_MIN_SCORE", "0.30"))
+        min_score = float(os.getenv("TA_MIN_SCORE", "0.50"))
         excerpt_limit = int(os.getenv("TA_EXCERPT_LIMIT", "200"))
+
+        # 0. 实时信息查询守卫：课件只讲"如何查"的举例，不含实时数据。
+        #    这类问题不检索、不调 LLM，直接如实告知超范围，杜绝编造天气/股价等数值。
+        if is_out_of_scope(question):
+            logger.info("问题属于实时信息查询，超出课件答疑范围，不检索不调 LLM")
+            result = AskResult(answer=OUT_OF_SCOPE_ANSWER, has_evidence=False)
+            self._save(conversation_id, student_id, question, result.answer, [])
+            return result
 
         # 1. 向量化问题 + 检索
         qv = self.embedder.embed([question])[0]

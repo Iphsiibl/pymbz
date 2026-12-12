@@ -1,22 +1,26 @@
 """本地嵌入式向量库（infrastructure 层）。
 
-- 用 JSON 持久化"块 + 向量"，无新增依赖、无独立服务，随应用上云部署。
+- 默认优先 Chroma（TA-05 定稿）：chromadb.PersistentClient 落盘，无独立服务；
+  chromadb 未安装时 build_vector_store(auto) 回退到零依赖 JSON 向量库。
 - 持久化目录默认在**仓库外**的用户目录（~/.pymbz/vector_store），满足数据/仓库分离；
   TA_VECTOR_DIR 可覆盖；首次运行会从仓库内旧目录 data/vector_store 自动迁移。
 - 检索来源可切换（TA_MATERIAL_SOURCE）：
     file（默认）—— data/clean/*.md（PDF 转出的课件 Markdown，用户明确要求的链路）
     db          —— chapter.content_md / video.content_md（分工文档 D-15 的原始口径）
-- 提供全量重建入口 rebuild() / rebuild_from_markdown() / rebuild_from_db()。
-- 检索：余弦相似度 top-k，可配置 min_score / top_k。
+- 提供全量重建入口 rebuild() 与命令行
+  `python -m contexts.teaching_assistant.infrastructure.vector_store`。
+- 检索：余弦相似度 top-k，可配置 min_score / top_k（TA_TOP_K / TA_MIN_SCORE）。
 """
 from __future__ import annotations
 
+import argparse
 import json
+import logging
 import os
 import shutil
+from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Sequence
 
 from sqlalchemy.orm import Session
 
@@ -26,6 +30,8 @@ from contexts.teaching_assistant.infrastructure.qwen_embedding import QwenEmbedd
 DEFAULT_VECTOR_SUBDIR = ".pymbz/vector_store"
 LEGACY_INDEX = Path("data/vector_store/index.json")
 DEFAULT_CLEAN_DIR = "data/clean"
+
+logger = logging.getLogger(__name__)
 
 
 def default_vector_dir() -> Path:
@@ -142,7 +148,7 @@ class LocalVectorStore:
             raise RuntimeError("切片结果为空，无法建库")
         vectors = self.embedder.embed([c.content for c in chunks])
         items = []
-        for c, v in zip(chunks, vectors):
+        for c, v in zip(chunks, vectors, strict=False):
             item = asdict(c)
             item["vector"] = v
             items.append(item)
@@ -166,11 +172,16 @@ class LocalVectorStore:
     def search(self, query_vector: Sequence[float], *, top_k: int = 5,
                min_score: float = 0.0) -> list[dict]:
         """余弦相似度检索，返回 [{chunk, score}, ...]，按得分降序。"""
+        if top_k <= 0:  # 边界：非正 top_k 不返回任何结果（与 Chroma 后端一致）
+            return []
         scored = []
         for item in self._index.get("items", []):
             score = QwenEmbedding.cosine(query_vector, item["vector"])
             if score >= min_score:
-                chunk = {k: item[k] for k in ("chunk_id", "doc_id", "title", "anchor", "content", "strategy")}
+                chunk = {
+                    k: item[k]
+                    for k in ("chunk_id", "doc_id", "title", "anchor", "content", "strategy")
+                }
                 scored.append({"chunk": chunk, "score": score})
         scored.sort(key=lambda x: x["score"], reverse=True)
         return scored[:top_k]
@@ -178,3 +189,69 @@ class LocalVectorStore:
     @property
     def count(self) -> int:
         return len(self._index.get("items", []))
+
+
+def _build_embedder():
+    """CLI 专用：按 TA_EMBEDDING_BACKEND 选择云端/本地 Embedding。"""
+    _load_dotenv()
+    if (os.getenv("TA_EMBEDDING_BACKEND") or "qwen").strip().lower() == "local":
+        from contexts.teaching_assistant.infrastructure.local_embedding import LocalEmbedding
+        return LocalEmbedding()
+    return QwenEmbedding()
+
+
+def build_vector_store(persist_dir: str | Path | None = None,
+                       embedder=None, *, backend: str | None = None) -> LocalVectorStore:
+    """向量库工厂：auto/chroma 优先 Chroma，缺依赖时 auto 回退 JSON。
+
+    backend=json 强制零依赖兜底；backend=chroma 强制 Chroma（缺依赖直接报错，
+    防止线上误以为用了 Chroma）。后端切换必须重建向量库。
+    """
+    _load_dotenv()
+    backend = (backend or os.getenv("TA_VECTOR_BACKEND") or "auto").strip().lower()
+    if backend in ("auto", "chroma"):
+        try:
+            from contexts.teaching_assistant.infrastructure.chroma_vector_store import (
+                ChromaVectorStore,
+            )
+            return ChromaVectorStore(persist_dir=persist_dir, embedder=embedder)
+        except ImportError as exc:
+            if backend == "chroma":
+                raise RuntimeError(
+                    "TA_VECTOR_BACKEND=chroma 需要 chromadb 依赖；"
+                    "请联系组长在 requirements.txt 加入 chromadb 后重试。"
+                ) from exc
+            logger.warning("chromadb 未安装，向量库回退零依赖 JSON 实现")
+    return LocalVectorStore(persist_dir=persist_dir, embedder=embedder)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """全量重建命令行入口（种子数据/课件更新后执行）。"""
+    parser = argparse.ArgumentParser(description="智能助教向量库全量重建")
+    parser.add_argument("--source", choices=["file", "db"], help="覆盖 TA_MATERIAL_SOURCE")
+    parser.add_argument("--md-dir", help="覆盖 TA_CLEAN_DIR（file 来源）")
+    parser.add_argument("--strategy", help="覆盖 TA_CHUNK_STRATEGY")
+    parser.add_argument("--backend", choices=["auto", "chroma", "json"], help="向量库后端")
+    parser.add_argument("--persist-dir", help="覆盖 TA_VECTOR_DIR")
+    args = parser.parse_args(argv)
+
+    _load_dotenv()
+    if args.source:
+        os.environ["TA_MATERIAL_SOURCE"] = args.source
+    store = build_vector_store(persist_dir=args.persist_dir,
+                               embedder=_build_embedder(), backend=args.backend)
+    session = None
+    if (args.source or os.getenv("TA_MATERIAL_SOURCE", "file")).strip().lower() == "db":
+        from shared.infrastructure.db.session import SessionLocal
+        session = SessionLocal()
+    try:
+        info = store.rebuild(session=session, md_dir=args.md_dir, strategy=args.strategy)
+    finally:
+        if session is not None:
+            session.close()
+    print(json.dumps(info, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

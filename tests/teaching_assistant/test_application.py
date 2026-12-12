@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contexts.teaching_assistant.application.ask_service import AskService
-from contexts.teaching_assistant.domain.rules import NO_EVIDENCE_ANSWER
+from contexts.teaching_assistant.domain.rules import NO_EVIDENCE_ANSWER, OUT_OF_SCOPE_ANSWER
 
 
 def test_ask_with_evidence_saves_turn_with_sources(fakes):
@@ -34,6 +34,27 @@ def test_ask_no_evidence_does_not_fabricate(fakes):
     assert len(fakes["repo"].calls) == 1  # 无依据也落库
     assert fakes["repo"].calls[0]["sources"] == []
     assert fakes["repo"].calls[0]["answer"] == NO_EVIDENCE_ANSWER
+
+
+def test_ask_out_of_scope_skips_retrieval_and_llm(fakes):
+    class GuardRetrieval:
+        hits = []
+        def __init__(self):
+            self.called = False
+        def search(self, query_vector, *, top_k, min_score):
+            self.called = True
+            return []
+
+    guard = GuardRetrieval()
+    svc = AskService(fakes["embedding"], guard, fakes["explainer"], fakes["repo"])
+    result = svc.ask(conversation_id="c_scope", student_id="s",
+                     question="今天北京天气怎么样？")
+    assert result.has_evidence is False
+    assert result.sources == []
+    assert result.answer == OUT_OF_SCOPE_ANSWER
+    assert guard.called is False  # 不检索
+    assert len(fakes["repo"].calls) == 1  # 仍落库
+    assert fakes["repo"].calls[0]["answer"] == OUT_OF_SCOPE_ANSWER
 
 
 def test_ask_respects_min_score_filter(fakes):
