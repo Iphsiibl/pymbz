@@ -15,7 +15,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from contexts.self_practice.domain.ports import GradeResult, Question
@@ -23,8 +23,9 @@ from contexts.self_practice.domain.repositories import (
     AnswerRecord,
     QuestionRecord,
     SessionRecord,
+    SessionSummary,
 )
-from shared.common.enums import QuestionType, SessionType
+from shared.common.enums import PracticeStatus, QuestionType, SessionType
 from shared.common.util.date_util import today_cn, utc_now_naive
 from shared.infrastructure.db.models import PracticeAnswer, PracticeQuestion, PracticeSession, Video
 
@@ -142,6 +143,56 @@ class SqlPracticeRepository:
                 content=dict(row.content or {}),
                 reference_answer=dict(row.reference_answer or {}),
                 explanation=row.explanation,
+            )
+            for row in rows
+        ]
+
+    def list_submitted_sessions(
+        self,
+        *,
+        student_id: str,
+        session_type: SessionType | str | None = None,
+    ) -> list[SessionSummary]:
+        """契约 §2.10：只返回已提交，按发起时间倒序，一次批量聚合作答统计。"""
+        stmt = (
+            select(PracticeSession)
+            .where(
+                PracticeSession.student_id == student_id,
+                PracticeSession.status == PracticeStatus.SUBMITTED,
+            )
+            .order_by(PracticeSession.started_at.desc(), PracticeSession.practice_id.desc())
+        )
+        if session_type is not None:
+            stmt = stmt.where(PracticeSession.session_type == SessionType(session_type))
+        rows = self._session.scalars(stmt).all()
+        if not rows:
+            return []
+
+        stats = self._session.execute(
+            select(
+                PracticeAnswer.practice_id,
+                func.count(PracticeAnswer.answer_id),
+                func.sum(case((PracticeAnswer.is_correct.is_(True), 1), else_=0)),
+            )
+            .where(PracticeAnswer.practice_id.in_([row.practice_id for row in rows]))
+            .group_by(PracticeAnswer.practice_id)
+        ).all()
+        counts = {
+            practice_id: (int(total), int(correct or 0))
+            for practice_id, total, correct in stats
+        }
+        return [
+            SessionSummary(
+                practice_id=row.practice_id,
+                session_type=row.session_type,
+                course_title=row.course_title,
+                started_at=row.started_at,
+                submitted_at=row.submitted_at,
+                status=str(row.status),
+                total_score=float(row.total_score) if row.total_score is not None else None,
+                full_score=float(row.full_score) if row.full_score is not None else None,
+                question_count=counts.get(row.practice_id, (0, 0))[0],
+                correct_count=counts.get(row.practice_id, (0, 0))[1],
             )
             for row in rows
         ]

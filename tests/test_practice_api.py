@@ -290,3 +290,80 @@ def test_duplicate_submit_conflict(api_client: TestClient) -> None:
     )
     assert second.status_code == 409
     assert second.json()["code"] == int(ErrorCode.PRACTICE_ALREADY_SUBMITTED)
+
+
+def _submit_practice(api_client: TestClient, student_id: str) -> dict[str, Any]:
+    """发起并提交一次练习，返回 generate 的 data。"""
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": student_id, "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    answers = [
+        {"questionId": question["questionId"], "answer": [0]}
+        for question in generated["questions"]
+    ]
+    assert api_client.post(
+        "/api/v1/practice/grade",
+        json={"practiceId": generated["practiceId"], "answers": answers},
+    ).status_code == 200
+    return generated
+
+
+def test_history_lists_only_submitted_sessions(api_client: TestClient) -> None:
+    """契约 §2.10：只返回已提交记录。"""
+    submitted = _submit_practice(api_client, "stu_hist")
+    # 再造一次未提交的会话
+    api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_hist", "videos": [{"videoId": "v1"}]},
+    )
+    body = api_client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_hist"}
+    ).json()["data"]
+    assert [item["practiceId"] for item in body["sessions"]] == [submitted["practiceId"]]
+
+
+def test_history_returns_stats_and_cn_time(api_client: TestClient) -> None:
+    """统计字段由作答聚合：全答对时 correctCount == questionCount。"""
+    submitted = _submit_practice(api_client, "stu_hist2")
+    sessions = api_client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_hist2"}
+    ).json()["data"]["sessions"]
+    assert len(sessions) == 1
+    item = sessions[0]
+    assert item["questionCount"] == len(submitted["questions"])
+    assert item["correctCount"] == len(submitted["questions"])
+    assert item["sessionType"] == "practice"
+    assert item["status"] == "submitted"
+    assert item["startedAt"].endswith("+08:00")
+    assert item["submittedAt"].endswith("+08:00")
+
+
+def test_history_filters_by_session_type(api_client: TestClient) -> None:
+    _submit_practice(api_client, "stu_hist3")
+    practice_only = api_client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_hist3", "sessionType": "practice"},
+    ).json()["data"]["sessions"]
+    exam_only = api_client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_hist3", "sessionType": "chapter_exam"},
+    ).json()["data"]["sessions"]
+    assert len(practice_only) == 1
+    assert exam_only == []
+
+
+def test_history_empty_for_unknown_student(api_client: TestClient) -> None:
+    body = api_client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_nobody"}
+    ).json()["data"]
+    assert body["sessions"] == []
+
+
+def test_history_rejects_invalid_session_type(api_client: TestClient) -> None:
+    response = api_client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_hist4", "sessionType": "foo"},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == int(ErrorCode.VALIDATION_ERROR)

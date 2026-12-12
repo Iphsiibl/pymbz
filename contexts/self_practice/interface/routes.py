@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from contexts.self_practice.application.graph import PracticeGraph
 from contexts.self_practice.domain.repositories import PracticeRepository
@@ -24,7 +24,7 @@ from contexts.self_practice.interface.schemas import (
     GradeRequest,
 )
 from shared.common.enums import PracticeStatus, SessionType
-from shared.common.exception import ErrorCode, NotFoundError
+from shared.common.exception import ErrorCode, NotFoundError, ValidationError
 from shared.common.util.date_util import to_cn
 from shared.infrastructure.web.response import ok
 
@@ -133,6 +133,47 @@ def grade(
                 _graded_result(item, records[item["question_id"]], manual_ids)
                 for item in result["results"]
             ],
+        }
+    )
+
+
+@router.get("/history")
+def history(
+    student_id: str = Query(alias="studentId", min_length=1),
+    session_type: str | None = Query(default=None, alias="sessionType"),
+    repository: PracticeRepository = Depends(get_repository),
+) -> dict[str, Any]:
+    """练习 / 考试记录（契约 §2.10）：只返回已提交，按发起时间倒序。
+
+    注意：该路由必须注册在 `/{practice_id}` 之前，否则会被当成 practiceId。
+    """
+    normalized: SessionType | None = None
+    if session_type is not None:
+        try:
+            normalized = SessionType(session_type)
+        except ValueError as exc:
+            raise ValidationError("sessionType 只能是 practice 或 chapter_exam") from exc
+
+    sessions = repository.list_submitted_sessions(
+        student_id=student_id, session_type=normalized
+    )
+    return ok(
+        {
+            "sessions": [
+                {
+                    "practiceId": item.practice_id,
+                    "sessionType": item.session_type.value,
+                    "courseTitle": item.course_title,
+                    "startedAt": _cn_iso(item.started_at),
+                    "submittedAt": _cn_iso(item.submitted_at),
+                    "status": item.status,
+                    "totalScore": item.total_score,
+                    "fullScore": item.full_score,
+                    "correctCount": item.correct_count,
+                    "questionCount": item.question_count,
+                }
+                for item in sessions
+            ]
         }
     )
 
