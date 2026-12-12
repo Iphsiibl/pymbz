@@ -2,6 +2,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
+
+
+@dataclass(frozen=True)
+class ConversationSummary:
+    """会话列表中的一条会话（由 conversation_message 按 conversation_id 归组）。"""
+    conversation_id: str
+    title: str            # 首条 user 消息截断
+    message_count: int    # 组内消息条数（user + assistant）
+    last_time: datetime   # 组内最新消息时间（naive UTC）
+
+
+@dataclass(frozen=True)
+class ConversationMessageItem:
+    """会话详情中的一条已落库消息。"""
+    role: str             # user / assistant
+    message: str
+    sources: list[dict] | None
+    create_time: datetime
 
 
 @dataclass(frozen=True)
@@ -25,6 +44,7 @@ class SourceRef:
     anchor: str
     excerpt: str
     score: float = 0.0
+    doc_title: str = ""  # 文献/课件名称（如 15_大模型Agent），与切片标题区分
 
 
 @dataclass

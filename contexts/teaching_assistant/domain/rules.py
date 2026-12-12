@@ -1,5 +1,7 @@
-"""领域规则：溯源组装与"不编造"口径（纯函数）。"""
+"""领域规则：溯源组装、实时查询守卫与"不编造"口径（纯函数）。"""
 from __future__ import annotations
+
+import re
 
 from contexts.teaching_assistant.domain.models import RetrievalHit, SourceRef
 
@@ -7,7 +9,37 @@ NO_EVIDENCE_ANSWER = (
     "抱歉，我在课件里没有找到能支撑回答这段问题的内容，"
     "因此不做臆测。你可以换个说法，或补充更多上下文再问我。"
 )
+# 实时信息类问题（天气/股价/时间等）：课件只讲"如何调用工具"的原理，
+# 并不含真实实时数据；这类问题不在助教答疑范围，必须如实告知，不得编造数值。
+OUT_OF_SCOPE_ANSWER = (
+    "你问的是实时信息查询，不在课程助教答疑范围内。"
+    "课件里只是用天气等作为「如何调用工具」的举例，并不包含真实、实时的天气数据，"
+    "我也无法据此推断出今天的温度或降水概率。请改问课件中讲解的知识点。"
+)
 LOW_CONFIDENCE_PREFIX = "以下内容依据课件整理，但相关度较低，仅供参考：\n\n"
+
+# 实时数据主题词 + 索要当下的时间词，二者同时命中才算超范围；
+# 像"课件里 Agent 是怎么查天气的"这种元问题不命中，仍可正常答疑。
+_REALTIME_TOPICS = (
+    "天气", "气温", "温度", "降水", "下雨", "股市", "股价", "股票行情",
+    "汇率", "油价", "彩票", "比分", "实时新闻", "今日新闻",
+)
+_NOW_WORDS = ("今天", "今日", "现在", "此刻", "当前", "实时", "刚才", "目前", "这会儿", "明天", "本周", "这周")
+_META_WORDS = ("课件", "文档", "举例", "例子", "讲解", "怎么查", "如何查", "工具调用", "是不是", "什么是")
+
+
+def is_out_of_scope(question: str) -> bool:
+    """识别"索要实时数据"的问题（如今天北京天气怎么样）。
+
+    只有同时出现实时主题词与当下时间词、且不是在问课件本身如何讲解时，
+    才判定为超出答疑范围，避免误伤"课件里 Agent 如何查天气"这类问题。
+    """
+    q = (question or "").strip()
+    if not q:
+        return False
+    if any(w in q for w in _META_WORDS):
+        return False
+    return any(t in q for t in _REALTIME_TOPICS) and any(n in q for n in _NOW_WORDS)
 
 
 def build_sources(hits: list[RetrievalHit], excerpt_limit: int = 200) -> list[SourceRef]:
@@ -24,5 +56,6 @@ def build_sources(hits: list[RetrievalHit], excerpt_limit: int = 200) -> list[So
             anchor=h.anchor,
             excerpt=excerpt,
             score=round(h.score, 4),
+            doc_title=h.doc_id,  # 文献名：file 来源下 doc_id 即 md 文件名（去扩展名）
         ))
     return out
