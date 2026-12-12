@@ -9,6 +9,9 @@ import os
 # 不受 shell 里 export 的 DATABASE_URL / LLM_PROVIDER 影响（审查报告 R6/S2）。
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["LLM_PROVIDER"] = "fake"
+# 单测绝不调 Embedding API（与 P-08 同理）：置空后 FAQ 索引自动走关键词兜底
+os.environ["EMBEDDING_API_KEY"] = ""
+os.environ["QWEN_API_KEY"] = ""
 
 import pytest  # noqa: E402
 from fastapi import FastAPI  # noqa: E402

@@ -16,6 +16,17 @@ from contexts.sales_assistant.domain.value_objects import CategoryTree, Course, 
 
 
 @dataclass(frozen=True, slots=True)
+class FaqHit:
+    """FAQ 命中结果：`answer` 是知识库原文，不做任何改写。"""
+
+    faq_id: str
+    question: str
+    answer: str
+    category: str
+    score: float
+
+
+@dataclass(frozen=True, slots=True)
 class DialogueTurn:
     """一轮对话消息（运行期上下文，不是落库记录）。"""
 
@@ -32,13 +43,71 @@ class LeadRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class LeadFilter:
+    """管理端线索筛选（FR-028）：条件一律下推到 SQL。"""
+
+    direction: str | None = None
+    source: str | None = None
+    vip: bool | None = None
+    status: str | None = None
+    keyword: str | None = None
+    limit: int = 20
+    offset: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class LeadView:
+    """线索的展示形态。
+
+    `phone` / `wechat` 是**管理端专用明文**（演示期按业务要求去掉打码，属对 §12.3 的显式豁免）；
+    招生侧对外话术与日志仍只用 `phone_masked` / `wechat_masked`。
+    """
+
+    lead_id: str
+    phone: str | None
+    wechat: str | None
+    phone_masked: str | None
+    wechat_masked: str | None
+    intent_direction: str | None
+    remark: str | None
+    source: str
+    follow_status: str
+    is_vip_reported: bool
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationSummary:
+    """会话列表行：按 conversation_id 聚合。"""
+
+    conversation_id: str
+    message_count: int
+    started_at: datetime
+    last_at: datetime
+    first_question: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MessageView:
+    """会话详情里的一条消息（role 为 user / assistant）。"""
+
+    role: str
+    message: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class ReplyRequest:
-    """话术生成入参：状态机结果 + 课程 + 分类树 + 历史。"""
+    """话术生成入参：状态机结果 + 课程 + 分类树 + 历史 + 命中的知识库原文。
+
+    `faq_hits` 非空时表示本轮是 FAQ 问答：模型只能改写给定原文，不得新增事实。
+    """
 
     intent: Intent
     courses: Sequence[Course]
     tree: CategoryTree
     history: Sequence[DialogueTurn] = ()
+    faq_hits: Sequence[FaqHit] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,10 +155,44 @@ class ConversationRepositoryPort(Protocol):
 
 @runtime_checkable
 class LeadRepositoryPort(Protocol):
-    """线索仓储（FR-005 :371-376）。"""
+    """线索仓储（FR-005 :371-376、FR-028 :553-558）。"""
 
     def create(self, draft: LeadDraft) -> LeadRecord:
         """写出生一条线索，返回 leadId 与创建时间（naive UTC）。"""
+        ...
+
+    def list(self, query: LeadFilter) -> tuple[int, Sequence[LeadView]]:
+        """按条件分页查询，返回 (总数, 当前页)。条件由实现下推到 SQL。"""
+        ...
+
+    def get(self, lead_id: str) -> LeadView | None:
+        ...
+
+    def update(
+        self,
+        lead_id: str,
+        *,
+        follow_status: str | None = None,
+        remark: str | None = None,
+    ) -> LeadView | None:
+        """更新跟进状态与备注；不存在返回 None。"""
+        ...
+
+
+@runtime_checkable
+class ConversationQueryPort(Protocol):
+    """会话查询（管理端「用户对话」页）。"""
+
+    def list(
+        self,
+        *,
+        source: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[int, Sequence[ConversationSummary]]:
+        ...
+
+    def messages(self, conversation_id: str) -> Sequence[MessageView]:
         ...
 
 
@@ -102,6 +205,27 @@ class ReplyComposerPort(Protocol):
     """
 
     def compose(self, request: ReplyRequest) -> ReplyResult:
+        ...
+
+
+@runtime_checkable
+class FaqIndexPort(Protocol):
+    """FAQ 知识库检索（向量 + 关键词混合，FR-003 的常见问题）。
+
+    命中返回知识库原文，不生成、不改写；实现必须自行降级（无 Embedding 时走关键词）。
+    `search_topk` 供多轮/复合问题取候选，`search` 保留单条语义。
+    """
+
+    def search(self, query: str) -> FaqHit | None:
+        ...
+
+    def search_topk(
+        self,
+        query: str,
+        *,
+        raw: str | None = None,
+        k: int = 3,
+    ) -> Sequence[FaqHit]:
         ...
 
 

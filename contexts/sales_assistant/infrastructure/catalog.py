@@ -79,7 +79,9 @@ class SqlCourseCatalog:
         if level1:
             statement = statement.where(CourseModel.subject_level1 == level1)
         rows = self._session.execute(statement.order_by(CourseModel.course_id)).scalars().all()
-        durations = self._durations_for([row.course_id for row in rows])
+        # 只有库里没写时长的课才去视频表聚合，避免多余查询
+        pending = [row.course_id for row in rows if row.duration_seconds is None]
+        durations = self._durations_for(pending)
         return [self._to_domain(row, durations.get(row.course_id, 0)) for row in rows]
 
     def _durations_for(self, course_ids: Sequence[str]) -> dict[str, int]:
@@ -102,12 +104,16 @@ class SqlCourseCatalog:
         }
 
     @staticmethod
-    def _to_domain(row: CourseModel, duration_seconds: int) -> Course:
+    def _to_domain(row: CourseModel, fallback_duration: int) -> Course:
         """ORM 对象只在这里转成领域值对象，不往上层传（决策 D-10）。"""
         return Course(
             course_id=row.course_id,
             title=row.title,
-            duration_seconds=duration_seconds,
+            duration_seconds=(
+                row.duration_seconds
+                if row.duration_seconds is not None
+                else fallback_duration
+            ),
             description=row.description,
             subject_level1=row.subject_level1,
             subject_level2=row.subject_level2,

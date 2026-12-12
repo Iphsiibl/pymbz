@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from contexts.sales_assistant.domain.course_match import build_category_tree, filter_courses
+from contexts.sales_assistant.domain.faq_query import build_search_query
 from contexts.sales_assistant.domain.errors import SalesLeadInvalidError
 from contexts.sales_assistant.domain.intent import detect_intent, detect_intent_from_history
 from contexts.sales_assistant.domain.lead import build_lead, mask_wechat, normalize_phone
@@ -293,3 +294,75 @@ def test_ports_are_runtime_checkable() -> None:
     assert isinstance(FakeCatalog(), CourseCatalogPort)
     assert isinstance(FakeMemory(), DialogueMemoryPort)
     assert not isinstance(object(), CourseCatalogPort)
+
+
+def test_confirm_answer_advances_to_courses_when_only_one_level2() -> None:
+    # 数据库开发 → 只有"MySQL 运维"一个细分，用户答"就这个"应直接给课程，不能停在追问
+    previous = Intent(level1="数据库开发", action=GuidanceAction.ASK_LEVEL2)
+
+    for answer in ("就这个", "了解", "对", "好", "可以！"):
+        intent = detect_intent(answer, previous=previous, tree=TREE)
+        assert intent.level2 == "MySQL 运维", answer
+        assert intent.action == GuidanceAction.RECOMMEND, answer
+
+
+def test_confirm_does_not_swallow_questions() -> None:
+    # "可以试听吗" 整句不等于"可以"，不能被当成确认
+    intent = detect_intent("可以试听吗？", tree=TREE)
+
+    assert intent.kind == IntentKind.ENROLLMENT
+    assert intent.action == GuidanceAction.ANSWER_FAQ
+
+
+def test_unrelated_message_clarifies_instead_of_repeating() -> None:
+    previous = Intent(level1="数据库开发", action=GuidanceAction.ASK_LEVEL2)
+
+    intent = detect_intent("手机壳", previous=previous, tree=TREE)
+
+    assert intent.level1 == "数据库开发"
+    assert intent.action == GuidanceAction.CLARIFY
+    assert intent.kind == IntentKind.UNCLEAR
+
+
+def test_confirm_clarify_chain_reaches_courses() -> None:
+    # 复现线上那条对话：数据库 → 手机壳 → 就这个
+    state = detect_intent_from_history(["数据库", "手机壳", "就这个"], tree=TREE)
+
+    assert state.level1 == "数据库开发"
+    assert state.level2 == "MySQL 运维"
+    assert state.action == GuidanceAction.RECOMMEND
+
+
+def test_invalid_mobile_phone_is_rejected() -> None:
+    with pytest.raises(SalesLeadInvalidError):
+        build_lead(phone="111111111dfa")
+
+    with pytest.raises(SalesLeadInvalidError):
+        build_lead(phone="11111111111")
+
+    # 合法号码与带分隔符的写法仍然通过
+    assert build_lead(phone="138-1234-5678").phone == "13812345678"
+
+
+# ---------------------------------------------------------------- FAQ 检索句改写（SA-13）
+
+
+def test_short_follow_up_borrows_previous_question() -> None:
+    query = build_search_query("那服务多久", ["课程有效期 24 个月是什么意思？服务多久？"])
+
+    assert "课程有效期" in query
+    assert "那服务多久" in query
+
+
+def test_deictic_follow_up_borrows_previous_question() -> None:
+    assert "学费" in build_search_query("这个怎么收费", ["学费多少钱？怎么收费？"])
+
+
+def test_complete_question_is_not_rewritten() -> None:
+    text = "报名流程是怎样的？需要准备什么材料"
+
+    assert build_search_query(text, ["课程有效期 24 个月是什么意思？"]) == text
+
+
+def test_rewrite_without_history_returns_message() -> None:
+    assert build_search_query("那服务多久", []) == "那服务多久"
