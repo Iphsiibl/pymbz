@@ -170,12 +170,39 @@ def test_secret_key_uses_env_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
     assert claims.student_id == "stu_1001"
 
 
-def test_compose_rejects_startup_without_auth_secret_key() -> None:
-    """部署入口防线：docker-compose 的 backend 必须保留 AUTH_SECRET_KEY 的 `:?` 必填拦截。"""
+def test_compose_does_not_block_startup_without_auth_secret_key() -> None:
+    """部署入口（2026-12-12 修订）：compose 不再因缺 AUTH_SECRET_KEY 拒绝启动，改为放行。"""
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(
         encoding="utf-8"
     )
-    assert "AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?" in compose
+    assert "AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?" not in compose
+    assert "AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}" in compose
+
+
+def test_compose_persists_generated_secret_key_in_named_volume() -> None:
+    """自动生成的密钥落在命名卷挂载的 /app/.auth（镜像内不存在的目录），重建后沿用。"""
+    compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "auth-secret:/app/.auth" in compose
+    assert "  auth-secret:" in compose  # 顶层命名卷声明（跨容器重建持久）
+
+
+def test_entrypoint_generates_and_persists_secret_key() -> None:
+    """容器入口（2026-12-12 修订）：未设置时自动生成密钥并持久化，显式设置仍优先。"""
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "docker-entrypoint.sh"
+    script = script_path.read_text(encoding="utf-8")
+    # 显式设置的变量仍然优先：先判断再生成
+    assert 'if [ -z "${AUTH_SECRET_KEY}" ]' in script
+    # 随机生成，绝不写死默认值（token_hex(32) = 256 位密钥）
+    assert "secrets.token_hex(32)" in script
+    # 持久化路径与复用：有文件读文件，没文件写盘
+    assert "AUTH_SECRET_KEY_FILE:-/app/.auth/secret_key" in script
+    assert 'AUTH_SECRET_KEY="$(cat "${KEY_FILE}")"' in script
+    assert 'printf' in script and '> "${KEY_FILE}"' in script
+    # 密钥值不回显进日志
+    assert 'echo "${AUTH_SECRET_KEY}"' not in script
+    assert "echo $AUTH_SECRET_KEY" not in script
 
 
 # ------------------------------------------------------------------ Bearer 头

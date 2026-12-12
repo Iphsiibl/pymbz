@@ -28,7 +28,8 @@ def create_app() -> FastAPI:
     configure_logging()
     # 决策 D-19：启动即确定 JWT 签名密钥——设置了 AUTH_SECRET_KEY 就用它；
     # 未设置则此刻生成进程内随机密钥并在启动日志打 WARNING 提示
-    # （而不是等第一个请求才提示）。部署缺变量由 docker-compose 的 `:?` 拦截。
+    # （而不是等第一个请求才提示）。服务器部署未设置时由容器入口自动生成并
+    # 持久化（scripts/docker-entrypoint.sh），不会走到这条回退路径。
     secret_key()
     app = FastAPI(
         title="码帮智 · 教育智能体平台",

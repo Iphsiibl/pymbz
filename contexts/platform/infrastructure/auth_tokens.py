@@ -15,7 +15,8 @@ class JwtAuthTokenAdapter:
     """`AuthTokenPort` 的实现：签发 HS256 签名的 JWT。
 
     载荷含 `studentId` 与 `role`，受保护接口据此识别"当前学员是谁"。
-    密钥来自 `AUTH_SECRET_KEY` 环境变量（未设置时用开发默认值）。
+    密钥来自 `AUTH_SECRET_KEY` 环境变量；未设置时回退进程内随机密钥
+    （服务器部署由容器入口自动生成并持久化，见 scripts/docker-entrypoint.sh）。
     """
 
     def __init__(self, service: JwtTokenService | None = None) -> None:
