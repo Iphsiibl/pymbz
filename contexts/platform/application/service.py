@@ -2,8 +2,8 @@
 
 - 课程列表：分类（一级 / 二级）+ 关键词搜索 + 分页；
 - 分类导航：给首页的分类胶囊；
-- 演示登录：校验演示账号口令并签发一个简单 token；
-- 我的课程 / 个人中心：按当前登录账号读本地学习数据（只读本地表）。
+- 学员登录：手机号 + 口令（bcrypt 校验）并签发 JWT（决策 D-19）；
+- 我的课程 / 个人中心：按当前登录学员读本地学习数据（只读本地表）。
 
 用例只做编排与边界归一（页码 / 每页条数 / 关键词空白），
 真正的查询在 infrastructure 的端口实现里。
@@ -14,21 +14,35 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from contexts.platform.domain.models import (
+    DEMO_STUDENT_DISPLAY_NAME,
+    DEMO_STUDENT_ID,
+    DEMO_STUDENT_PASSWORD,
     CategoryNode,
+    CourseKnowledge,
     CoursePage,
-    DemoAccount,
-    LearningSnapshot,
+    CoursePurchase,
+    DemoAccountHint,
     LoginSession,
     MyCoursePage,
+    PracticeRecord,
     ProfileSummary,
 )
 from contexts.platform.domain.ports import (
+    AuthTokenPort,
     CourseCatalogPort,
-    DemoAccountPort,
+    CoursePurchasePort,
     LearningRepositoryPort,
-    TokenStorePort,
+    StudentAccountPort,
 )
-from shared.common.exception.exceptions import AuthError
+from shared.common.exception.codes import ErrorCode
+from shared.common.exception.exceptions import (
+    AuthAccountDisabledError,
+    AuthError,
+    AuthMobileRegisteredError,
+    NotFoundError,
+    ValidationError,
+)
+from shared.common.util.string_util import is_valid_cn_mobile
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +54,8 @@ class CourseQuery:
     keyword: str | None = None
     page: int = 1
     page_size: int = 9
+    #: 练习 / 考试页要把联调课程也算进来（它有真实课件，但不在主页展示）
+    include_unlisted: bool = False
 
 
 class ListCoursesUseCase:
@@ -60,6 +76,39 @@ class ListCoursesUseCase:
             keyword=keyword,
             page=page,
             page_size=page_size,
+            include_unlisted=query.include_unlisted,
+        )
+
+
+class ListKnowledgePointsUseCase:
+    """某门课的知识点列表（练习 / 考试页的「选择知识点」步骤）。"""
+
+    def __init__(self, catalog: CourseCatalogPort) -> None:
+        self._catalog = catalog
+
+    def execute(self, *, course_id: str) -> CourseKnowledge:
+        cleaned = (course_id or "").strip()
+        if not cleaned:
+            return CourseKnowledge(course_id="", course_title="")
+        return self._catalog.list_knowledge_points(course_id=cleaned)
+
+
+class ListPracticeRecordsUseCase:
+    """练习 / 考试记录（只列已提交的）。"""
+
+    def __init__(self, learning: LearningRepositoryPort) -> None:
+        self._learning = learning
+
+    def execute(
+        self,
+        *,
+        student_id: str,
+        session_type: str | None = None,
+    ) -> tuple[PracticeRecord, ...]:
+        cleaned = (session_type or "").strip() or None
+        return self._learning.list_practice_records(
+            student_id=student_id,
+            session_type=cleaned,
         )
 
 
@@ -75,24 +124,27 @@ class ListCategoriesUseCase:
 
 @dataclass(frozen=True, slots=True)
 class LoginCommand:
-    """登录入参。"""
+    """登录入参（决策 D-19：手机号 + 口令）。"""
 
-    username: str
+    mobile: str
     password: str
 
 
-class DemoLoginUseCase:
-    """演示账号登录。
+class StudentLoginUseCase:
+    """学员登录：手机号 + 口令。
 
-    口令错误时抛 `AuthError`（401 / `70001`），由 api/handlers.py 转成统一信封。
+    - 口令错 / 账号不存在 → `AuthError`（401 / `70001`），**两种情况文案一致**，
+      不泄露账号是否存在；
+    - 账号被停用 → `AuthAccountDisabledError`（403 / `70005`）；
+    - 成功 → 签发 JWT（载荷含 studentId 与 role）。
     """
 
     DEFAULT_TTL_SECONDS = 24 * 3600
 
     def __init__(
         self,
-        accounts: DemoAccountPort,
-        tokens: TokenStorePort,
+        accounts: StudentAccountPort,
+        tokens: AuthTokenPort,
         *,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
     ) -> None:
@@ -101,47 +153,109 @@ class DemoLoginUseCase:
         self._ttl = ttl_seconds
 
     def execute(self, command: LoginCommand) -> LoginSession:
-        account = self._accounts.authenticate(command.username.strip(), command.password)
+        mobile = (command.mobile or "").strip()
+        password = command.password or ""
+        account = self._accounts.authenticate(mobile, password)
         if account is None:
-            raise AuthError("账号或密码不正确")
-        # 累计登录次数 / 最近登录日期：进程内计数，个人中心要展示
-        self._accounts.record_login(account.account_id)
-        token = self._tokens.issue(account, ttl_seconds=self._ttl)
-        return LoginSession(token=token, account=account, expires_in=self._ttl)
+            raise AuthError("手机号或密码不正确")
+        if not account.is_active:
+            raise AuthAccountDisabledError()
+        # 累计登录次数 / 最近登录时间：写在 student 表里
+        self._accounts.record_login(account.student_id)
+        token = self._tokens.issue(
+            student_id=account.student_id,
+            role=account.role,
+            ttl_seconds=self._ttl,
+        )
+        return LoginSession(token=token, student=account, expires_in=self._ttl)
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterCommand:
+    """注册入参（决策 D-21：手机号 + 口令；确认密码由前端本地校验，不进后端）。"""
+
+    mobile: str
+    password: str
+
+
+class StudentRegisterUseCase:
+    """学员自助注册（决策 D-21）：手机号 + 口令创建 `student` 表账号。
+
+    - 口令规则：**6~64 位**，不能全是空白（与登录的 64 位上限同一口径）；
+    - 手机号必须合法（11 位大陆手机号）且**唯一**——已注册 → `409` + `70008`
+      （注册必须明确告知"已注册"，不套用登录的"不泄露账号存在性"口径）；
+    - 成功 → 直接签发 JWT（**注册即登录**，响应结构与登录一致）；
+    - 明文口令只在仓储层转 bcrypt 哈希，不进日志、不落明文；
+    - 时间字段由表模型默认值填中国本地时间（Asia/Shanghai，与既有口径一致）。
+    """
+
+    MIN_PASSWORD_LENGTH = 6
+    MAX_PASSWORD_LENGTH = 64
+    DEFAULT_TTL_SECONDS = StudentLoginUseCase.DEFAULT_TTL_SECONDS
+
+    def __init__(
+        self,
+        accounts: StudentAccountPort,
+        tokens: AuthTokenPort,
+        *,
+        ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    ) -> None:
+        self._accounts = accounts
+        self._tokens = tokens
+        self._ttl = ttl_seconds
+
+    def execute(self, command: RegisterCommand) -> LoginSession:
+        mobile = (command.mobile or "").strip()
+        password = command.password or ""
+        if not is_valid_cn_mobile(mobile):
+            raise ValidationError("手机号格式不正确")
+        if (
+            not password.strip()
+            or not (
+                self.MIN_PASSWORD_LENGTH <= len(password) <= self.MAX_PASSWORD_LENGTH
+            )
+        ):
+            raise ValidationError(
+                f"密码长度须为 {self.MIN_PASSWORD_LENGTH}~{self.MAX_PASSWORD_LENGTH} 位"
+            )
+        account = self._accounts.create(mobile=mobile, password=password)
+        if account is None:
+            raise AuthMobileRegisteredError()
+        token = self._tokens.issue(
+            student_id=account.student_id,
+            role=account.role,
+            ttl_seconds=self._ttl,
+        )
+        return LoginSession(token=token, student=account, expires_in=self._ttl)
 
 
 class ListDemoAccountsUseCase:
-    """演示账号清单（登录页的快捷入口）。"""
+    """演示账号清单（登录页的快捷入口）。
 
-    def __init__(self, accounts: DemoAccountPort) -> None:
-        self._accounts = accounts
-
-    def execute(self) -> tuple[DemoAccount, ...]:
-        return self._accounts.list_accounts()
-
-
-class ResolveSessionUseCase:
-    """按 token 解析当前登录账号。
-
-    token 无效或已过期时抛 `AuthError`（401 / `70001`），
-    由 api/handlers.py 转成统一信封。
+    **明文口令是刻意的**：只给演示环境一键填充用，正式上线前必须下线该接口
+    或加开关（决策 D-19）。
     """
 
-    def __init__(self, tokens: TokenStorePort) -> None:
-        self._tokens = tokens
+    def __init__(self, accounts: StudentAccountPort) -> None:
+        self._accounts = accounts
 
-    def execute(self, token: str) -> DemoAccount:
-        cleaned = (token or "").strip()
-        if not cleaned:
-            raise AuthError("请先登录")
-        account = self._tokens.resolve(cleaned)
+    def execute(self) -> tuple[DemoAccountHint, ...]:
+        account = self._accounts.find_by_student_id(DEMO_STUDENT_ID)
         if account is None:
-            raise AuthError("登录状态已失效，请重新登录")
-        return account
+            return ()
+        return (
+            DemoAccountHint(
+                student_id=account.student_id,
+                display_name=account.display_name or DEMO_STUDENT_DISPLAY_NAME,
+                mobile_masked=account.masked_mobile,
+                role=account.role,
+                password=DEMO_STUDENT_PASSWORD,
+            ),
+        )
 
 
 class ListMyCoursesUseCase:
-    """「我的课程」：该学员有学习记录的课程。"""
+    """「我的课程」：该学员**已购**的课程（决策 D-20，进度按学习记录算）。"""
 
     MAX_PAGE_SIZE = 24
 
@@ -167,44 +281,93 @@ class ListMyCoursesUseCase:
         )
 
 
+class PurchaseCourseUseCase:
+    """购课（决策 D-20：联调阶段自助购课，点一下就算买，**幂等**）。
+
+    - 课程不存在 → `NotFoundError`（404 / `70006 COURSE_NOT_FOUND`）；
+    - 已购 → 原样返回现有记录（不报错、不产生第二条有效记录）；
+    - 已退课 → 把原记录翻回有效；
+    - 学员 id 由路由层从**令牌**传入，请求里传什么都不算数（决策 D-19）。
+    """
+
+    def __init__(self, purchases: CoursePurchasePort) -> None:
+        self._purchases = purchases
+
+    def execute(self, *, student_id: str, course_id: str) -> CoursePurchase:
+        outcome = self._purchases.purchase(
+            student_id=student_id, course_id=(course_id or "").strip()
+        )
+        if outcome is None:
+            raise NotFoundError("课程不存在", code=ErrorCode.COURSE_NOT_FOUND)
+        return outcome
+
+
+class CancelPurchaseUseCase:
+    """退课（决策 D-20：软删除，只动购课表）。
+
+    没有有效购课记录 → `NotFoundError`（404 / `70007 PURCHASE_NOT_FOUND`）；
+    成功 → 返回 `cancelled` 状态的记录；学习进度与练习 / 考试记录**不受影响**。
+    """
+
+    def __init__(self, purchases: CoursePurchasePort) -> None:
+        self._purchases = purchases
+
+    def execute(self, *, student_id: str, course_id: str) -> CoursePurchase:
+        outcome = self._purchases.cancel_purchase(
+            student_id=student_id, course_id=(course_id or "").strip()
+        )
+        if outcome is None:
+            raise NotFoundError("该课程没有有效的购课记录", code=ErrorCode.PURCHASE_NOT_FOUND)
+        return outcome
+
+
+class GetPurchaseStatusUseCase:
+    """查某门课的购课状态（课程详情页按钮的初始状态）。
+
+    从未购过返回 `None`（路由层转成 `purchased: false`，不抛 404）。
+    """
+
+    def __init__(self, purchases: CoursePurchasePort) -> None:
+        self._purchases = purchases
+
+    def execute(self, *, student_id: str, course_id: str) -> CoursePurchase | None:
+        return self._purchases.get_purchase(
+            student_id=student_id, course_id=(course_id or "").strip()
+        )
+
+
 class GetMyProfileUseCase:
     """「个人中心」：账号信息 + 本地学习事实。
 
-    上游 `getMemberInfo` 里的手机号 / 班级 / 学校学号 / VIP / 头像等字段，
-    本地**没有数据源**，一律给 None（前端显示「未绑定 / 未填写」），
-    不编造。学习时长与进度来自 `LearningRepositoryPort`。
+    账号信息来自 `student` 表（手机号一律脱敏，档案字段没填就是 `None`，不编造）；
+    学习时长与进度来自 `LearningRepositoryPort`。
     """
 
-    def __init__(self, learning: LearningRepositoryPort, accounts: DemoAccountPort) -> None:
+    def __init__(self, learning: LearningRepositoryPort, accounts: StudentAccountPort) -> None:
         self._learning = learning
         self._accounts = accounts
 
-    def execute(self, account: DemoAccount) -> ProfileSummary:
-        student_id = account.student_id
-        snapshot = (
-            self._learning.get_learning_snapshot(student_id=student_id)
-            if student_id
-            else LearningSnapshot()
-        )
-        login_stat = self._accounts.login_stat(account.account_id)
+    def execute(self, student_id: str) -> ProfileSummary:
+        account = self._accounts.find_by_student_id(student_id)
+        if account is None:
+            raise NotFoundError("学员账号不存在", code=ErrorCode.STUDENT_NOT_FOUND)
+        snapshot = self._learning.get_learning_snapshot(student_id=student_id)
         return ProfileSummary(
-            account_id=account.account_id,
-            username=account.username,
+            student_id=account.student_id,
+            mobile=account.masked_mobile,
             display_name=account.display_name,
             role=account.role,
-            student_id=student_id,
-            mobile=None,
-            avatar=None,
-            sign=None,
-            vip_level=0,
-            class_id=None,
-            school=None,
-            sid=None,
-            age=None,
-            disabled=False,
-            login_times=login_stat.times,
-            last_login_at=login_stat.last_login_at,
-            joined_at=None,
-            updated_at=login_stat.last_login_at,
+            avatar=account.avatar,
+            sign=account.sign,
+            vip_level=account.vip_level,
+            class_id=account.class_id,
+            school=account.school,
+            sid=account.sid,
+            age=account.age,
+            disabled=not account.is_active,
+            login_times=account.login_times,
+            last_login_at=account.last_login_at,
+            joined_at=account.created_at,
+            updated_at=account.updated_at,
             snapshot=snapshot,
         )

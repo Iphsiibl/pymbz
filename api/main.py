@@ -14,16 +14,22 @@ from dotenv import load_dotenv
 
 load_dotenv()  # .env 中的 DATABASE_URL / LLM_* 必须在任何 shared 导入前生效
 
-from fastapi import FastAPI  # noqa: E402
+from fastapi import Depends, FastAPI  # noqa: E402
 
 from api import APP_VERSION
 from api.handlers import register_exception_handlers
 from api.routes import analytics, auth, catalog, health, me, practice, sales, teaching
+from shared.infrastructure.auth.config import secret_key
+from shared.infrastructure.auth.dependencies import require_student
 from shared.infrastructure.observability import configure_logging
 
 
 def create_app() -> FastAPI:
     configure_logging()
+    # 决策 D-19：启动即确定 JWT 签名密钥——设置了 AUTH_SECRET_KEY 就用它；
+    # 未设置则此刻生成进程内随机密钥并在启动日志打 WARNING 提示
+    # （而不是等第一个请求才提示）。部署缺变量由 docker-compose 的 `:?` 拦截。
+    secret_key()
     app = FastAPI(
         title="码帮智 · 教育智能体平台",
         version=APP_VERSION,
@@ -35,13 +41,34 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router, prefix="/api/v1", tags=["health"])
     app.include_router(sales.router, prefix="/api/v1/sales", tags=["sales"])
-    app.include_router(teaching.router, prefix="/api/v1/teaching", tags=["teaching"])
-    app.include_router(practice.router, prefix="/api/v1/practice", tags=["practice"])
-    app.include_router(analytics.router, prefix="/api/v1/analytics", tags=["analytics"])
-    # 平台门户（组长维护）：课程目录只读 + 演示账号登录 + 我的课程 / 个人中心
+    # 智能助教：领域 router 自带 `/teaching` 前缀与 tags，这里只挂 `/api/v1`，
+    # 最终路径 /api/v1/teaching/ask（契约 §2.4）
+    app.include_router(teaching.router, prefix="/api/v1")
+    # 决策 D-19：练习 / 学情 / 我的课程 / 个人中心是**受保护接口**，
+    # 学员 id 从令牌取；未带令牌 401，令牌里的学员与请求里的 studentId 不一致 403。
+    # 鉴权依赖挂在**组合根**（api/main.py）上，不改各领域自己的 router，
+    # 组员的领域代码与测试都不受影响。
+    app.include_router(
+        practice.router,
+        prefix="/api/v1/practice",
+        tags=["practice"],
+        dependencies=[Depends(require_student)],
+    )
+    app.include_router(
+        analytics.router,
+        prefix="/api/v1/analytics",
+        tags=["analytics"],
+        dependencies=[Depends(require_student)],
+    )
+    # 平台门户（组长维护）：课程目录只读 + 学员登录 + 我的课程 / 个人中心
     app.include_router(catalog.router, prefix="/api/v1/catalog", tags=["catalog"])
     app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
-    app.include_router(me.router, prefix="/api/v1/me", tags=["me"])
+    app.include_router(
+        me.router,
+        prefix="/api/v1/me",
+        tags=["me"],
+        dependencies=[Depends(require_student)],
+    )
     return app
 
 

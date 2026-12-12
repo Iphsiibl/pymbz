@@ -1,10 +1,12 @@
-"""api 层：健康检查与统一响应。"""
+"""api 层：健康检查、路由聚合与统一响应。"""
 
 from __future__ import annotations
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from api.main import app
 from shared.common.exception import DailyLimitExceededError, ErrorCode, NotFoundError
 
 
@@ -20,6 +22,49 @@ def test_health_returns_ok_envelope(client: TestClient) -> None:
 
 def test_openapi_is_available(client: TestClient) -> None:
     assert client.get("/openapi.json").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/v1/health"),
+        # 组员 2 智能营销
+        ("POST", "/api/v1/sales/chat"),
+        ("POST", "/api/v1/sales/leads"),
+        # 组员 3 智能助教（领域 router 自带 /teaching 前缀，聚合后只应有一层）
+        ("POST", "/api/v1/teaching/ask"),
+        # 组员 4 学情分析
+        ("GET", "/api/v1/analytics/student/{student_id}"),
+        ("POST", "/api/v1/analytics/agent"),
+        # 组员 1 自主练习 / 章节考试
+        ("POST", "/api/v1/practice/generate"),
+        ("POST", "/api/v1/practice/chapter-exam"),
+        ("POST", "/api/v1/practice/grade"),
+        ("GET", "/api/v1/practice/{practice_id}"),
+        # 平台门户
+        ("GET", "/api/v1/catalog/courses"),
+        ("GET", "/api/v1/catalog/categories"),
+        ("POST", "/api/v1/auth/login"),
+        ("GET", "/api/v1/auth/demo-accounts"),
+        ("GET", "/api/v1/me/courses"),
+        ("GET", "/api/v1/me/profile"),
+    ],
+)
+def test_domain_routers_are_aggregated_into_main_app(
+    method: str, path: str
+) -> None:
+    """各领域 router 必须聚合进主应用，且路径与冻结契约一致。"""
+    schema = app.openapi()
+    assert path in schema["paths"], f"{method} {path} 未注册进主应用"
+    # OpenAPI 里方法名是小写
+    assert method.lower() in schema["paths"][path], f"{path} 缺少 {method} 方法"
+
+
+def test_teaching_path_has_no_duplicated_prefix() -> None:
+    """领域 router 自带 /teaching 前缀，聚合后不能变成 /teaching/teaching/ask。"""
+    paths = app.openapi()["paths"]
+    assert "/api/v1/teaching/ask" in paths
+    assert "/api/v1/teaching/teaching/ask" not in paths
 
 
 def test_app_error_is_rendered_as_envelope(error_app: FastAPI) -> None:

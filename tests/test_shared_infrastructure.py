@@ -123,12 +123,14 @@ def test_configure_logging_is_idempotent() -> None:
 # ------------------------------------------------------------------ 数据库
 
 
-def test_metadata_has_nine_tables() -> None:
-    """决策 D-10：9 张表，全部集中在 models.py。"""
+def test_metadata_has_eleven_tables() -> None:
+    """决策 D-10、D-19、D-20：表模型集中在 models.py，共 11 张表。"""
     assert set(Base.metadata.tables) == {
         "course",
         "chapter",
         "video",
+        "student",
+        "student_course_purchase",
         "student_video_progress",
         "practice_session",
         "practice_question",

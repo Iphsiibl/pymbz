@@ -1,6 +1,6 @@
-"""application / infrastructure 层单测：平台门户用例与演示账号实现。
+"""application / infrastructure 层单测：平台门户用例与学员账号实现（组长维护）。
 
-用例注入 Fake 端口（不碰数据库），演示账号与 token 用内存实现。
+用例注入 Fake 端口（不碰数据库）；口令哈希与 JWT 用真实实现。
 """
 
 from __future__ import annotations
@@ -9,20 +9,23 @@ import pytest
 
 from contexts.platform.application.service import (
     CourseQuery,
-    DemoLoginUseCase,
     ListCategoriesUseCase,
     ListCoursesUseCase,
     ListDemoAccountsUseCase,
     LoginCommand,
+    RegisterCommand,
+    StudentLoginUseCase,
+    StudentRegisterUseCase,
 )
-from contexts.platform.domain.models import CategoryNode, CourseCard, CoursePage
-from contexts.platform.infrastructure.demo_accounts import (
-    DEMO_ACCOUNTS,
-    InMemoryDemoAccountRepository,
-    InMemoryTokenStore,
-)
+from contexts.platform.domain.models import CategoryNode, CourseCard, CoursePage, StudentAccount
+from contexts.platform.infrastructure.auth_tokens import JwtAuthTokenAdapter
 from shared.common.exception.codes import ErrorCode
-from shared.common.exception.exceptions import AuthError
+from shared.common.exception.exceptions import (
+    AuthAccountDisabledError,
+    AuthError,
+    AuthMobileRegisteredError,
+    ValidationError,
+)
 
 
 class FakeCatalog:
@@ -39,6 +42,78 @@ class FakeCatalog:
 
     def list_categories(self) -> tuple[CategoryNode, ...]:
         return self.categories
+
+
+class FakeAccounts:
+    """`StudentAccountPort` 的 Fake 实现。"""
+
+    def __init__(self, account: StudentAccount | None = None) -> None:
+        self.account = account
+        self.recorded: list[str] = []
+        self.created: list[dict] = []
+        # 已被占用的手机号（模拟库里的唯一约束）
+        self.taken_mobiles: set[str] = {account.mobile} if account else set()
+
+    def authenticate(self, mobile: str, password: str) -> StudentAccount | None:
+        if self.account is None:
+            return None
+        if self.account.mobile != (mobile or "").strip():
+            return None
+        if password != "stu123":
+            return None
+        return self.account
+
+    def find_by_mobile(self, mobile: str) -> StudentAccount | None:
+        if self.account and self.account.mobile == (mobile or "").strip():
+            return self.account
+        return None
+
+    def find_by_student_id(self, student_id: str) -> StudentAccount | None:
+        if self.account and self.account.student_id == student_id:
+            return self.account
+        return None
+
+    def record_login(self, student_id: str) -> None:
+        self.recorded.append(student_id)
+
+    def create(self, *, mobile: str, password: str) -> StudentAccount | None:
+        """与真实仓储同一口径：手机号已占用返回 None，成功返回新账号。"""
+        target = (mobile or "").strip()
+        if not target or target in self.taken_mobiles:
+            return None
+        self.taken_mobiles.add(target)
+        self.created.append({"mobile": target, "password": password})
+        return StudentAccount(
+            student_id=f"stu_{1001 + len(self.created)}",
+            mobile=target,
+            role="student",
+            status="active",
+        )
+
+
+class FakeTokens:
+    """`AuthTokenPort` 的 Fake 实现。"""
+
+    def __init__(self) -> None:
+        self.issued: list[dict] = []
+
+    def issue(self, *, student_id: str, role: str, ttl_seconds: int) -> str:
+        self.issued.append(
+            {"student_id": student_id, "role": role, "ttl_seconds": ttl_seconds}
+        )
+        return f"token-for-{student_id}"
+
+
+def _student(**overrides) -> StudentAccount:
+    data = {
+        "student_id": "stu_1001",
+        "mobile": "13800000000",
+        "display_name": "学员 · 张同学",
+        "role": "student",
+        "status": "active",
+    }
+    data.update(overrides)
+    return StudentAccount(**data)
 
 
 def test_list_courses_clamps_page_and_page_size() -> None:
@@ -79,59 +154,130 @@ def test_course_page_total_pages_rounds_up() -> None:
     assert page.to_api()["items"][0]["courseId"] == "c1"
 
 
-def test_demo_login_issues_token() -> None:
-    accounts = InMemoryDemoAccountRepository()
-    tokens = InMemoryTokenStore()
-    use_case = DemoLoginUseCase(accounts=accounts, tokens=tokens)
+def test_login_issues_token_for_student() -> None:
+    accounts = FakeAccounts(_student())
+    tokens = FakeTokens()
+    use_case = StudentLoginUseCase(accounts=accounts, tokens=tokens)
 
-    session = use_case.execute(LoginCommand(username=" stu_1001 ", password="stu123"))
+    session = use_case.execute(LoginCommand(mobile=" 13800000000 ", password="stu123"))
 
-    assert session.token
-    assert session.account.username == "stu_1001"
-    assert session.expires_in == DemoLoginUseCase.DEFAULT_TTL_SECONDS
-    assert tokens.resolve(session.token) == accounts.authenticate("stu_1001", "stu123")
+    assert session.token == "token-for-stu_1001"
+    assert session.student.student_id == "stu_1001"
+    assert session.expires_in == StudentLoginUseCase.DEFAULT_TTL_SECONDS
+    # 登录次数要记在学员账号上
+    assert accounts.recorded == ["stu_1001"]
+    assert tokens.issued[0]["role"] == "student"
 
 
-def test_demo_login_raises_auth_error_on_bad_credentials() -> None:
-    use_case = DemoLoginUseCase(
-        accounts=InMemoryDemoAccountRepository(), tokens=InMemoryTokenStore()
-    )
+def test_login_raises_auth_error_on_bad_password() -> None:
+    use_case = StudentLoginUseCase(accounts=FakeAccounts(_student()), tokens=FakeTokens())
 
     with pytest.raises(AuthError) as excinfo:
-        use_case.execute(LoginCommand(username="stu_1001", password="nope"))
+        use_case.execute(LoginCommand(mobile="13800000000", password="nope"))
 
     assert excinfo.value.code == ErrorCode.AUTH_INVALID_CREDENTIALS
     assert excinfo.value.http_status == 401
 
 
-def test_demo_account_repository_lists_only_student_account() -> None:
-    accounts = InMemoryDemoAccountRepository()
+def test_login_does_not_leak_whether_account_exists() -> None:
+    """账号不存在与口令错误：同一句提示、同一枚错误码。"""
+    use_case = StudentLoginUseCase(accounts=FakeAccounts(_student()), tokens=FakeTokens())
 
-    assert accounts.list_accounts() == DEMO_ACCOUNTS
-    assert len(DEMO_ACCOUNTS) == 1
-    assert DEMO_ACCOUNTS[0].username == "stu_1001"
-    # 已移除的教师 / 管理员演示账号不能再通过认证
-    assert accounts.authenticate("tea_1001", "tea123") is None
-    assert accounts.authenticate("adm_1001", "adm123") is None
+    with pytest.raises(AuthError) as wrong_password:
+        use_case.execute(LoginCommand(mobile="13800000000", password="nope"))
 
+    empty = StudentLoginUseCase(accounts=FakeAccounts(None), tokens=FakeTokens())
+    with pytest.raises(AuthError) as unknown_account:
+        empty.execute(LoginCommand(mobile="13900000000", password="stu123"))
 
-def test_token_store_expires_token() -> None:
-    clock = {"now": 0.0}
-    store = InMemoryTokenStore(clock=lambda: clock["now"])
-    account = DEMO_ACCOUNTS[0]
-
-    token = store.issue(account, ttl_seconds=10)
-    assert store.resolve(token) == account
-
-    clock["now"] = 11.0
-    assert store.resolve(token) is None
+    assert wrong_password.value.message == unknown_account.value.message
+    assert wrong_password.value.code == unknown_account.value.code
 
 
-def test_list_demo_accounts_use_case_returns_accounts() -> None:
-    use_case = ListDemoAccountsUseCase(accounts=InMemoryDemoAccountRepository())
+def test_login_rejects_disabled_account() -> None:
+    use_case = StudentLoginUseCase(
+        accounts=FakeAccounts(_student(status="disabled")), tokens=FakeTokens()
+    )
+
+    with pytest.raises(AuthAccountDisabledError) as excinfo:
+        use_case.execute(LoginCommand(mobile="13800000000", password="stu123"))
+
+    assert excinfo.value.code == ErrorCode.AUTH_ACCOUNT_DISABLED
+    assert excinfo.value.http_status == 403
+
+
+def test_student_account_masks_mobile_in_api_payload() -> None:
+    payload = _student().to_api()
+
+    assert payload["mobile"] == "138****0000"
+    assert payload["studentId"] == "stu_1001"
+    assert "password" not in str(payload)
+
+
+def test_list_demo_accounts_use_case_returns_hint() -> None:
+    use_case = ListDemoAccountsUseCase(accounts=FakeAccounts(_student()))
 
     accounts = use_case.execute()
 
-    assert [account.username for account in accounts] == ["stu_1001"]
+    assert len(accounts) == 1
+    assert accounts[0].student_id == "stu_1001"
     # 演示口令只在演示账号清单里出现，登录响应不回显
     assert accounts[0].password == "stu123"
+    # 手机号脱敏
+    assert accounts[0].mobile_masked == "138****0000"
+
+
+def test_register_issues_token_and_creates_account() -> None:
+    """注册成功：口令只传给端口（由端口哈希落库），直接签发 JWT（注册即登录）。"""
+    accounts = FakeAccounts(_student())
+    tokens = FakeTokens()
+    use_case = StudentRegisterUseCase(accounts=accounts, tokens=tokens)
+
+    session = use_case.execute(
+        RegisterCommand(mobile=" 13911112222 ", password="secret6")
+    )
+
+    assert session.token == "token-for-stu_1002"
+    assert session.student.mobile == "13911112222"
+    assert session.student.student_id == "stu_1002"
+    assert session.expires_in == StudentLoginUseCase.DEFAULT_TTL_SECONDS
+    # 明文口令只交给端口一层（端口负责 bcrypt），不进日志
+    assert accounts.created == [{"mobile": "13911112222", "password": "secret6"}]
+
+
+def test_register_rejects_taken_mobile() -> None:
+    """手机号已注册：409 / 70008，明确告知（注册不套用登录的防探测口径）。"""
+    use_case = StudentRegisterUseCase(accounts=FakeAccounts(_student()), tokens=FakeTokens())
+
+    with pytest.raises(AuthMobileRegisteredError) as excinfo:
+        use_case.execute(RegisterCommand(mobile="13800000000", password="secret6"))
+
+    assert excinfo.value.code == ErrorCode.AUTH_MOBILE_REGISTERED
+    assert excinfo.value.http_status == 409
+
+
+@pytest.mark.parametrize("mobile", ["", "12345", "20000000000", "1380000000a"])
+def test_register_rejects_invalid_mobile(mobile: str) -> None:
+    use_case = StudentRegisterUseCase(accounts=FakeAccounts(None), tokens=FakeTokens())
+
+    with pytest.raises(ValidationError) as excinfo:
+        use_case.execute(RegisterCommand(mobile=mobile, password="secret6"))
+
+    assert excinfo.value.code == ErrorCode.VALIDATION_ERROR
+    assert excinfo.value.http_status == 422
+
+
+@pytest.mark.parametrize("password", ["", "12345", " " * 8, "x" * 65])
+def test_register_rejects_bad_password(password: str) -> None:
+    use_case = StudentRegisterUseCase(accounts=FakeAccounts(None), tokens=FakeTokens())
+
+    with pytest.raises(ValidationError):
+        use_case.execute(RegisterCommand(mobile="13911112222", password=password))
+
+
+def test_jwt_token_adapter_issues_a_decodable_token() -> None:
+    adapter = JwtAuthTokenAdapter()
+
+    token = adapter.issue(student_id="stu_1001", role="student", ttl_seconds=60)
+
+    assert token.count(".") == 2

@@ -29,6 +29,9 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: mbz
+      # JWT 签名密钥：必填（决策 D-19 上线前检查项）。缺变量 compose 直接报错拒绝启动，
+      # 与 MYSQL_PASSWORD 同一模式。生成命令：openssl rand -hex 32
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?请在 .env 设置 AUTH_SECRET_KEY（生成命令：openssl rand -hex 32）}
     depends_on:
       mysql:
         condition: service_healthy

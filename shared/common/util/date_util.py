@@ -3,6 +3,10 @@
 口径（组长拍板，见 docs/契约/数据模型.md）：
 - 数据库里所有 datetime 字段存 **naive UTC**；
 - 任何"按中国自然日"的判断（每日出题限额 FR-040 :656）必须先 to_cn() 再取 date()。
+
+**例外（决策 D-19）**：`student` 表（学员账号）的时间字段按需求方要求存
+**中国本地时间（naive，UTC+8）**，读写用 `cn_now_naive()` / `iso_cn_naive()`，
+不要与其它表的 naive UTC 口径混用。
 """
 
 from __future__ import annotations
@@ -22,6 +26,28 @@ def to_cn(value: datetime) -> datetime:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(CN_TZ)
+
+
+def cn_now_naive() -> datetime:
+    """当前**中国本地时间**（naive，UTC+8）。
+
+    只给 `student` 表用（决策 D-19：学员账号时间字段按中国时区落库）。
+    其它表仍用 `utc_now_naive()`。
+    """
+    return datetime.now(CN_TZ).replace(tzinfo=None)
+
+
+def iso_cn_naive(value: datetime | None) -> str | None:
+    """naive 中国本地时间 -> 带 `+08:00` 的 ISO8601。
+
+    与 `iso()` 的区别：不做 UTC -> 北京时间的换算，只补时区偏移，
+    因为库里存的就是中国本地时间（决策 D-19）。
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=CN_TZ)
+    return value.astimezone(CN_TZ).isoformat(timespec="seconds")
 
 
 def today_cn(now: datetime | None = None) -> date:

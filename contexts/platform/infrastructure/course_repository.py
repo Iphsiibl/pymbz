@@ -19,7 +19,9 @@ from contexts.platform.domain.models import (
     PREFERRED_LEVEL2_ORDER,
     CategoryNode,
     CourseCard,
+    CourseKnowledge,
     CoursePage,
+    KnowledgePoint,
 )
 from shared.infrastructure.db.models import Chapter as ChapterModel
 from shared.infrastructure.db.models import Course as CourseModel
@@ -59,8 +61,11 @@ class SqlCourseCatalog:
         keyword: str | None = None,
         page: int = 1,
         page_size: int = 9,
+        include_unlisted: bool = False,
     ) -> CoursePage:
-        statement = select(CourseModel).where(CourseModel.listed.is_(True))
+        statement = select(CourseModel)
+        if not include_unlisted:
+            statement = statement.where(CourseModel.listed.is_(True))
         if level1:
             statement = statement.where(CourseModel.subject_level1 == level1)
         if level2:
@@ -135,6 +140,46 @@ class SqlCourseCatalog:
             course_id: (int(count), int(total)) for course_id, count, total in video_rows
         }
         return chapter_counts, video_stats
+
+    # ------------------------------------------------------------------ 知识点
+
+    def list_knowledge_points(self, *, course_id: str) -> CourseKnowledge:
+        """某门课下的知识点（= 该课的 `video` 列表）。
+
+        课件正文 `content_md` **不外传**（决策 D-18 同源）：只给标题 / 时长 / 摘要，
+        外加一个 `hasContent` 让页面能提前提示「这个视频没有讲解内容，出不了题」。
+        """
+        course = self._session.get(CourseModel, course_id)
+        rows = self._session.execute(
+            select(VideoModel, ChapterModel.title)
+            .join(ChapterModel, ChapterModel.chapter_id == VideoModel.chapter_id, isouter=True)
+            .where(VideoModel.course_id == course_id)
+            .order_by(ChapterModel.sort_order, VideoModel.sort_order, VideoModel.video_id)
+        ).all()
+        items = tuple(
+            KnowledgePoint(
+                video_id=video.video_id,
+                title=video.title,
+                duration_seconds=int(video.duration_seconds or 0),
+                summary=video.summary,
+                chapter_id=video.chapter_id,
+                chapter_title=chapter_title,
+                has_content=bool(
+                    isinstance(video.content_md, str) and video.content_md.strip()
+                ),
+            )
+            for video, chapter_title in rows
+        )
+        return CourseKnowledge(
+            course_id=course_id,
+            course_title=course.title if course is not None else "",
+            lesson_num=(
+                course.lesson_num
+                if course is not None and course.lesson_num is not None
+                else len(items)
+            ),
+            items=items,
+        )
 
     # ------------------------------------------------------------------ 分类导航
 

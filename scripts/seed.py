@@ -15,6 +15,12 @@
    快照原文在 `scripts/data/upstream_courses_page1..4.json`，本脚本不改一个字。
    封面按课程名用 H3 生图模型生成后放在 `frontend/public/covers/upstream/`，
    这里只存相对路径。
+3. **演示学员账号**（决策 D-19）：`student` 表里一行 `stu_1001`，
+   登录手机号 `13800000000`、口令 `stu123`（库里存 bcrypt 哈希）。
+4. **演示学员的购课记录**（决策 D-20）：`stu_1001` × `course_001` 一行有效购课。
+   course_001 不上主页（listed=False），学员在首页点不到、买不了；而它是本地
+   **唯一带课件、能出题**的课程——不预置的话，改按「已购」口径后练习 / 章节考试
+   就没有可用的课。幂等：已有有效记录不重复插入，退过课的翻回有效。
 
 全员联调都用这份数据，不要各自造数据。
 
@@ -37,7 +43,13 @@ from dotenv import load_dotenv
 
 load_dotenv()  # .env 中的 DATABASE_URL 需在 shared 导入前生效
 
+from shared.common.enums import PurchaseStatus
 from shared.common.util.string_util import count_chars, has_long_code_block
+from contexts.platform.infrastructure.demo_accounts import (
+    DEMO_STUDENT_ID,
+    DEMO_STUDENT_MOBILE,
+    build_demo_student_row,
+)
 from shared.infrastructure.db import SessionLocal, init_db
 from shared.infrastructure.db.models import (
     Chapter,
@@ -45,10 +57,12 @@ from shared.infrastructure.db.models import (
     PracticeAnswer,
     PracticeQuestion,
     PracticeSession,
+    Student,
+    StudentCoursePurchase,
     StudentVideoProgress,
     Video,
 )
-from shared.common.util.date_util import utc_now_naive
+from shared.common.util.date_util import cn_now_naive, utc_now_naive
 
 STUDENT_ID = "stu_1001"
 COURSE_ID = "course_001"
@@ -313,6 +327,60 @@ def seed_upstream_courses(session) -> list[dict[str, object]]:
     return rows
 
 
+def seed_demo_student(session) -> None:
+    """写入演示学员账号（决策 D-19：学员端正式登录）。
+
+    幂等：已存在就更新手机号 / 口令哈希 / 昵称，**不动**学习与练习数据。
+    口令明文 `stu123` 只在这里转成 bcrypt 哈希，库里永远只有哈希。
+    """
+    row = build_demo_student_row(now=cn_now_naive())
+    existing = (
+        session.query(Student).filter(Student.student_id == DEMO_STUDENT_ID).one_or_none()
+    )
+    if existing is None:
+        session.add(row)
+        return
+    existing.mobile = row.mobile
+    existing.password_hash = row.password_hash
+    existing.role = row.role
+    existing.status = row.status
+    existing.display_name = row.display_name
+    existing.updated_at = row.updated_at
+
+
+def seed_demo_purchase(session) -> None:
+    """给演示学员预置 `course_001` 的购课记录（决策 D-20）。
+
+    course_001 不上主页（listed=False），学员点不到、买不了；它是本地唯一
+    带课件、能出题的课程，不预置则练习 / 章节考试没有可用的课。
+    幂等：同一 (student_id, course_id) 只有一行（表上有唯一约束）——
+    没有就插入，退过课的翻回有效，已有效的不动。
+    """
+    row = (
+        session.query(StudentCoursePurchase)
+        .filter(
+            StudentCoursePurchase.student_id == DEMO_STUDENT_ID,
+            StudentCoursePurchase.course_id == COURSE_ID,
+        )
+        .one_or_none()
+    )
+    if row is None:
+        session.add(
+            StudentCoursePurchase(
+                student_id=DEMO_STUDENT_ID,
+                course_id=COURSE_ID,
+                status=PurchaseStatus.ACTIVE,
+                purchased_at=cn_now_naive(),
+            )
+        )
+        return
+    if row.status != PurchaseStatus.ACTIVE:
+        row.status = PurchaseStatus.ACTIVE
+        row.purchased_at = cn_now_naive()
+        row.cancelled_at = None
+        row.updated_at = cn_now_naive()
+
+
 def seed() -> None:
     init_db()
     with SessionLocal() as session:
@@ -385,6 +453,8 @@ def seed() -> None:
             ]
         )
         upstream_rows = seed_upstream_courses(session)
+        seed_demo_student(session)
+        seed_demo_purchase(session)
         session.commit()
 
         print(f"已写入课程 {COURSE_ID} / 章节 {CHAPTER_ID} / 学生 {STUDENT_ID}（listed=False）")
@@ -397,6 +467,11 @@ def seed() -> None:
         total_minutes = sum(v.duration_seconds for v in videos) // 60
         print(f"  三个视频合计 {total_minutes} 分钟（前端 45–120 分钟校验用）")
         print(f"  上游快照课程 {len(upstream_rows)} 门（四页 38 条去重后；首页课程列表 / 分类导航用）")
+        print(
+            f"  演示学员 {DEMO_STUDENT_ID} | 登录手机号 {DEMO_STUDENT_MOBILE} | 口令 stu123"
+            "（口令在库里是 bcrypt 哈希；手机号对外展示一律脱敏）"
+        )
+        print(f"  已购课程（决策 D-20）：{DEMO_STUDENT_ID} × {COURSE_ID}（唯一能出题的联调课，幂等预置）")
         for row in upstream_rows:
             duration = row["duration_seconds"]
             duration_text = f"{int(duration) // 60} 分钟" if duration is not None else "上游未提供时长"

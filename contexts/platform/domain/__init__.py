@@ -10,24 +10,32 @@ from contexts.platform.domain.models import (
     PREFERRED_LEVEL1_ORDER,
     CategoryNode,
     CourseCard,
+    CourseKnowledge,
     CoursePage,
-    DemoAccount,
+    DemoAccountHint,
     LoginSession,
+    PracticeRecord,
+    StudentAccount,
 )
 from contexts.platform.domain.ports import (
+    AuthTokenPort,
     CourseCatalogPort,
-    DemoAccountPort,
-    TokenStorePort,
+    LearningRepositoryPort,
+    StudentAccountPort,
 )
 
 __all__ = [
     "PREFERRED_LEVEL1_ORDER",
+    "AuthTokenPort",
     "CategoryNode",
     "CourseCard",
     "CourseCatalogPort",
+    "CourseKnowledge",
     "CoursePage",
-    "DemoAccount",
-    "DemoAccountPort",
+    "DemoAccountHint",
+    "LearningRepositoryPort",
     "LoginSession",
-    "TokenStorePort",
+    "PracticeRecord",
+    "StudentAccount",
+    "StudentAccountPort",
 ]

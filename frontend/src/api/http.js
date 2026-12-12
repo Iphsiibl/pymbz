@@ -8,12 +8,32 @@ import { ElMessage } from 'element-plus'
  * - code === 0 → 直接 resolve(data)，业务代码拿到的就是 data
  * - code !== 0 → reject 一个带 code / message 的 Error，并弹一次提示
  *
+ * 鉴权（决策 D-19）：请求拦截器统一带 `Authorization: Bearer <token>`，
+ * token 由 POST /auth/login 签发、存在 localStorage 的 `mbz_token`。
+ * 受保护接口未登录 / 令牌失效返回 401 → 这里清掉登录态并回登录页。
+ *
  * 各领域只写自己的 src/api/<领域>.js，不要改本文件。
  */
+const TOKEN_KEY = 'mbz_token'
+const USER_KEY = 'mbz_user'
+
 const http = axios.create({
   baseURL: '/api/v1',
   timeout: 30000,
 })
+
+// 请求拦截：统一带上令牌
+http.interceptors.request.use(
+  (config) => {
+    const token = localStorage.getItem(TOKEN_KEY) || ''
+    if (token) {
+      config.headers = config.headers || {}
+      config.headers.Authorization = `Bearer ${token}`
+    }
+    return config
+  },
+  (error) => Promise.reject(error),
+)
 
 http.interceptors.response.use(
   (response) => {
@@ -35,6 +55,15 @@ http.interceptors.response.use(
     wrapped.code = body?.code ?? -1
     wrapped.status = error.response?.status
     ElMessage.error(message)
+    // 令牌失效 / 没登录：清掉登录态并回登录页（登录接口本身的 401 不跳）
+    const isLoginRequest = String(error.config?.url || '').includes('/auth/login')
+    if (error.response?.status === 401 && !isLoginRequest) {
+      localStorage.removeItem(TOKEN_KEY)
+      localStorage.removeItem(USER_KEY)
+      if (window.location.pathname !== '/login') {
+        window.location.assign('/login')
+      }
+    }
     return Promise.reject(wrapped)
   },
 )

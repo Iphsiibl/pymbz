@@ -58,14 +58,59 @@ class LLMUnavailableError(AppError):
 
 
 class AuthError(AppError):
-    """演示登录失败（账号或口令不对）。
+    """登录失败（手机号或口令不对）。
 
-    演示登录**不是安全方案**：没有密码哈希、没有 JWT，口令是明文常量。
+    决策 D-19：账号由本系统自管，密码走 bcrypt 校验。
+    **错误文案不区分"账号不存在"与"口令错误"**，避免被用来探测账号是否存在。
     """
 
     code = ErrorCode.AUTH_INVALID_CREDENTIALS
     http_status = 401
     message = "账号或密码不正确"
+
+
+class AuthTokenRequiredError(AppError):
+    """受保护接口没带令牌。"""
+
+    code = ErrorCode.AUTH_TOKEN_REQUIRED
+    http_status = 401
+    message = "请先登录"
+
+
+class AuthTokenInvalidError(AppError):
+    """令牌无效、被篡改或已过期。"""
+
+    code = ErrorCode.AUTH_TOKEN_INVALID
+    http_status = 401
+    message = "登录状态已失效，请重新登录"
+
+
+class AuthStudentMismatchError(AppError):
+    """请求里的学员 id 与令牌里的不是同一个人。"""
+
+    code = ErrorCode.AUTH_STUDENT_MISMATCH
+    http_status = 403
+    message = "无权访问其他学员的数据"
+
+
+class AuthAccountDisabledError(AppError):
+    """账号被停用。"""
+
+    code = ErrorCode.AUTH_ACCOUNT_DISABLED
+    http_status = 403
+    message = "账号已被停用，请联系客服"
+
+
+class AuthMobileRegisteredError(AppError):
+    """注册手机号已被占用（决策 D-21：学员自助注册）。
+
+    与登录不同——注册**必须**明确告知"手机号已注册"（否则用户无法区分
+    该换手机号还是该去登录），因此这里不套用登录的"不泄露账号存在性"口径。
+    """
+
+    code = ErrorCode.AUTH_MOBILE_REGISTERED
+    http_status = 409
+    message = "该手机号已注册，请直接登录"
 
 
 class LLMInvalidJsonError(AppError):

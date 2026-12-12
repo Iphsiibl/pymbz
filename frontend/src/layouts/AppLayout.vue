@@ -60,7 +60,7 @@ function logout() {
         <template v-if="auth.isLoggedIn">
           <span class="user-chip" :title="auth.user?.displayName">
             <span class="user-chip__dot" />
-            {{ auth.user?.displayName || auth.user?.username }}
+            {{ auth.user?.displayName || auth.user?.mobile }}
           </span>
           <button class="btn btn--ghost" type="button" @click="logout">退出</button>
         </template>

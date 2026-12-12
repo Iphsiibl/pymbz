@@ -3,20 +3,26 @@
  * 登录页 —— 组长维护。
  *
  * 视觉基准：docs/设计稿/login-mockup.jpg（H3 生成的效果图）。
- * 演示账号登录：账号口令在后端是明文常量，登录只发一个简单 token——
- * **不是安全方案**，仅供演示环境让页面流程完整。
+ * 决策 D-19：学员端**正式登录**——手机号 + 口令，后端用 bcrypt 校验并签发 JWT。
+ * 演示账号一键填充用的手机号 / 口令是**虚构演示数据**（后端 `/auth/demo-accounts`
+ * 返回的手机号是脱敏的，正式上线前该接口要下线）。
  */
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchDemoAccounts } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 
-const form = ref({ username: '', password: '' })
+// 演示学员（与 scripts/seed.py 里的种子数据一致）
+const DEMO_MOBILE = '13800000000'
+const DEMO_PASSWORD = 'stu123'
+
+const form = ref({ mobile: '', password: '' })
 const remember = ref(true)
 const loading = ref(false)
 const demoAccounts = ref([])
@@ -28,20 +34,22 @@ const features = [
 ]
 
 function useAccount(account) {
-  form.value.username = account.username
-  form.value.password = account.password
+  // 演示接口返回的手机号是脱敏的（138****0000），一键填充用演示常量
+  form.value.mobile = DEMO_MOBILE
+  form.value.password = account?.password || DEMO_PASSWORD
 }
 
 async function submit() {
-  if (!form.value.username || !form.value.password) {
-    ElMessage.warning('请先填写账号和密码')
+  if (!form.value.mobile || !form.value.password) {
+    ElMessage.warning('请先填写手机号和密码')
     return
   }
   loading.value = true
   try {
-    await auth.login(form.value.username, form.value.password)
+    await auth.login(form.value.mobile.trim(), form.value.password)
     ElMessage.success('登录成功，欢迎回来')
-    router.push('/')
+    const redirect = route.query.redirect
+    router.push(typeof redirect === 'string' && redirect ? redirect : '/')
   } catch (error) {
     // 失败提示由 http.js 统一弹出，这里只兜底
   } finally {
@@ -121,14 +129,16 @@ onMounted(async () => {
     <section class="form-panel">
       <div class="login-card">
         <h2>登录</h2>
-        <p class="login-card__sub">使用演示账号即可体验完整流程</p>
+        <p class="login-card__sub">使用手机号登录，体验完整学习流程</p>
 
         <label class="field">
-          <span class="field__label">账号</span>
+          <span class="field__label">手机号</span>
           <el-input
-            v-model="form.username"
-            placeholder="请输入账号"
+            v-model="form.mobile"
+            placeholder="请输入手机号"
+            maxlength="11"
             autocomplete="username"
+            inputmode="numeric"
             @keyup.enter="submit"
           />
         </label>
@@ -159,21 +169,26 @@ onMounted(async () => {
           登 录
         </el-button>
 
+        <p class="to-register">
+          还没有账号？
+          <router-link class="to-register__link" to="/register">立即注册</router-link>
+        </p>
+
         <div class="divider"><span>或</span></div>
 
         <div class="demo-accounts">
           <button
             v-for="account in demoAccounts"
-            :key="account.accountId"
+            :key="account.studentId"
             class="demo-chip"
             type="button"
             @click="useAccount(account)"
           >
-            {{ account.displayName.split(' · ')[0] }}
-            <span class="demo-chip__id">{{ account.username }}</span>
+            {{ (account.displayName || '学员').split(' · ')[0] }}
+            <span class="demo-chip__id">{{ account.mobileMasked }}</span>
           </button>
         </div>
-        <p class="demo-hint">点击下方演示账号可一键填入账号与口令（仅演示环境）。</p>
+        <p class="demo-hint">点击下方演示账号可一键填入演示手机号与口令（仅演示环境）。</p>
       </div>
     </section>
   </div>
@@ -333,6 +348,22 @@ onMounted(async () => {
   border-radius: 999px;
   font-size: 16px;
   letter-spacing: 4px;
+}
+
+.to-register {
+  margin: 16px 0 0;
+  text-align: center;
+  font-size: 14px;
+  color: var(--mbz-muted);
+}
+
+.to-register__link {
+  color: var(--mbz-brand);
+  text-decoration: none;
+}
+
+.to-register__link:hover {
+  text-decoration: underline;
 }
 
 .divider {

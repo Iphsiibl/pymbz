@@ -1,12 +1,15 @@
-"""本地学习数据仓储（只读）。
+"""本地学习数据仓储（只读学习表 + 读写购课口径的查询）。
 
 「我的课程」与「个人中心」的所有数字都来自本地表：
+- `student_course_purchase`：哪些课是**已购**的（「我的课程」口径，决策 D-20）；
 - `student_video_progress`：哪些视频学完了、什么时候学完的；
 - `video` / `course` / `chapter`：课程与课时；
 - `practice_session` / `practice_answer`：练习次数与判分结果。
 
 口径说明（写在这里，避免以后有人「补」出假数据）：
-1. 本地**没有订单表**，所以「我的课程」= 该学员在 `student_video_progress` 里出现过的课程；
+1. 「我的课程」= 该学员在 `student_course_purchase` 里 `status = active` 的课程
+   （决策 D-20 自助购课）；退课后立即从列表消失，学习记录与进度**不受影响**。
+   学情分析（组员 4）的「已购课程数」仍是学习记录口径，两处差异见 docs/决策记录.md D-20；
 2. 学习时长 = 已完成视频的时长之和，按**中国自然日**切分今日 / 本周 / 本月 / 本季度；
 3. 学习进度 = 已完成视频数 / 该课视频总数（没有视频时为 0）；
 4. 排名类指标需要多学员横向比较，本地只有演示数据 → 不返回，页面显示「暂无排名」。
@@ -19,12 +22,20 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from contexts.platform.domain.models import LearningSnapshot, MyCourseCard, MyCoursePage
+from contexts.platform.domain.models import (
+    LearningSnapshot,
+    MyCourseCard,
+    MyCoursePage,
+    PracticeRecord,
+)
+from shared.common.enums import PurchaseStatus
 from shared.common.util.date_util import to_cn, utc_now_naive
 from shared.infrastructure.db.models import Chapter as ChapterModel
 from shared.infrastructure.db.models import Course as CourseModel
 from shared.infrastructure.db.models import PracticeAnswer as PracticeAnswerModel
+from shared.infrastructure.db.models import PracticeQuestion as PracticeQuestionModel
 from shared.infrastructure.db.models import PracticeSession as PracticeSessionModel
+from shared.infrastructure.db.models import StudentCoursePurchase as PurchaseModel
 from shared.infrastructure.db.models import StudentVideoProgress as ProgressModel
 from shared.infrastructure.db.models import Video as VideoModel
 
@@ -63,7 +74,8 @@ class SqlLearningRepository:
         page: int = 1,
         page_size: int = 8,
     ) -> MyCoursePage:
-        course_ids = self._studied_course_ids(student_id)
+        """该学员**已购**的课程（决策 D-20），带学习进度。"""
+        course_ids = self._purchased_course_ids(student_id)
         if not course_ids:
             return MyCoursePage(items=(), total=0, page=page, page_size=page_size)
 
@@ -92,8 +104,18 @@ class SqlLearningRepository:
         items = tuple(self._build_card(row, progress, chapter_counts) for row in rows)
         return MyCoursePage(items=items, total=total, page=page, page_size=page_size)
 
+    def _purchased_course_ids(self, student_id: str) -> list[str]:
+        """该学员**已购**的课程 id（`status = active`，去重、排序）——决策 D-20 口径。"""
+        rows = self._session.execute(
+            select(PurchaseModel.course_id).where(
+                PurchaseModel.student_id == student_id,
+                PurchaseModel.status == PurchaseStatus.ACTIVE,
+            )
+        ).scalars()
+        return sorted(set(rows))
+
     def _studied_course_ids(self, student_id: str) -> list[str]:
-        """该学员有学习记录的课程 id（去重、排序）。"""
+        """该学员有学习记录的课程 id（去重、排序）——学情汇总口径，与「已购」不同。"""
         rows = self._session.execute(
             select(VideoModel.course_id)
             .join(ProgressModel, ProgressModel.video_id == VideoModel.video_id)
@@ -192,6 +214,87 @@ class SqlLearningRepository:
             progress_percent=percent,
             last_learned_at=last_learned,
         )
+
+    # ------------------------------------------------------------------ 练习 / 考试记录
+
+    def list_practice_records(
+        self,
+        *,
+        student_id: str,
+        session_type: str | None = None,
+    ) -> tuple[PracticeRecord, ...]:
+        """练习 / 考试记录：只列**已提交**的，按提交时间倒序（契约 §2.10）。
+
+        口径与契约一致：进行中的会话不出现（未交卷不算成绩）；
+        题数 / 正确数从 `practice_question` / `practice_answer` 现场统计。
+        """
+        statement = select(PracticeSessionModel).where(
+            PracticeSessionModel.student_id == student_id,
+            PracticeSessionModel.status == "submitted",
+        )
+        if session_type:
+            statement = statement.where(PracticeSessionModel.session_type == session_type)
+        rows = (
+            self._session.execute(
+                statement.order_by(
+                    PracticeSessionModel.submitted_at.desc(),
+                    PracticeSessionModel.practice_id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            return ()
+
+        counts = self._record_counts([row.practice_id for row in rows])
+        return tuple(
+            PracticeRecord(
+                practice_id=row.practice_id,
+                session_type=str(row.session_type),
+                status=str(row.status),
+                course_title=row.course_title,
+                started_at=row.started_at,
+                submitted_at=row.submitted_at,
+                total_score=float(row.total_score) if row.total_score is not None else None,
+                full_score=float(row.full_score) if row.full_score is not None else None,
+                correct_count=counts[row.practice_id][0],
+                question_count=counts[row.practice_id][1],
+            )
+            for row in rows
+        )
+
+    def _record_counts(self, practice_ids: list[str]) -> dict[str, tuple[int, int]]:
+        """每个会话的 (答对题数, 总题数)。"""
+        if not practice_ids:
+            return {}
+        question_rows = self._session.execute(
+            select(
+                PracticeQuestionModel.practice_id,
+                func.count(PracticeQuestionModel.question_id),
+            )
+            .where(PracticeQuestionModel.practice_id.in_(practice_ids))
+            .group_by(PracticeQuestionModel.practice_id)
+        ).all()
+        answer_rows = self._session.execute(
+            select(
+                PracticeAnswerModel.practice_id,
+                func.coalesce(
+                    func.sum(
+                        case((PracticeAnswerModel.is_correct.is_(True), 1), else_=0)  # noqa: E712
+                    ),
+                    0,
+                ),
+            )
+            .where(PracticeAnswerModel.practice_id.in_(practice_ids))
+            .group_by(PracticeAnswerModel.practice_id)
+        ).all()
+        totals = {practice_id: int(count) for practice_id, count in question_rows}
+        corrects = {practice_id: int(count) for practice_id, count in answer_rows}
+        return {
+            practice_id: (corrects.get(practice_id, 0), totals.get(practice_id, 0))
+            for practice_id in practice_ids
+        }
 
     # ------------------------------------------------------------------ 学习汇总
 

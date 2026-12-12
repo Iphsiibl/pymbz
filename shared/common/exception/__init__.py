@@ -3,7 +3,11 @@
 from shared.common.exception.codes import ErrorCode
 from shared.common.exception.exceptions import (
     AppError,
+    AuthAccountDisabledError,
     AuthError,
+    AuthStudentMismatchError,
+    AuthTokenInvalidError,
+    AuthTokenRequiredError,
     ConflictError,
     DailyLimitExceededError,
     LLMInvalidJsonError,
@@ -14,7 +18,11 @@ from shared.common.exception.exceptions import (
 
 __all__ = [
     "AppError",
+    "AuthAccountDisabledError",
     "AuthError",
+    "AuthStudentMismatchError",
+    "AuthTokenInvalidError",
+    "AuthTokenRequiredError",
     "ConflictError",
     "DailyLimitExceededError",
     "ErrorCode",

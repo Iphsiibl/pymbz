@@ -7,11 +7,14 @@ from __future__ import annotations
 
 from contexts.platform.application.service import (
     CourseQuery,
-    DemoLoginUseCase,
     ListCategoriesUseCase,
     ListCoursesUseCase,
     ListDemoAccountsUseCase,
+    ListKnowledgePointsUseCase,
+    ListMyCoursesUseCase,
+    ListPracticeRecordsUseCase,
     LoginCommand,
+    StudentLoginUseCase,
 )
 from contexts.platform.domain.models import CategoryNode, CoursePage, LoginSession
 
@@ -19,10 +22,13 @@ __all__ = [
     "CategoryNode",
     "CoursePage",
     "CourseQuery",
-    "DemoLoginUseCase",
     "ListCategoriesUseCase",
     "ListCoursesUseCase",
     "ListDemoAccountsUseCase",
+    "ListKnowledgePointsUseCase",
+    "ListMyCoursesUseCase",
+    "ListPracticeRecordsUseCase",
     "LoginCommand",
     "LoginSession",
+    "StudentLoginUseCase",
 ]

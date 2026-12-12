@@ -5,6 +5,8 @@
 2. 本文件只含字段、类型、索引、注释，**不含任何业务方法**（需求书 §6.5.3 :255-257）。
 3. 领域层请用自己的 dataclass / 值对象做业务判断，不要把 ORM 对象当业务对象用。
 4. 所有 datetime 存 **naive UTC**；按中国自然日的判断先 to_cn()（见 shared/common/util/date_util.py）。
+   **例外（决策 D-19 / D-20）**：`student` 表与 `student_course_purchase` 表（购课记录）按需求方要求
+   存**中国本地时间（naive，UTC+8）**，用 `date_util.cn_now_naive()` 写、`date_util.iso_cn_naive()` 输出。
 5. 字段来源标注：[§14] 需求书 §14 数据需求；[补充] 组长补充，理由写在注释里。
 
 字段说明与读写归属见 docs/契约/数据模型.md。
@@ -36,11 +38,12 @@ from shared.common.enums import (
     MessageRole,
     MessageSource,
     PracticeStatus,
+    PurchaseStatus,
     QuestionStatus,
     QuestionType,
     SessionType,
 )
-from shared.common.util.date_util import utc_now_naive
+from shared.common.util.date_util import cn_now_naive, utc_now_naive
 from shared.infrastructure.db.base import Base
 
 
@@ -253,6 +256,86 @@ class Lead(Base):
     )
 
 
+# ---------------------------------------------------------------- 学员账号
+
+
+class Student(Base):
+    """学员账号。[补充] 决策 D-19：需求方要求学员端正式登录后新增（推翻 P-11「不建 student 表」）。
+
+    账号由**本系统自管**（不代理上游登录），手机号 + 密码登录：
+    - `mobile` 是唯一登录标识（唯一索引），对外展示必须脱敏（`string_util.mask_phone`）；
+    - `password_hash` 存 **bcrypt 哈希**，库里永远不存明文口令；
+    - `student_id` 与 `student_video_progress.student_id` / `practice_session.student_id` /
+      `practice_answer.student_id` / `conversation_message.user_id` 是同一个字符串口径
+      （种子数据为 `stu_1001`），现有学习与练习数据**零迁移**；
+    - 时间字段按需求方要求用**中国本地时间（naive，UTC+8）**，与其余表的 naive UTC 不同。
+    """
+
+    __tablename__ = "student"
+
+    student_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # 登录标识：唯一。索引名与唯一性在迁移里手工保持一致（ix_student_mobile）。
+    mobile: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
+    # bcrypt 哈希（$2b$ 开头），不存明文
+    password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default="student", nullable=False)
+    # 账号状态：active / disabled（停用后不能登录）
+    status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
+    # 以下是个人档案字段，本地没有数据源时留空（前端显示「未绑定 / 未填写」），不编造
+    display_name: Mapped[str | None] = mapped_column(String(64))
+    avatar: Mapped[str | None] = mapped_column(String(500))
+    sign: Mapped[str | None] = mapped_column(String(255))
+    vip_level: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    class_id: Mapped[str | None] = mapped_column(String(64))
+    school: Mapped[str | None] = mapped_column(String(128))
+    sid: Mapped[str | None] = mapped_column(String(64))
+    age: Mapped[int | None] = mapped_column(Integer)
+    login_times: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # 时间字段：中国本地时间（naive，UTC+8）——决策 D-19 的口径例外
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=cn_now_naive, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=cn_now_naive, onupdate=cn_now_naive, nullable=False
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class StudentCoursePurchase(Base):
+    """购课记录（决策 D-20：联调阶段**自助购课**，无支付 / 订单金额 / 订单号）。
+
+    - 按 `student_id` 记录该学员购了哪门课；练习页 / 章节考试页 / 「我的课程」
+      以**本表 `status = active`** 为「已购」口径（需求书 FR-010 / FR-036「学生选择已购课程」）；
+    - **退课是软删除**：行保留，`status` 翻成 `cancelled` 并记 `cancelled_at`，
+      不动 `student_video_progress` 与练习 / 考试记录；
+    - `uq_purchase_student_course` 保证同一学生同一课程**只有一行**——再次购课把原行
+      翻回 `active`（更新 `purchased_at`、清空 `cancelled_at`），**不会出现两条有效记录**；
+    - `student_id` / `course_id` 不加外键（与 `practice_session` 同一口径，避免种子清库时
+      的删除顺序问题），字符串口径与 `student.student_id` / `course.course_id` 一致；
+    - 时间字段与 `student` 表一致，用**中国本地时间（naive，UTC+8）**（决策 D-20 例外）。
+    """
+
+    __tablename__ = "student_course_purchase"
+    __table_args__ = (
+        UniqueConstraint("student_id", "course_id", name="uq_purchase_student_course"),
+        Index("ix_purchase_student_status", "student_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    course_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # active = 已购（有效）；cancelled = 已退课（软删除标记）
+    status: Mapped[PurchaseStatus] = mapped_column(
+        _enum(PurchaseStatus), default=PurchaseStatus.ACTIVE, nullable=False
+    )
+    # 最近一次购课时间（退课后再次购课会刷新）
+    purchased_at: Mapped[datetime] = mapped_column(DateTime, default=cn_now_naive, nullable=False)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 时间字段：中国本地时间（naive，UTC+8）——决策 D-20 的口径例外（与 student 表一致）
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=cn_now_naive, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=cn_now_naive, onupdate=cn_now_naive, nullable=False
+    )
+
+
 __all__ = [
     "Chapter",
     "ConversationMessage",
@@ -261,6 +344,8 @@ __all__ = [
     "PracticeAnswer",
     "PracticeQuestion",
     "PracticeSession",
+    "Student",
+    "StudentCoursePurchase",
     "StudentVideoProgress",
     "Video",
 ]
