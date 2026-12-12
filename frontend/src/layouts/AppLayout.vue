@@ -27,6 +27,7 @@ function logout() {
 }
 </script>
 <template>
+  <a href="#page-main" class="skip">跳到主要内容</a>
   <header @keydown.esc="expanded = false">
     <div class="shell bar">
       <RouterLink to="/" aria-label="码帮智首页"><BrandMark /></RouterLink>
@@ -73,12 +74,17 @@ function logout() {
     </div>
   </header>
   <main
+    id="page-main"
+    tabindex="-1"
     :class="{ legacy: ['chat', 'teaching', 'practice', 'exam', 'analytics'].includes(route.name) }"
   >
     <RouterView />
   </main>
   <SalesAssistant v-if="showSales" :key="auth.user?.studentId || 'guest'" />
-  <footer :class="{ 'with-sales': showSales }" v-if="!['chat', 'teaching', 'learn'].includes(route.name)">
+  <footer
+    :class="{ 'with-sales': showSales }"
+    v-if="!['chat', 'teaching', 'learn'].includes(route.name)"
+  >
     <div class="shell line spread">
       <span>码帮智 · 在线编程学习</span>
       <div class="line">
@@ -90,8 +96,23 @@ function logout() {
   </footer>
 </template>
 <style scoped>
-header {
+.skip {
+  position: fixed;
+  left: 12px;
+  top: -80px;
+  z-index: 1300;
   background: white;
+  padding: 10px 16px;
+}
+.skip:focus {
+  top: 12px;
+}
+main:focus {
+  outline: none;
+}
+header {
+  background: #ffffffed;
+  backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--mbz-line);
   position: sticky;
   top: 0;
@@ -125,10 +146,13 @@ nav a.current,
 nav a:hover,
 .account > a:not(.action):hover,
 footer a:hover {
-  color: var(--mbz-brand);
+  color: var(--mbz-brand-dark);
 }
 nav a.current {
   font-weight: bold;
+}
+nav a {
+  transition: color 0.18s;
 }
 .current::after {
   content: '';
@@ -215,6 +239,7 @@ footer .line .line {
   .expanded {
     display: grid;
     gap: 4px;
+    animation: reveal 0.2s var(--ease-out);
   }
   .mobile-search {
     display: flex;
@@ -222,6 +247,9 @@ footer .line .line {
   }
   nav a {
     padding: 9px 0;
+  }
+  nav a {
+    transition: color 0.18s;
   }
   .current::after {
     display: none;
@@ -241,7 +269,9 @@ footer .line .line {
     gap: 9px;
   }
   .person {
-    font-size: 0; gap: 0; padding: 6px;
+    font-size: 0;
+    gap: 0;
+    padding: 6px;
   }
 }
 </style>

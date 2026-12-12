@@ -4,14 +4,22 @@ import { loadCatalog, fetchCategories } from '@/api/catalog'
 import { useRequest } from '@/composables/useRequest'
 import { featuredCourses } from '@/utils/courses'
 import Icon from '@/components/Icon.vue'
+import CourseSkeleton from '@/components/CourseSkeleton.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 const subject = ref('')
 const { data, loading, error, retry } = useRequest(
   () => null,
   async () => {
-    const [items, categories] = await Promise.all([loadCatalog(), fetchCategories()])
-    return { items, subjects: ['', ...categories.map((x) => x.level1)] }
+    const [items, categories] = await Promise.all([
+      loadCatalog(),
+      fetchCategories().catch(() => []),
+    ])
+    const subjects = new Set([
+      ...categories.map((x) => x.level1),
+      ...items.map((x) => x.subjectLevel1).filter(Boolean),
+    ])
+    return { items, subjects: ['', ...subjects] }
   },
 )
 const courses = computed(() => featuredCourses(data.value?.items || [], subject.value))
@@ -20,7 +28,9 @@ const courses = computed(() => featuredCourses(data.value?.items || [], subject.
   <div class="page shell home">
     <section class="hero">
       <div class="intro">
-        <div class="hello"><Icon name="code" :size="21" /> HELLO, WORLD!</div>
+        <div class="hello">
+          <Icon name="code" :size="21" /> HELLO, WORLD!<i aria-hidden="true"></i>
+        </div>
         <h1>
           让编程学习<br />更简单，<span
             >更有趣<svg viewBox="0 0 180 14" aria-hidden="true">
@@ -60,7 +70,8 @@ const courses = computed(() => featuredCourses(data.value?.items || [], subject.
           >查看全部<Icon name="next" :size="16"
         /></RouterLink>
       </div>
-      <div v-if="courses.length" class="card-grid">
+      <CourseSkeleton v-if="loading" />
+      <div v-else-if="courses.length" :key="subject" class="card-grid">
         <CourseCard v-for="course in courses" :course="course" :key="course.courseId" />
       </div>
       <RequestState
@@ -80,11 +91,20 @@ const courses = computed(() => featuredCourses(data.value?.items || [], subject.
 .hero {
   position: relative;
   isolation: isolate;
-  background: linear-gradient(110deg, #fff4e8 4%, #ffe5ce 65%);
+  background: linear-gradient(110deg, #fff6eb, #ffe5ce 68%, #ffdec1);
+  box-shadow: inset 0 0 0 1px #e68f3b20;
   overflow: hidden;
   border-radius: 24px;
   display: flex;
   align-items: center;
+}
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: radial-gradient(#d070233b 1px, transparent 1.2px) 0 0 / 17px 17px;
+  mask-image: linear-gradient(100deg, transparent 28%, black 54%, transparent 67%, black);
 }
 .hero img {
   position: absolute;
@@ -107,8 +127,43 @@ const courses = computed(() => featuredCourses(data.value?.items || [], subject.
   font:
     700 14px/1.3 Consolas,
     monospace;
-  color: #ea5715;
+  color: var(--mbz-brand-dark);
   letter-spacing: 1.6px;
+}
+.hello i {
+  width: 7px;
+  height: 14px;
+  background: currentColor;
+  margin-left: -5px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hello i {
+    animation: blink 1.1s steps(2) 3;
+  }
+  h1 svg {
+    animation: trace 0.6s 0.2s var(--ease-out) backwards;
+  }
+  .hero img {
+    animation: appear 0.55s var(--ease-out);
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0;
+    }
+  }
+  @keyframes trace {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0);
+    }
+  }
+  @keyframes appear {
+    from {
+      transform: translateY(7px) scale(0.98);
+    }
+  }
 }
 .hero h1 {
   margin: 15px 0 18px;
@@ -153,7 +208,7 @@ h1 svg {
   color: var(--mbz-brand);
 }
 .selection {
-  margin-top: 38px;
+  margin-top: 36px;
 }
 .toolbar {
   display: flex;
@@ -170,7 +225,7 @@ h1 svg {
 }
 .subjects {
   display: flex;
-  gap: 6px;
+  gap: 5px;
   overflow: auto;
   scrollbar-width: none;
 }
@@ -255,8 +310,8 @@ h1 svg {
   .hero img {
     position: relative;
     display: block;
-    width: min(82%, 320px);
-    margin: 18px auto;
+    width: min(74%, 288px);
+    margin: 12px auto;
     right: auto;
   }
   .selection {

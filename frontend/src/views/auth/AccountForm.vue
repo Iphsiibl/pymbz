@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { fetchDemoAccounts } from '@/api/auth'
 
+const showPassword = ref(false)
 const props = defineProps({ registering: Boolean })
 const router = useRouter(),
   route = useRoute()
@@ -72,7 +73,7 @@ async function submit(demo = false) {
     <label
       >密码<input
         v-model="password"
-        type="password"
+        :type="showPassword ? 'text' : 'password'"
         :autocomplete="registering ? 'new-password' : 'current-password'"
         class="field"
         placeholder="请输入 6 至 64 位密码"
@@ -81,12 +82,13 @@ async function submit(demo = false) {
     <label v-if="registering"
       >确认密码<input
         v-model="confirmation"
-        type="password"
+        :type="showPassword ? 'text' : 'password'"
         autocomplete="new-password"
         class="field"
         placeholder="请再次输入密码"
         maxlength="64"
     /></label>
+    <label class="reveal"><input v-model="showPassword" type="checkbox" />显示密码</label>
     <div v-if="error" role="alert">{{ error }}</div>
     <button class="action" :disabled="busy">
       {{ busy ? '请稍候…' : registering ? '注册并登录' : '登录' }}
@@ -130,6 +132,21 @@ label {
 input {
   margin-top: 6px;
   font-weight: 400;
+}
+.reveal {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--mbz-muted);
+  font-weight: 400;
+  margin-top: -6px;
+}
+.reveal input {
+  margin: 0;
+  accent-color: var(--mbz-action);
+  width: 16px;
+  height: 16px;
 }
 [role='alert'] {
   color: #b12b10;

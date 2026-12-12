@@ -319,18 +319,44 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 .sa-launcher {
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 0;
   height: 56px;
-  padding: 0 18px 0 8px;
+  padding: 0 8px;
   border: 2px solid white;
   border-radius: 32px;
   background: linear-gradient(130deg, var(--mbz-brand), var(--mbz-brand-dark));
   color: white;
-  box-shadow: 0 5px 18px #992f0633, 0 2px 4px #48200b14;
+  box-shadow:
+    0 5px 18px #992f0633,
+    0 2px 4px #48200b14;
   font-size: 15px;
   font-weight: 700;
   cursor: pointer;
   transition: transform 0.18s ease;
+}
+.sa-launcher span {
+  white-space: nowrap;
+  max-width: 130px;
+  overflow: hidden;
+  padding-inline: 7px 10px;
+  transition:
+    max-width 0.26s var(--ease-out),
+    padding 0.26s var(--ease-out);
+}
+/* 浏览卡片时收拢到页边，为标题、课时和操作让位。 */
+@media (min-width: 801px) and (max-width: 1560px) {
+  .sa-launcher {
+    right: 8px;
+    padding: 0 5px;
+  }
+  :global(
+    body:has(.card-grid:hover, .card-grid:focus-within)
+      .sa-launcher:not(:hover, :focus-visible)
+      span
+  ) {
+    max-width: 0;
+    padding-inline: 0;
+  }
 }
 .sa-launcher:hover {
   transform: translateY(-2px);
@@ -343,7 +369,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   flex-direction: column;
   width: min(380px, 100vw - 2 * var(--edge));
   height: 560px;
-  max-height: calc(100dvh - 2 * var(--edge) - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  max-height: calc(
+    100dvh - 2 * var(--edge) - env(safe-area-inset-bottom) - env(safe-area-inset-top)
+  );
   outline: none;
   overflow: hidden;
   background: var(--mbz-surface);

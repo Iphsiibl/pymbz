@@ -1,7 +1,9 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchCategories, fetchCourses } from '@/api/catalog'
+import SearchBox from '@/components/SearchBox.vue'
+import CourseSkeleton from '@/components/CourseSkeleton.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import { useRequest } from '@/composables/useRequest'
@@ -13,12 +15,6 @@ const filters = computed(() => {
   )
   return { level1, level2, keyword: q, page: Math.max(1, parseInt(page) || 1), pageSize: 12 }
 })
-const keyword = ref('')
-watch(
-  () => filters.value.keyword,
-  (q) => (keyword.value = q || ''),
-  { immediate: true },
-)
 const {
   data: categories,
   error: categoryError,
@@ -34,22 +30,11 @@ function update(changes) {
 </script>
 <template>
   <div class="page shell stack">
-    <div class="line spread">
-      <h1>课程中心</h1>
-      <form class="line" @submit.prevent="update({ q: keyword.trim() || undefined })">
-        <input
-          class="field"
-          v-model="keyword"
-          type="search"
-          @search="!keyword && update({ q: undefined })"
-          aria-label="课程关键词"
-          placeholder="输入课程名称或关键词"
-          maxlength="100"
-        />
-        <button class="action">搜索</button>
-      </form>
-    </div>
-    <section class="panel">
+    <section class="panel filters">
+      <div class="line spread heading">
+        <h1>课程中心</h1>
+        <SearchBox catalog />
+      </div>
       <button v-if="categoryError" class="text-link" @click="reloadCategories">重新加载分类</button>
       <div class="line">
         <b>方向</b>
@@ -77,19 +62,20 @@ function update(changes) {
       </div>
     </section>
     <div class="line spread">
-      <div class="muted">
+      <h2 aria-live="polite">
         {{
           filters.keyword
             ? '“' + filters.keyword + '” 的搜索结果'
             : filters.level2 || filters.level1 || '全部课程'
         }}
-        <span v-if="data"> · {{ data.total }} 门</span>
-      </div>
+        <span v-if="data" class="muted">{{ data.total }} 门</span>
+      </h2>
       <RouterLink class="text-link accent" v-if="Object.keys(route.query).length" to="/courses"
         >清空筛选</RouterLink
       >
     </div>
-    <div class="card-grid" v-if="data?.items.length">
+    <CourseSkeleton v-if="loading" :count="12" />
+    <div class="card-grid" v-else-if="data?.items.length">
       <CourseCard v-for="course in data.items" :key="course.courseId" :course="course" />
     </div>
     <RequestState
@@ -112,19 +98,29 @@ function update(changes) {
   </div>
 </template>
 <style scoped>
-form {
-  min-width: 0;
-  flex-wrap: nowrap;
-  max-width: 100%;
+.filters {
+  background: linear-gradient(120deg, white 52%, #fff6ef);
+  padding: clamp(18px, 2.5vw, 32px);
 }
-.field {
-  width: 280px;
-  padding-block: 9px;
+.heading {
+  padding-bottom: 20px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--mbz-line);
 }
-.panel {
-  padding-block: 20px;
+.heading h1 {
+  font-size: clamp(24px, 2.3vw, 32px);
 }
-.panel .line {
+h2 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+h2 span {
+  font-size: 14px;
+  font-weight: 400;
+}
+.filters .line:not(.heading) {
   gap: 6px;
 }
 .panel .line + .line {
@@ -141,7 +137,7 @@ form {
   min-width: 0;
 }
 @media (max-width: 600px) {
-  .panel .line {
+  .filters .line:not(.heading) {
     gap: 2px;
   }
   .panel b {
@@ -149,13 +145,6 @@ form {
   }
   .chip-option {
     padding: 6px 9px;
-  }
-  form {
-    width: 100%;
-  }
-  .field {
-    flex: 1;
-    width: 0;
   }
 }
 </style>

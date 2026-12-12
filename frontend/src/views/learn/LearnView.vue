@@ -26,6 +26,8 @@ const { data, loading, error, retry } = useRequest(id, async (courseId) => {
   return { course, items: points.items }
 })
 const selected = ref('')
+const largeText = ref(false)
+const focused = ref(false)
 const index = computed(() => data.value?.items.findIndex((i) => i.videoId === selected.value) ?? -1)
 const current = computed(() => data.value?.items[index.value])
 watch(data, (value) => {
@@ -64,7 +66,7 @@ onUnmounted(() => document.removeEventListener('visibilitychange', checkAccess))
     </div>
     <template v-if="data">
       <h1>{{ data.course.title }}</h1>
-      <div class="room">
+      <div class="room" :class="{ focused }">
         <div class="stack">
           <article class="panel stack">
             <div class="line spread accent">
@@ -75,8 +77,22 @@ onUnmounted(() => document.removeEventListener('visibilitychange', checkAccess))
                 ><Icon name="clock" />{{ duration(current.durationSeconds) }}</span
               >
             </div>
-            <h2>{{ current?.title || '课程介绍' }}</h2>
-            <p>
+            <div class="line spread">
+              <h2>{{ current?.title || '课程介绍' }}</h2>
+              <div class="line reading-tools">
+                <button
+                  class="chip-option"
+                  :aria-pressed="largeText"
+                  @click="largeText = !largeText"
+                >
+                  大字阅读
+                </button>
+                <button class="chip-option" :aria-pressed="focused" @click="focused = !focused">
+                  {{ focused ? '显示目录与工具' : '专注阅读' }}
+                </button>
+              </div>
+            </div>
+            <p :class="{ large: largeText }">
               {{
                 current
                   ? current.summary || '暂无课时摘要'
@@ -115,7 +131,7 @@ onUnmounted(() => document.removeEventListener('visibilitychange', checkAccess))
             :storage-key="storage + ':note:' + (selected || 'overview')"
           />
         </div>
-        <aside class="stack">
+        <aside v-show="!focused" class="stack">
           <section v-if="current" class="panel stack">
             <h2>课程目录</h2>
             <ChapterList :items="data.items" interactive :active="selected" @select="select" />
@@ -161,6 +177,20 @@ article p {
 }
 article p:not(.notice) {
   font-size: 17px;
+}
+.room.focused {
+  grid-template-columns: minmax(0, 820px);
+  justify-content: center;
+}
+.reading-tools {
+  gap: 4px;
+}
+.reading-tools button {
+  padding: 7px 12px;
+}
+article p.large:not(.notice) {
+  font-size: 21px;
+  line-height: 2;
 }
 @media (max-width: 900px) {
   .room {

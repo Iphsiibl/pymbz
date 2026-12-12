@@ -5,15 +5,27 @@
  * http.js 已统一解包 {code, message, data}，这里拿到的就是 data 本身。
  */
 import http from './http'
+import { createPublicCache } from '@/utils/publicCache'
+
+const cached = createPublicCache()
+const recentCourses = new Map()
 
 /**
  * @param {{level1?: string, level2?: string, keyword?: string, page?: number, pageSize?: number, includeUnlisted?: boolean}} params
  * @returns {Promise<{items: Array, total: number, page: number, pageSize: number, totalPages: number}>}
  */
-export async function fetchCourses(params = {}) {
-  const { level1, level2, keyword, page = 1, pageSize = 8, includeUnlisted = false } = params
-  return http.get('/catalog/courses', {
-    params: { level1, level2, keyword, page, pageSize, includeUnlisted },
+export async function fetchCourses(options = {}) {
+  const { level1, level2, keyword, page = 1, pageSize = 8, includeUnlisted = false } = options
+  const params = { level1, level2, keyword, page, pageSize, includeUnlisted }
+  const load = () => http.get('/catalog/courses', { params })
+  if (includeUnlisted) return load()
+  return cached(JSON.stringify(params), async () => {
+    const data = await load()
+    for (const course of data.items) {
+      if (recentCourses.size >= 96) recentCourses.delete(recentCourses.keys().next().value)
+      recentCourses.set(course.courseId, { course, until: Date.now() + 60000 })
+    }
+    return data
   })
 }
 
@@ -22,7 +34,7 @@ export async function fetchCourses(params = {}) {
  * @returns {Promise<Array<{level1: string, children: string[]}>>}
  */
 export async function fetchCategories() {
-  const data = await http.get('/catalog/categories')
+  const data = await cached('categories', () => http.get('/catalog/categories'))
   return data?.categories || []
 }
 
@@ -42,6 +54,8 @@ export async function fetchKnowledgePoints(courseId) {
 
 // 目录接口每页最多 24 门。详情也要能定位未在首页展示的已购课程。
 export async function loadCatalog(courseId) {
+  const recent = recentCourses.get(courseId)
+  if (recent && recent.until > Date.now()) return recent.course
   const items = []
   let page = 1
   do {
