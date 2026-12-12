@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1653295704915972097",
+    "courseTitle": "Linux实操精讲",
+    "chapterId": "demo_1653295704915972097_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1653295704915972097_01",
+      "title": "【演示】文件路径、管道与文本统计",
+      "durationSeconds": 3600,
+      "courseDocument": "# 文件路径、管道与文本统计\n\n## 案例问题\n\n如何从练习记录文件中找出每门课的提交次数？\n\n## 核心原理\n\n相对路径依赖当前工作目录。标准输出可通过管道交给下一个命令，重定向可写入文件。awk 按字段筛选，sort 整理顺序，uniq -c 统计连续相同的行。\n\n## 推演与实现\n\n在临时目录生成简单的逗号分隔文件，第一列为课程名，第二列为状态。先筛选完成记录再排序，使分散出现的同名课程相邻。最后按出现次数降序展示。\n\n```bash\nset -eu\nwork=$(mktemp -d)\ncd \"$work\"\npwd\nprintf '%s\\n' 'Java,done' > events.csv\nprintf '%s\\n' 'Vue,done' >> events.csv\nprintf '%s\\n' 'Git,draft' >> events.csv\nprintf '%s\\n' 'Java,done' >> events.csv\nwc -l events.csv\nawk -F, '$2==\"done\"{print $1}' events.csv |\n    sort |\n    uniq -c |\n    sort -nr > counts.txt\ncat counts.txt\nhead -n 1 counts.txt\nls -l\n```\n\n## 边界与验证\n\n示例数据不含引号和嵌入逗号，复杂 CSV 应使用专门解析器。路径变量加双引号避免空格拆词。普通重定向覆盖目标文件，追加重定向保留旧内容。\n\n## 课堂练习\n\n删除管道里的首次排序步骤，解释同名课程为什么可能被统计两次。",
+      "summary": "相对路径依赖当前工作目录。标准输出可通过管道交给下一个命令，重定向可写入文件。awk 按字段筛选，sort 整理顺序，uniq -c 统计连续相同的行。在临时目录生成简单的逗号分隔文件，第一列为课程名，第二列为状态。先筛选完成记录再排序，使分散出现的同名课程相邻。最后按出现次数降序展示。示例数据不含引号和嵌入逗号，复杂 CSV 应使用专门解析器。路径变量加双引号避免空格拆词。普通重定向覆盖目标文件，追加重定向保留旧内容。"
+    }
+  ]
+}

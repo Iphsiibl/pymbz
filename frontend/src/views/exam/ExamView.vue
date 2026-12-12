@@ -19,6 +19,7 @@ import { ElMessage } from 'element-plus'
 import { fetchKnowledgePoints } from '@/api/catalog'
 import { fetchHistory, startChapterExam } from '@/api/practice'
 import { fetchMyCourses } from '@/api/me'
+import CourseCard from '@/components/CourseCard.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -65,9 +66,9 @@ async function loadCourses() {
   }
 }
 
-/** 一门都没购：引导回首页购课。 */
+/** 一门都没购：引导到课程中心购课。 */
 function goBuyCourses() {
-  router.push('/')
+  router.push('/courses')
 }
 
 function changePage(next) {
@@ -143,12 +144,6 @@ function formatTime(value) {
   return String(value).replace('T', ' ').slice(0, 16)
 }
 
-/** 课时数：上游课程用上游字段，本地课程用视频条数；都没有就如实说没有。 */
-function lessonText(course) {
-  const count = course.lessonNum ?? course.videoCount ?? 0
-  return count > 0 ? `${count} 课时` : '暂无课时'
-}
-
 onMounted(loadCourses)
 </script>
 
@@ -180,32 +175,19 @@ onMounted(loadCourses)
         </header>
 
         <div v-loading="loadingCourses" class="courses">
-          <article
+          <CourseCard
             v-for="course in courses"
             :key="course.courseId"
-            class="course"
-            :class="{ 'course--active': selectedCourse?.courseId === course.courseId }"
+            :course="course"
+            selectable
+            :selected="selectedCourse?.courseId === course.courseId"
             @click="chooseCourse(course)"
-          >
-            <div class="course__cover">
-              <img v-if="course.coverUrl" :src="course.coverUrl" :alt="course.title" />
-              <div v-else class="course__fallback">{{ course.title.slice(0, 1) }}</div>
-              <span
-                v-if="selectedCourse?.courseId === course.courseId"
-                class="course__check"
-                aria-label="已选中"
-              >
-                ✓
-              </span>
-            </div>
-            <h3 class="course__name">{{ course.title }}</h3>
-            <p class="course__meta">{{ lessonText(course) }}</p>
-          </article>
+          />
         </div>
 
         <el-empty
           v-if="!loadingCourses && !courses.length"
-          description="还没有已购课程——去课程中心挑一门，点「购课」后再来考试"
+          description="还没有已购课程——去课程中心挑一门，购买后再来考试"
         >
           <button class="exam__records" type="button" @click="goBuyCourses">去购课</button>
         </el-empty>
@@ -348,83 +330,6 @@ onMounted(loadCourses)
   gap: 20px;
   padding: 24px;
   min-height: 120px;
-}
-
-.course {
-  border: 1px solid var(--mbz-line);
-  border-radius: var(--mbz-radius-md);
-  overflow: hidden;
-  cursor: pointer;
-  background: var(--mbz-surface);
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.course:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--mbz-shadow-sm);
-}
-
-.course--active {
-  border-color: var(--mbz-brand);
-  box-shadow: 0 0 0 1px var(--mbz-brand) inset;
-}
-
-.course__cover {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  background: var(--mbz-brand-soft);
-  overflow: hidden;
-}
-
-.course__cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.course__fallback {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 30px;
-  font-weight: 700;
-  color: var(--mbz-brand);
-}
-
-.course__check {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--mbz-brand);
-  color: #fff;
-  font-size: 15px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.course__name {
-  margin: 12px 14px 6px;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--mbz-ink);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  min-height: 42px;
-}
-
-.course__meta {
-  margin: 0 14px 14px;
-  font-size: 13px;
-  color: var(--mbz-muted);
 }
 
 .pagination {

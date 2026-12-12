@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1473767670588416001",
+    "courseTitle": "JDBC技术精讲(最新版本)",
+    "chapterId": "demo_1473767670588416001_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1473767670588416001_01",
+      "title": "【演示】JDBC 参数查询与资源生命周期",
+      "durationSeconds": 3600,
+      "courseDocument": "# JDBC 参数查询与资源生命周期\n\n## 案例问题\n\n如何按课程编号读取有序的章节标题列表？\n\n## 核心原理\n\nConnection 表示数据库连接，PreparedStatement 保存带参数的 SQL，ResultSet 代表结果游标。绑定参数的编号从一开始，游标最初位于首行之前。\n\n## 推演与实现\n\n示例由调用方提供连接，查询方法只负责关闭自己创建的语句和结果集。每次 next 成功后读取一行。章节排序值相同时增加章节 ID 确保顺序可复现。\n\n```java\nimport java.sql.*;\nimport java.util.*;\nclass Chapters {\n    static List<String> titles(Connection conn, String id)\n            throws SQLException {\n        String sql = \"SELECT title FROM chapter WHERE course_id=? \"\n                   + \"ORDER BY sort_order, chapter_id\";\n        List<String> result = new ArrayList<>();\n        try (PreparedStatement stmt = conn.prepareStatement(sql)) {\n            stmt.setString(1, id);\n            try (ResultSet rs = stmt.executeQuery()) {\n                while (rs.next()) {\n                    result.add(rs.getString(\"title\"));\n                }\n            }\n        }\n        return result;\n    }\n}\n```\n\n## 边界与验证\n\n没有记录时返回空列表；连接故障通过 SQLException 交给调用方处理。executeQuery 用于结果集，executeUpdate 用于受影响行数。连接由外部事务管理时不能在查询中擅自提交。\n\n## 课堂练习\n\n比较多个章节、空课程和同序号章节的返回，检查参数占位符与绑定类型。",
+      "summary": "Connection 表示数据库连接，PreparedStatement 保存带参数的 SQL，ResultSet 代表结果游标。绑定参数的编号从一开始，游标最初位于首行之前。示例由调用方提供连接，查询方法只负责关闭自己创建的语句和结果集。每次 next 成功后读取一行。章节排序值相同时增加章节 ID 确保顺序可复现。没有记录时返回空列表；连接故障通过 SQLException 交给调用方处理。executeQuery 用于结果集，executeUpdate 用于受影响行数。连接由外部事务管理时不能在查询中擅自提交。"
+    }
+  ]
+}

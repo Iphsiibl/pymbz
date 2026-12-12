@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "2033791137406443522",
+    "courseTitle": "第九模块：杏林知识图谱",
+    "chapterId": "demo_2033791137406443522_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_2033791137406443522_01",
+      "title": "【演示】知识图谱的实体对齐和两跳查询",
+      "durationSeconds": 3600,
+      "courseDocument": "# 知识图谱的实体对齐和两跳查询\n\n## 案例问题\n\n两份资料都提到“内科”，如何追踪它们所属的不同机构？\n\n## 核心原理\n\n三元组由主语、关系和宾语组成。名称用于展示，稳定实体 ID 用于连接。关系有方向，沿反向查询需建立反向索引或使用对应的查询模式。\n\n## 推演与实现\n\n用虚构机构 A、B 构造两个同名科室。课程资料指向科室，科室再指向机构。路径中的中间节点必须相同。如果直接按字符串拼接，会把同名科室的机构一起返回。\n\n```python\nfrom collections import defaultdict\nedges = [\n    (\"doc1\", \"介绍\", \"deptA\"),\n    (\"deptA\", \"属于\", \"orgA\"),\n    (\"deptB\", \"属于\", \"orgB\"),\n]\nindex = defaultdict(set)\nfor source, relation, target in edges:\n    index[source, relation].add(target)\ndef lookup(doc):\n    result = set()\n    for dept in index.get((doc, \"介绍\"), ()):\n        orgs = index.get((dept, \"属于\"), ())\n        result.update(orgs)\n    return sorted(result)\nassert lookup(\"doc1\") == [\"orgA\"]\nassert lookup(\"doc2\") == []\n```\n\n## 边界与验证\n\n实体消歧可结合机构、别名和来源。重复边可用集合去重，但证据出处需独立保留。两跳可达不代表任意关系具有传递性，检索到的路径也不能直接视为医学结论。\n\n## 课堂练习\n\n加入缺少机构归属的科室，让查询返回空集。随后添加一条重复边，检查输出数量。",
+      "summary": "三元组由主语、关系和宾语组成。名称用于展示，稳定实体 ID 用于连接。关系有方向，沿反向查询需建立反向索引或使用对应的查询模式。用虚构机构 A、B 构造两个同名科室。课程资料指向科室，科室再指向机构。路径中的中间节点必须相同。如果直接按字符串拼接，会把同名科室的机构一起返回。实体消歧可结合机构、别名和来源。重复边可用集合去重，但证据出处需独立保留。两跳可达不代表任意关系具有传递性，检索到的路径也不能直接视为医学结论。"
+    }
+  ]
+}

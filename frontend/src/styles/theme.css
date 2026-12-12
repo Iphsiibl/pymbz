@@ -1,59 +1,246 @@
-/*
- * 码帮智 · 设计变量（组长维护）
- *
- * 视觉基准：docs/设计稿/home-mockup.jpg 与 login-mockup.jpg（H3 生成的首页 / 登录页效果图）。
- * 品牌色取「深墨绿 + 暖砂金 + 米白」，自然优雅、不抢内容。
- */
-
 :root {
-  /* 品牌色 */
-  --mbz-brand: #0e5a54;
-  --mbz-brand-dark: #0a4340;
-  --mbz-brand-soft: #e7f0ee;
-  --mbz-sand: #c9a96a;
-  --mbz-sand-soft: #f3ead9;
-
-  /* 中性色 */
-  --mbz-bg: #f7f6f2;
-  --mbz-surface: #ffffff;
-  --mbz-ink: #1e2b29;
-  --mbz-muted: #6b7a77;
-  --mbz-line: #e8e4da;
-
-  /* 形状与阴影 */
-  --mbz-radius-lg: 20px;
-  --mbz-radius-md: 14px;
+  --mbz-brand: #fa611c;
+  --mbz-brand-dark: #c34109;
+  --mbz-brand-soft: #fff0e6;
+  --mbz-sand: #f5a72a;
+  --mbz-sand-soft: #fff5dc;
+  --mbz-bg: #fafafa;
+  --mbz-surface: white;
+  --mbz-ink: #202127;
+  --mbz-muted: #666b75;
+  --mbz-line: #e8e8eb;
+  --mbz-radius-lg: 22px;
+  --mbz-radius-md: 16px;
   --mbz-radius-sm: 10px;
-  --mbz-shadow-sm: 0 6px 18px rgba(16, 40, 38, 0.06);
-  --mbz-shadow-md: 0 14px 40px rgba(16, 40, 38, 0.1);
-
-  /* Element Plus 主题色对齐品牌色 */
-  --el-color-primary: #0e5a54;
-  --el-color-primary-light-3: #558b88;
-  --el-color-primary-light-5: #86aca9;
-  --el-color-primary-light-7: #b8cfcb;
-  --el-color-primary-light-8: #d1e1de;
-  --el-color-primary-light-9: #eaf3f1;
-  --el-color-primary-dark-2: #0b4843;
+  --mbz-shadow-sm: 0 3px 12px #28221c06;
+  --mbz-shadow-md: 0 12px 34px #40250915;
+  --el-color-primary: var(--mbz-brand);
+  --el-color-primary-light-3: #fc884f;
+  --el-color-primary-light-5: #ffb284;
+  --el-color-primary-light-7: #ffcdb0;
+  --el-color-primary-light-8: #ffe1cf;
+  --el-color-primary-light-9: #fff2e9;
+  --el-color-primary-dark-2: var(--mbz-brand-dark);
   --el-border-radius-base: 10px;
+  --gutter: clamp(20px, 5vw, 80px);
+  --gap: 22px;
 }
-
-html,
-body,
-#app {
-  min-height: 100%;
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
-
 body {
   margin: 0;
   background: var(--mbz-bg);
   color: var(--mbz-ink);
-  font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue', Arial,
-    system-ui, sans-serif;
+  font:
+    15px/1.6 Inter,
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-
 a {
   color: inherit;
   text-decoration: none;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+:focus-visible {
+  outline: 3px solid #d85315;
+  outline-offset: 3px;
+}
+::selection {
+  background: #ffd8bf;
+}
+.shell {
+  width: min(1200px, 100% - 2 * var(--gutter));
+  margin-inline: auto;
+}
+.page {
+  padding-block: 32px 64px;
+}
+.page :is(h1, h2, h3, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.page h1 {
+  font-size: clamp(26px, 2.5vw, 34px);
+  line-height: 1.35;
+  letter-spacing: -0.025em;
+}
+.page h2 {
+  font-size: 22px;
+  line-height: 1.4;
+}
+.muted {
+  color: var(--mbz-muted);
+}
+.panel {
+  background: white;
+  border: 1px solid var(--mbz-line);
+  border-radius: var(--mbz-radius-md);
+  padding: clamp(18px, 2.3vw, 32px);
+  box-shadow: var(--mbz-shadow-sm);
+  min-width: 0;
+}
+.stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--gap);
+  align-content: start;
+}
+.line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.spread {
+  justify-content: space-between;
+}
+.action,
+.text-link,
+.chip-option {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 14px;
+  transition:
+    background 0.2s,
+    color 0.2s,
+    transform 0.2s;
+}
+.action {
+  padding: 0 22px;
+  min-height: 44px;
+  border-radius: var(--mbz-radius-sm);
+  background: var(--mbz-brand);
+  color: #fff;
+}
+.action:hover:enabled,
+a.action:hover {
+  background: #e5510c;
+  transform: translateY(-1px);
+}
+.action.secondary {
+  background: white;
+  color: var(--mbz-ink);
+  border: 1px solid #dedee2;
+}
+.action.secondary:hover {
+  background: #fff9f5;
+  border-color: #ffac81;
+  color: var(--mbz-brand-dark);
+}
+.text-link {
+  padding: 0;
+  background: transparent;
+  color: var(--mbz-muted);
+  font-weight: 500;
+  gap: 4px;
+}
+.text-link:hover,
+.accent {
+  color: var(--mbz-brand-dark);
+}
+.chip-option {
+  background: transparent;
+  padding: 7px 16px;
+  border-radius: 30px;
+  color: var(--mbz-muted);
+  font-weight: 500;
+}
+.chip-option:hover,
+.chip-option[aria-pressed='true'] {
+  background: var(--mbz-brand-soft);
+  color: var(--mbz-brand-dark);
+}
+.chip-option[aria-pressed='true'] {
+  font-weight: 700;
+}
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--gap);
+}
+.field {
+  background: white;
+  border: 1px solid #dcdde2;
+  border-radius: 10px;
+  padding: 11px 14px;
+  width: 100%;
+  min-width: 0;
+}
+.field:focus {
+  border-color: var(--mbz-brand);
+  outline: 3px solid #ff68181a;
+}
+.notice {
+  background: #fff5ec;
+  border-radius: 12px;
+  color: #8e420f;
+  padding: 14px 18px;
+  font-size: 14px;
+}
+@media (max-width: 1040px) {
+  .card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 800px) {
+  :root {
+    --gap: 16px;
+  }
+  .card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .page {
+    padding-top: 20px;
+  }
+}
+@media (max-width: 560px) {
+  :root {
+    --gutter: 16px;
+    --gap: 14px;
+  }
+  .page h2 {
+    font-size: 20px;
+  }
+  .action {
+    padding-inline: 16px;
+  }
+  .chip-option {
+    padding: 7px 12px;
+  }
+  .panel {
+    padding: 17px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "2014626224582877186",
+    "courseTitle": "第八模块：国产大模型算力架构设计",
+    "chapterId": "demo_2014626224582877186_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_2014626224582877186_01",
+      "title": "【演示】推理显存预算与批处理",
+      "durationSeconds": 3600,
+      "courseDocument": "# 推理显存预算与批处理\n\n## 案例问题\n\n同一模型在两台加速卡上都能加载，为什么长对话并发时只有一台能运行？\n\n## 核心原理\n\n权重常驻显存，KV 缓存按层保存历史 token 的键和值，随批量和序列长度增长。一次估算要区分参数个数、元素字节数与二进制容量单位。\n\n## 推演与实现\n\n以 32 层、8 个 KV 头、头维 128、每元素 2 字节为例，每 token 需要 131072 字节。单条 4096 token 占 512 MiB，四条约占 2 GiB。分组查询注意力要用 KV 头数，不能直接代入查询头数。\n\n```python\ndef estimate(batch, length):\n    layers = 32\n    kv_heads = 8\n    dimension = 128\n    element_bytes = 2\n    pair = 2\n    per_token = layers * kv_heads * dimension\n    per_token *= pair * element_bytes\n    cache = batch * length * per_token\n    return cache / 1024**2\n\nbudget_mib = 3072\nfor n in [1, 4, 8]:\n    required = estimate(n, 4096)\n    fits = required <= budget_mib\n    print(n, required, fits)\n```\n\n## 边界与验证\n\n预留算子工作区和运行时开销；权重量化并不自动降低缓存精度。实际部署还需测量首字延迟、逐字延迟与吞吐。迁移到不同加速器时核对算子支持、精度和内存布局。\n\n## 课堂练习\n\n把上下文长度加倍，再把批量减半，比较缓存上界与首字延迟的变化。",
+      "summary": "权重常驻显存，KV 缓存按层保存历史 token 的键和值，随批量和序列长度增长。一次估算要区分参数个数、元素字节数与二进制容量单位。以 32 层、8 个 KV 头、头维 128、每元素 2 字节为例，每 token 需要 131072 字节。单条 4096 token 占 512 MiB，四条约占 2 GiB。分组查询注意力要用 KV 头数，不能直接代入查询头数。预留算子工作区和运行时开销；权重量化并不自动降低缓存精度。实际部署还需测量首字延迟、逐字延迟与吞吐。迁移到不同加速器时核对算子支持、精度和内存布局。"
+    }
+  ]
+}

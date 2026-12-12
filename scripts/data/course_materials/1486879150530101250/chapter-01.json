@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1486879150530101250",
+    "courseTitle": "Docker实战分析",
+    "chapterId": "demo_1486879150530101250_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1486879150530101250_01",
+      "title": "【演示】Docker 镜像构建与数据卷",
+      "durationSeconds": 3600,
+      "courseDocument": "# Docker 镜像构建与数据卷\n\n## 案例问题\n\n容器重建后，如何保留一次练习写下的笔记？\n\n## 核心原理\n\n镜像由只读层构成，容器运行时拥有独立的可写层。容器删除后其可写层不再保留。命名卷可在不同容器生命周期之间复用。\n\n## 推演与实现\n\n示例使用 Compose 描述写入和读取两个一次性任务。两个服务将同一个命名卷挂载在相同路径。读取服务等待写入任务成功退出，且只读挂载，避免误写。\n\n```yaml\nservices:\n  writer:\n    image: alpine:3.21\n    volumes:\n      - notes:/work\n    command:\n      - sh\n      - -c\n      - echo lesson >> /work/log\n  reader:\n    image: alpine:3.21\n    depends_on:\n      writer:\n        condition: service_completed_successfully\n    volumes:\n      - notes:/work:ro\n    command: [\"cat\", \"/work/log\"]\nvolumes:\n  notes: {}\n```\n\n## 边界与验证\n\n服务启动并不代表业务就绪。持久化要核对挂载目标与实际写入路径。构建镜像时可先复制依赖清单再复制源码，让依赖层在源文件变化时更容易复用。\n\n## 课堂练习\n\n在独立项目中重复运行任务，观察追加效果，再比较读取任务换成独立卷后的结果。",
+      "summary": "镜像由只读层构成，容器运行时拥有独立的可写层。容器删除后其可写层不再保留。命名卷可在不同容器生命周期之间复用。示例使用 Compose 描述写入和读取两个一次性任务。两个服务将同一个命名卷挂载在相同路径。读取服务等待写入任务成功退出，且只读挂载，避免误写。服务启动并不代表业务就绪。持久化要核对挂载目标与实际写入路径。构建镜像时可先复制依赖清单再复制源码，让依赖层在源文件变化时更容易复用。"
+    }
+  ]
+}

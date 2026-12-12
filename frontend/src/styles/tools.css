@@ -1,0 +1,83 @@
+/* 既有答疑、练习、学情页面与平台外壳的适配 */
+.legacy .ta-chat .ta-head {
+  background: var(--mbz-ink);
+  border-radius: var(--mbz-radius-md);
+}
+.legacy .ta-chat .ta-history-item.active,
+.legacy .analytics-page .message--user {
+  background: var(--mbz-brand-soft);
+  border-color: var(--mbz-brand);
+}
+.legacy .ta-chat .ta-chatpanel-wrap .sources li {
+  color: var(--mbz-brand-dark);
+}
+.legacy .ta-chat .ta-history,
+.legacy .chat-panel {
+  border-radius: var(--mbz-radius-md);
+  background: white;
+}
+.legacy .ta-presets .el-button {
+  margin: 0;
+  white-space: normal;
+  height: auto;
+  line-height: 1.5;
+  text-align: left;
+}
+.el-drawer,
+.el-dialog {
+  max-width: 95vw;
+}
+@media (max-width: 760px) {
+  .legacy .ta-chat {
+    height: calc(100dvh - 94px);
+    min-height: 660px;
+  }
+  .legacy .ta-chat .ta-head {
+    flex-wrap: wrap;
+    padding: 10px;
+  }
+  .legacy .ta-chat .ta-body {
+    flex-direction: column;
+  }
+  .legacy .ta-chat .ta-history {
+    width: 100%;
+    max-height: 96px;
+  }
+  .legacy .ta-chat .ta-meta {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .legacy .ta-chat .ta-main {
+    min-height: 0;
+  }
+  .legacy .ta-chat .ta-presets {
+    overflow: auto;
+    max-height: 108px;
+  }
+  .legacy .ta-chat .ta-history-empty {
+    padding: 0;
+  }
+  .legacy .ta-chat .chat-panel .bubble {
+    max-width: 94%;
+  }
+  .legacy .ta-chat .ta-hi-title {
+    max-width: 100%;
+  }
+  .legacy .analytics-page .content-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .el-dialog__footer .el-button {
+    margin: 5px;
+  }
+  .el-message {
+    max-width: 95vw;
+    min-width: 0;
+  }
+}
+.legacy .ta-chat .ta-meta > span {
+  display: none;
+}
+.legacy .ta-chat .ta-head .el-button {
+  height: 34px;
+  border-radius: 9px;
+}

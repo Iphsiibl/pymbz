@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1528585827788623874",
+    "courseTitle": "JSP+Servlet 技术（最新版）",
+    "chapterId": "demo_1528585827788623874_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1528585827788623874_01",
+      "title": "【演示】Servlet 请求转发与 JSP 视图",
+      "durationSeconds": 3600,
+      "courseDocument": "# Servlet 请求转发与 JSP 视图\n\n## 案例问题\n\n控制器已查到课程列表，为什么重定向后的 JSP 读不到它？\n\n## 核心原理\n\nServlet 容器负责创建和调度请求。请求属性在当前请求内可见，转发沿用同一个请求，重定向让浏览器发起新请求。会话属性可以跨请求保存，但需要独立管理生命周期。\n\n## 推演与实现\n\n示例在 doGet 中构造列表，通过 setAttribute 放到请求域，转发给 WEB-INF 下的 JSP。视图可用表达式语言读取 requestScope.courses，并用标签库循环和安全输出。\n\n```java\nimport jakarta.servlet.ServletException;\nimport jakarta.servlet.annotation.WebServlet;\nimport jakarta.servlet.http.*;\nimport java.io.IOException;\nimport java.util.List;\n@WebServlet(\"/catalog\")\npublic class CatalogServlet extends HttpServlet {\n    @Override\n    protected void doGet(HttpServletRequest request,\n                         HttpServletResponse response)\n            throws IOException, ServletException {\n        List<String> titles = List.of(\"Java\", \"Vue\");\n        request.setAttribute(\"courses\", titles);\n        String view = \"/WEB-INF/catalog.jsp\";\n        request.getRequestDispatcher(view)\n               .forward(request, response);\n    }\n}\n```\n\n## 边界与验证\n\n同一 Servlet 实例可能并发处理不同请求。用户相关数据应放在局部变量或适当作用域，不能保存在共享实例字段。响应提交后再转发会失败。提交表单后使用重定向可减少刷新导致的重复提交。\n\n## 课堂练习\n\n将请求属性换成局部变量并推演 JSP 的可见范围，再比较转发和重定向的地址栏变化。",
+      "summary": "Servlet 容器负责创建和调度请求。请求属性在当前请求内可见，转发沿用同一个请求，重定向让浏览器发起新请求。会话属性可以跨请求保存，但需要独立管理生命周期。示例在 doGet 中构造列表，通过 setAttribute 放到请求域，转发给 WEB-INF 下的 JSP。视图可用表达式语言读取 requestScope.courses，并用标签库循环和安全输出。同一 Servlet 实例可能并发处理不同请求。用户相关数据应放在局部变量或适当作用域，不能保存在共享实例字段。响应提交后再转发会失败。提交表单后使用重定向可减少刷新导致的重复提交。"
+    }
+  ]
+}

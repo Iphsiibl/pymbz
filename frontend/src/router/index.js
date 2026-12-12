@@ -9,11 +9,16 @@ import { useAuthStore } from '@/stores/auth'
 // 受保护页面：我的课程 / 个人中心 / 自主练习 / 章节考试 / 学情看板。
 // 公开页面：首页 / 课程详情 / 对话 / 助教（游客可问）。
 const routes = [
+  { path: '/:pathMatch(.*)*', redirect: '/' },
+  {
+    path: '/courses',
+    name: 'courses',
+    component: () => import('@/views/home/CatalogView.vue'),
+  },
   {
     path: '/',
     name: 'home',
     component: () => import('@/views/home/HomeView.vue'),
-    meta: { fullBleed: true },
   },
   {
     path: '/login',
@@ -32,7 +37,12 @@ const routes = [
     path: '/course/:courseId',
     name: 'course-detail',
     component: () => import('@/views/home/CourseDetailView.vue'),
-    meta: { fullBleed: true },
+  },
+  {
+    path: '/course/:courseId/learn',
+    name: 'learn',
+    component: () => import('@/views/learn/LearnView.vue'),
+    meta: { requiresAuth: true },
   },
   {
     path: '/my-courses',
@@ -80,14 +90,37 @@ const routes = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+  scrollBehavior(to, from, saved) {
+    if (saved) return saved
+    return { top: 0 }
+  },
 })
 
 // 未登录访问受保护页面 → 跳登录页（登录后回到原来要去的页面）
 router.beforeEach((to) => {
-  if (!to.meta?.requiresAuth) return true
   const auth = useAuthStore()
-  if (auth.isLoggedIn) return true
+  if (auth.isLoggedIn && to.meta.layout === 'auth') return '/my-courses'
+  if (auth.isLoggedIn || !to.meta.requiresAuth) return true
   return { path: '/login', query: { redirect: to.fullPath } }
+})
+
+const titles = {
+  home: '首页',
+  courses: '课程中心',
+  'course-detail': '课程详情',
+  learn: '课程学习',
+  login: '登录',
+  register: '注册',
+  'my-courses': '学习中心',
+  profile: '个人中心',
+  chat: '对话',
+  teaching: 'AI 助教',
+  practice: '自主练习',
+  exam: '章节考试',
+  analytics: '学情分析',
+}
+router.afterEach((to) => {
+  document.title = (titles[to.name] || '在线编程学习') + ' · 码帮智'
 })
 
 export default router

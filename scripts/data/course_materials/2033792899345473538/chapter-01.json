@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "2033792899345473538",
+    "courseTitle": "第十一模块：LangChain与Agent全栈实战",
+    "chapterId": "demo_2033792899345473538_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_2033792899345473538_01",
+      "title": "【演示】Agent 工具编排与停止条件",
+      "durationSeconds": 3600,
+      "courseDocument": "# Agent 工具编排与停止条件\n\n## 案例问题\n\n学员询问课程目录时，怎样避免智能体无限重复查找？\n\n## 核心原理\n\n固定链按预定次序组合步骤，Agent 则根据当前状态决定下一步。工具要描述名称、输入结构、返回类型和失败语义。模型提出调用建议，应用负责校验与执行。\n\n## 推演与实现\n\n将目录查询封装为只读工具，用字典模拟模型给出的结构化请求。记录调用签名以识别重复操作，使用最大步数约束循环。返回空列表表示查无记录，不能和调用异常混为一谈。\n\n```python\ncatalog = [\"Java 基础\", \"Vue 入门\"]\ndef search(term):\n    return [x for x in catalog if term in x]\ndef run(actions):\n    seen = set()\n    for name, term in actions[:3]:\n        if name != \"search\":\n            return \"未知工具\"\n        if not isinstance(term, str) or not term.strip():\n            return \"请提供关键词\"\n        key = (name, term.strip())\n        if key in seen:\n            return \"请求重复\"\n        seen.add(key)\n        hits = search(key[1])\n        if hits:\n            return hits\n    return \"需要补充条件\"\nprint(run([(\"search\", \"Vue\")]))\n```\n\n## 边界与验证\n\n在 LangChain 中可以把查询函数封装为工具，并将工具结果连同调用标识放回消息历史。只提供允许使用的工具，限制参数类型和长度。没有证据时询问用户补充条件。\n\n## 课堂练习\n\n依次测试未知工具、空关键词、重复请求和正常命中，记录停止原因。",
+      "summary": "固定链按预定次序组合步骤，Agent 则根据当前状态决定下一步。工具要描述名称、输入结构、返回类型和失败语义。模型提出调用建议，应用负责校验与执行。将目录查询封装为只读工具，用字典模拟模型给出的结构化请求。记录调用签名以识别重复操作，使用最大步数约束循环。返回空列表表示查无记录，不能和调用异常混为一谈。在 LangChain 中可以把查询函数封装为工具，并将工具结果连同调用标识放回消息历史。只提供允许使用的工具，限制参数类型和长度。没有证据时询问用户补充条件。"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1473767671158841346",
+    "courseTitle": "SpringCloud微服务开发",
+    "chapterId": "demo_1473767671158841346_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1473767671158841346_01",
+      "title": "【演示】服务发现、负载均衡与超时预算",
+      "durationSeconds": 3600,
+      "courseDocument": "# 服务发现、负载均衡与超时预算\n\n## 案例问题\n\n目录服务有多个实例，调用方怎样选择目标并限制等待时间？\n\n## 核心原理\n\n服务注册中心维护逻辑服务名与实例地址的映射。客户端负载均衡从可用实例中选择目标。连接超时限制建立连接的等待，读取超时限制读取阶段等待。\n\n## 推演与实现\n\n用一个纯函数模拟轮询和剩余预算。总时限 600 毫秒，单次最多分配 250 毫秒，已用 450 毫秒时下一次只剩 150 毫秒。真实调用还要计入退避与网络开销。\n\n```python\ndef choose(nodes, cursor):\n    active = [host for host, ready in nodes if ready]\n    if not active:\n        raise LookupError(\"no instance\")\n    return active[cursor % len(active)]\ndef budget(total, elapsed):\n    remaining = total - elapsed\n    if remaining <= 0:\n        raise TimeoutError()\n    return min(250, remaining)\nnodes = [(\"a\", True), (\"b\", False), (\"c\", True)]\nfor i in range(3):\n    host = choose(nodes, i)\n    limit = budget(600, 225 * i)\n    print(host, limit)\nassert budget(600, 450) == 150\n```\n\n## 边界与验证\n\n实例列表可能过期，健康检查和熔断承担不同职责。重试会放大下游负载，写请求需要幂等保障。Spring Cloud 中可将发现、选址和调用策略分开配置。\n\n## 课堂练习\n\n移除所有可用实例，再把剩余预算改成零，比较两种失败原因。",
+      "summary": "服务注册中心维护逻辑服务名与实例地址的映射。客户端负载均衡从可用实例中选择目标。连接超时限制建立连接的等待，读取超时限制读取阶段等待。用一个纯函数模拟轮询和剩余预算。总时限 600 毫秒，单次最多分配 250 毫秒，已用 450 毫秒时下一次只剩 150 毫秒。真实调用还要计入退避与网络开销。实例列表可能过期，健康检查和熔断承担不同职责。重试会放大下游负载，写请求需要幂等保障。Spring Cloud 中可将发现、选址和调用策略分开配置。"
+    }
+  ]
+}

@@ -6,6 +6,7 @@
   "description": "码帮智 · 教育智能体平台前端（Vue 3 + Vite + Element Plus）",
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/*.test.js",
     "build": "vite build",
     "preview": "vite preview"
   },

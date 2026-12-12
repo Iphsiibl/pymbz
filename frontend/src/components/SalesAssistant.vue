@@ -6,10 +6,10 @@ import { sendSalesChat, submitSalesLead } from '@/api/sales'
 import { useSessionStore } from '@/stores/session'
 
 /**
- * 首页右下角咨询助手（营销窗口）—— 负责人：组员 2
+ * 选课页面右下角咨询助手（营销窗口）—— 负责人：组员 2
  *
  * 需求：FR-001~FR-006；契约：docs/契约/API契约.md §2.2 / §2.3
- * - 固定定位，仅挂在首页（HomeView），滚动页面位置不变
+ * - 固定定位，由公共布局在首页、课程中心和详情页挂载，滚动页面位置不变
  * - 一次打开一个 conversationId；「重新开始」= 关窗重开新会话（FR-006），
  *   单纯收起不换会话，再点开历史还在
  * - 课程卡片来自后端课程目录（courseId / title / durationSeconds / description）
@@ -21,6 +21,8 @@ const router = useRouter()
 const session = useSessionStore()
 
 const open = ref(false)
+const launcher = ref(null)
+const panel = ref(null)
 const conversationId = ref(session.newConversationId('sales'))
 const messages = ref([])
 const draft = ref('')
@@ -44,7 +46,9 @@ const PHONE_RE = /^1[3-9]\d{9}$/
 
 const intentText = computed(() => {
   if (!intent.value.level1) return ''
-  return intent.value.level2 ? `${intent.value.level1} · ${intent.value.level2}` : intent.value.level1
+  return intent.value.level2
+    ? `${intent.value.level1} · ${intent.value.level2}`
+    : intent.value.level1
 })
 
 function scrollToBottom() {
@@ -56,15 +60,16 @@ function scrollToBottom() {
 
 function openPanel() {
   open.value = true
+  nextTick(() => panel.value?.focus({ preventScroll: true }))
   if (!messages.value.length) {
     messages.value.push({ role: 'assistant', content: WELCOME, courses: [] })
   }
   scrollToBottom()
 }
 
-function togglePanel() {
-  if (open.value) open.value = false
-  else openPanel()
+function closePanel() {
+  open.value = false
+  nextTick(() => launcher.value?.focus({ preventScroll: true }))
 }
 
 function formatDuration(seconds) {
@@ -161,7 +166,7 @@ function restart() {
 }
 
 function onKeydown(event) {
-  if (event.key === 'Escape' && open.value) open.value = false
+  if (event.key === 'Escape' && open.value) closePanel()
 }
 
 onMounted(() => document.addEventListener('keydown', onKeydown))
@@ -171,33 +176,32 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 <template>
   <div class="sa">
     <button
+      ref="launcher"
       v-show="!open"
       class="sa-launcher"
       type="button"
-      title="课程咨询"
-      aria-label="打开课程咨询助手"
+      title="AI 选课助手"
+      aria-label="打开 AI 选课助手"
+      aria-haspopup="dialog"
       @click="openPanel"
     >
-      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
-        <path
-          d="M5 6.5h14v9.5h-8.2L6.5 19v-3H5z"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linejoin="round"
-        />
-        <circle cx="9" cy="11" r="1" fill="currentColor" />
-        <circle cx="12" cy="11" r="1" fill="currentColor" />
-        <circle cx="15" cy="11" r="1" fill="currentColor" />
-      </svg>
+      <img src="/course-bot.svg" alt="" width="42" height="42" />
+      <span>AI 选课助手</span>
     </button>
 
     <transition name="sa-pop">
-      <section v-if="open" class="sa-panel" aria-label="课程咨询助手">
+      <section
+        v-if="open"
+        ref="panel"
+        class="sa-panel"
+        role="dialog"
+        aria-label="AI 选课助手"
+        tabindex="-1"
+      >
         <header class="sa-head">
           <div class="sa-head__title">
-            <span class="sa-dot" aria-hidden="true"></span>
-            课程咨询
+            <img src="/course-bot.svg" alt="" width="32" height="32" />
+            AI 选课助手
             <em v-if="intentText">{{ intentText }}</em>
           </div>
           <div class="sa-head__actions">
@@ -212,7 +216,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
                 />
               </svg>
             </button>
-            <button type="button" title="收起" aria-label="收起助手" @click="open = false">
+            <button type="button" title="收起" aria-label="收起助手" @click="closePanel">
               <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                 <path d="M6 10l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" />
               </svg>
@@ -234,9 +238,13 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
               >
                 <span class="sa-course__top">
                   <strong>{{ course.title }}</strong>
-                  <em v-if="course.durationSeconds">{{ formatDuration(course.durationSeconds) }}</em>
+                  <em v-if="course.durationSeconds">{{
+                    formatDuration(course.durationSeconds)
+                  }}</em>
                 </span>
-                <span v-if="course.description" class="sa-course__desc">{{ course.description }}</span>
+                <span v-if="course.description" class="sa-course__desc">{{
+                  course.description
+                }}</span>
               </button>
             </div>
           </div>
@@ -282,11 +290,14 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
         <form class="sa-input" @submit.prevent="send()">
           <input
             v-model="draft"
+            aria-label="咨询内容"
             placeholder="想了解什么课程？比如「我想学编程」"
             maxlength="200"
             :disabled="loading"
           />
-          <button type="submit" class="sa-primary" :disabled="loading || !draft.trim()">发送</button>
+          <button type="submit" class="sa-primary" :disabled="loading || !draft.trim()">
+            发送
+          </button>
         </form>
       </section>
     </transition>
@@ -294,44 +305,51 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 </template>
 
 <style scoped>
-.sa-launcher {
+.sa {
+  --edge: clamp(16px, 2vw, 28px);
+}
+.sa-launcher,
+.sa-panel {
   position: fixed;
-  right: 28px;
-  bottom: 28px;
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--mbz-brand);
-  color: #fff;
-  box-shadow: var(--mbz-shadow-md);
-  cursor: pointer;
   z-index: 1200;
-  transition:
-    transform 0.18s ease,
-    background 0.18s ease;
+  right: max(var(--edge), env(safe-area-inset-right));
+  bottom: calc(var(--edge) + env(safe-area-inset-bottom));
+  display: flex;
+}
+.sa-launcher {
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 56px;
+  padding: 0 18px 0 8px;
+  border: 2px solid white;
+  border-radius: 32px;
+  background: linear-gradient(130deg, var(--mbz-brand), var(--mbz-brand-dark));
+  color: white;
+  box-shadow: 0 5px 18px #992f0633, 0 2px 4px #48200b14;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.18s ease;
 }
 .sa-launcher:hover {
   transform: translateY(-2px);
-  background: var(--mbz-brand-dark);
+}
+.sa-launcher:focus-visible {
+  outline: 3px solid var(--mbz-brand-dark);
+  outline-offset: 3px;
 }
 .sa-panel {
-  position: fixed;
-  right: 28px;
-  bottom: 96px;
-  display: flex;
   flex-direction: column;
-  width: 360px;
+  width: min(380px, 100vw - 2 * var(--edge));
   height: 560px;
-  max-height: calc(100vh - 140px);
+  max-height: calc(100dvh - 2 * var(--edge) - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  outline: none;
   overflow: hidden;
   background: var(--mbz-surface);
   border: 1px solid var(--mbz-line);
   border-radius: var(--mbz-radius-lg);
   box-shadow: var(--mbz-shadow-md);
-  z-index: 1200;
 }
 .sa-head {
   display: flex;
@@ -347,18 +365,16 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   gap: 6px;
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 700;
+  min-width: 0;
+  white-space: nowrap;
 }
 .sa-head__title em {
   font-style: normal;
   font-size: 12px;
-  opacity: 0.8;
-}
-.sa-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--mbz-sand);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
 }
 .sa-head__actions {
   display: flex;
@@ -367,8 +383,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 .sa-head__actions button {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -404,6 +420,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--mbz-ink);
   background: var(--mbz-surface);
   border: 1px solid var(--mbz-line);
@@ -573,17 +590,32 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   opacity: 0;
   transform: translateY(8px);
 }
-@media (max-width: 480px) {
-  .sa-panel {
-    right: 12px;
-    left: 12px;
-    bottom: 84px;
-    width: auto;
-    height: 70vh;
+@media (max-width: 800px) {
+  .sa {
+    --edge: 12px;
   }
   .sa-launcher {
-    right: 16px;
-    bottom: 16px;
+    width: 50px;
+    height: 50px;
+    padding: 0;
+  }
+  .sa-launcher img {
+    width: 38px;
+    height: 38px;
+  }
+  .sa-launcher span {
+    display: none;
+  }
+  .sa-input input,
+  .sa-lead input {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sa-launcher,
+  .sa-pop-enter-active,
+  .sa-pop-leave-active {
+    transition: none;
   }
 }
 </style>

@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1473766052782456834",
+    "courseTitle": "JavaSE 第二部分",
+    "chapterId": "demo_1473766052782456834_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1473766052782456834_01",
+      "title": "【演示】封装、静态成员与方法重载",
+      "durationSeconds": 3600,
+      "courseDocument": "# 封装、静态成员与方法重载\n\n## 案例问题\n\n两个班级使用同一套选课程序，为什么一个班级报名后另一个班级人数也变化？\n\n## 核心原理\n\n实例字段属于具体对象，静态字段由类共享。构造方法建立初始状态，私有字段配合公开方法保护人数不能超过容量的约束。\n\n## 推演与实现\n\n班级容量创建后固定，用 final 表示。报名人数属于实例，累计创建的班级数量属于类。无参方法委托带参数方法，避免在两个入口分别编写校验。\n\n```java\nclass Group {\n    private static int created;\n    private final int capacity;\n    private int size;\n    Group(int capacity) {\n        if (capacity < 1) throw new IllegalArgumentException();\n        this.capacity = capacity;\n        created++;\n    }\n    boolean join() { return join(1); }\n    boolean join(int n) {\n        if (n <= 0 || n > capacity - size) return false;\n        size += n;\n        return true;\n    }\n    int remaining() { return capacity - size; }\n    static int total() { return created; }\n}\n```\n\n## 边界与验证\n\n重载根据参数列表区分，仅改变返回类型不能构成重载。先验证申请人数为正并且不超过剩余名额，再修改状态。静态计数示例只适合单线程，多个线程同时操作还需协调。\n\n## 课堂练习\n\n创建两个班级，对第一个班级连续报名，确认第二个班级不受影响，并验证满额拒绝。",
+      "summary": "实例字段属于具体对象，静态字段由类共享。构造方法建立初始状态，私有字段配合公开方法保护人数不能超过容量的约束。班级容量创建后固定，用 final 表示。报名人数属于实例，累计创建的班级数量属于类。无参方法委托带参数方法，避免在两个入口分别编写校验。重载根据参数列表区分，仅改变返回类型不能构成重载。先验证申请人数为正并且不超过剩余名额，再修改状态。静态计数示例只适合单线程，多个线程同时操作还需协调。"
+    }
+  ]
+}

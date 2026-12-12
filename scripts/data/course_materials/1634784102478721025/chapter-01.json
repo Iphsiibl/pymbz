@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1634784102478721025",
+    "courseTitle": "Spring+SpringMVC+SSM项目",
+    "chapterId": "demo_1634784102478721025_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1634784102478721025_01",
+      "title": "【演示】Spring MVC 请求分派与 MyBatis 参数绑定",
+      "durationSeconds": 3600,
+      "courseDocument": "# Spring MVC 请求分派与 MyBatis 参数绑定\n\n## 案例问题\n\n一个课程编号怎样从请求地址传到数据访问层？\n\n## 核心原理\n\nDispatcherServlet 接收请求后查找处理方法。Controller 完成参数绑定，Service 组织业务规则，MyBatis Mapper 接口通过代理执行映射语句。\n\n## 推演与实现\n\n查询编号通过 PathVariable 取出，传给服务。Mapper 使用 Param 指定名称，井号占位符绑定参数。示例假定已开启 Mapper 扫描且 course 表包含 id 和 title 字段。\n\n```java\nimport org.apache.ibatis.annotations.*;\nimport org.springframework.stereotype.Service;\nimport org.springframework.web.bind.annotation.*;\n@Mapper\ninterface CourseMapper {\n    @Select(\"SELECT title FROM course WHERE id = #{id}\")\n    String title(@Param(\"id\") long id);\n}\n@Service\nclass CourseService {\n    private final CourseMapper mapper;\n    CourseService(CourseMapper mapper) { this.mapper = mapper; }\n    String find(long id) { return mapper.title(id); }\n}\n@RestController\nclass Titles {\n    private final CourseService service;\n    Titles(CourseService service) { this.service = service; }\n    @GetMapping(\"/title/{id}\")\n    public String title(@PathVariable(\"id\") long id) {\n        return service.find(id);\n    }\n}\n```\n\n## 边界与验证\n\n依赖应由容器装配。路径无法匹配、参数类型转换失败和查询无结果是三种不同情况。涉及多次持久化操作时通常把事务放在服务层边界。\n\n## 课堂练习\n\n为不存在的编号增加明确的未找到响应，说明它和非法编号的区别。",
+      "summary": "DispatcherServlet 接收请求后查找处理方法。Controller 完成参数绑定，Service 组织业务规则，MyBatis Mapper 接口通过代理执行映射语句。查询编号通过 PathVariable 取出，传给服务。Mapper 使用 Param 指定名称，井号占位符绑定参数。示例假定已开启 Mapper 扫描且 course 表包含 id 和 title 字段。依赖应由容器装配。路径无法匹配、参数类型转换失败和查询无结果是三种不同情况。涉及多次持久化操作时通常把事务放在服务层边界。"
+    }
+  ]
+}

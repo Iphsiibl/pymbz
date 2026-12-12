@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1516829606630928386",
+    "courseTitle": "HTML +CSS基础（最新版本）",
+    "chapterId": "demo_1516829606630928386_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1516829606630928386_01",
+      "title": "【演示】语义化卡片与响应式网格",
+      "durationSeconds": 3600,
+      "courseDocument": "# 语义化卡片与响应式网格\n\n## 案例问题\n\n课程卡片在窄屏上出现横向滚动，应该怎样定位？\n\n## 核心原理\n\nHTML 负责结构与语义。独立课程可使用 article，跳转使用带 href 的链接。CSS 盒模型由内容、内边距、边框和外边距组成。border-box 将内边距和边框计入指定宽度。\n\n## 推演与实现\n\n网格容器通过 repeat 和 minmax 建立弹性列。最小列宽使用容器宽度与目标宽度的较小值，避免容器比单列还窄时溢出。gap 统一控制间距。\n\n```html\n<style>\n* { box-sizing: border-box; }\n.courses {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));\n  gap: 1rem;\n}\narticle {\n  padding: 1rem;\n  border: 1px solid #ddd;\n  overflow-wrap: anywhere;\n}\na:focus-visible { outline: 3px solid navy; }\n</style>\n<section class=\"courses\" aria-label=\"课程\">\n  <article><h2><a href=\"/java\">Java 基础</a></h2></article>\n  <article><h2><a href=\"/vue\">Vue 实战</a></h2></article>\n</section>\n```\n\n## 边界与验证\n\n长单词会增大最小内容宽度，可用 overflow-wrap 允许换行。键盘用户需要清晰焦点环。视觉重排不要破坏阅读顺序，图片应提供符合语义的替代文本。\n\n## 课堂练习\n\n分别放入长英文标题和短标题，缩小窗口并使用 Tab 检查焦点。",
+      "summary": "HTML 负责结构与语义。独立课程可使用 article，跳转使用带 href 的链接。CSS 盒模型由内容、内边距、边框和外边距组成。border-box 将内边距和边框计入指定宽度。网格容器通过 repeat 和 minmax 建立弹性列。最小列宽使用容器宽度与目标宽度的较小值，避免容器比单列还窄时溢出。gap 统一控制间距。长单词会增大最小内容宽度，可用 overflow-wrap 允许换行。键盘用户需要清晰焦点环。视觉重排不要破坏阅读顺序，图片应提供符合语义的替代文本。"
+    }
+  ]
+}

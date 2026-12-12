@@ -1,0 +1,17 @@
+{
+  "_note": "本地练习与章节考试联调样例。课程 ID 和课程名来自目录快照，章节、课时、时长与讲义为演示数据，不含视频文件。",
+  "course": {
+    "courseId": "1507211985778499586",
+    "courseTitle": "每章作业详解",
+    "chapterId": "demo_1507211985778499586_ch01"
+  },
+  "videos": [
+    {
+      "videoId": "demo_1507211985778499586_01",
+      "title": "【演示】作业拆解与边界测试",
+      "durationSeconds": 3600,
+      "courseDocument": "# 作业拆解与边界测试\n\n## 案例问题\n\n怎样找出最长连续完成作业的天数，同时正确处理重复提交？\n\n## 核心原理\n\n先把题意转化为输入输出约束。输入为同一学期从一开始的整数日序号，同一天多次提交只计一次。连续要求相邻日期差为一。\n\n## 推演与实现\n\n先去重再排序。扫描到新的一天时，若与前一天连续就延长当前段，否则从一开始。每轮同步更新历史最大值，避免漏掉结尾那一段。空输入返回零。\n\n```python\ndef longest(days):\n    ordered = sorted(set(days))\n    best = 0\n    current = 0\n    previous = None\n    for day in ordered:\n        if previous is not None and day == previous + 1:\n            current += 1\n        else:\n            current = 1\n        best = max(best, current)\n        previous = day\n    return best\nassert longest([]) == 0\nassert longest([4, 4]) == 1\nassert longest([5, 2, 4, 3, 9]) == 4\nassert longest([1, 4, 5]) == 2\n```\n\n## 边界与验证\n\n只比较首尾差会把缺失日也计入。对 n 个不同日期排序需要 O(n log n) 时间，扫描为线性。测试时应区分输入乱序、重复、断点和最长段位于末尾等情形。\n\n## 课堂练习\n\n构造最长段在开头和在结尾的两个反例，说明只返回当前段长度的缺陷。",
+      "summary": "先把题意转化为输入输出约束。输入为同一学期从一开始的整数日序号，同一天多次提交只计一次。连续要求相邻日期差为一。先去重再排序。扫描到新的一天时，若与前一天连续就延长当前段，否则从一开始。每轮同步更新历史最大值，避免漏掉结尾那一段。空输入返回零。只比较首尾差会把缺失日也计入。对 n 个不同日期排序需要 O(n log n) 时间，扫描为线性。测试时应区分输入乱序、重复、断点和最长段位于末尾等情形。"
+    }
+  ]
+}
