@@ -4,6 +4,9 @@
 - 数据库里所有 datetime 字段存 **naive 北京时间**；
 - 对外输出用 `to_cn()` 补 `+08:00`（不再做 +8 位移）；
 - 任何"按中国自然日"的判断（每日出题限额 FR-040 :656）直接用 `today_cn()`。
+
+学员账号（`student` 表，决策 D-19：时间字段按中国时区 UTC+8 落库）与全局口径
+一致，读写用 `cn_now_naive()` / `iso_cn_naive()`（等价 `now_cn_naive()`）。
 """
 
 from __future__ import annotations
@@ -31,6 +34,24 @@ def to_cn(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=CN_TZ)
     return value.astimezone(CN_TZ)
+
+
+def cn_now_naive() -> datetime:
+    """当前**中国本地时间**（naive，UTC+8）。
+
+    为 `student` 表读写保留（决策 D-19），语义与 `now_cn_naive()` 相同
+    （全库已统一存北京时间）。
+    """
+    return now_cn_naive()
+
+
+def iso_cn_naive(value: datetime | None) -> str | None:
+    """naive 北京时间 -> 带 `+08:00` 的 ISO8601（决策 D-19，student 表用）。"""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=CN_TZ)
+    return value.astimezone(CN_TZ).isoformat(timespec="seconds")
 
 
 def today_cn(now: datetime | None = None) -> date:

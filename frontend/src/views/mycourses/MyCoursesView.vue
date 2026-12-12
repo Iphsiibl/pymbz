@@ -3,11 +3,12 @@
  * 我的课程 —— 组长维护。
  *
  * 视觉基准：docs/设计稿/my-courses-mockup.jpg（H3 生成的效果图）。
- * 数据来自 `GET /api/v1/me/courses`（组长新增的平台只读接口），
- * 后端只读本地 course / video / student_video_progress 表，**不调用上游课程系统**。
+ * 数据来自 `GET /api/v1/me/courses`（组长新增的平台接口），
+ * 后端读 `student_course_purchase`（购课）与 course / video / student_video_progress 表，
+ * **不调用上游课程系统接口**。
  *
- * 口径说明：本地没有订单表，「我的课程」= 当前账号**有学习记录**的课程，
- * 进度 = 已完成视频数 / 该课视频总数。
+ * 口径说明（决策 D-20）：「我的课程」= 当前账号**已购**的课程
+ * （在课程详情页点「购课」，退课即消失）；进度 = 已完成视频数 / 该课视频总数。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -160,7 +161,8 @@ onMounted(() => {
         </div>
 
         <p class="scope-note">
-          口径说明：平台暂未接入订单数据，这里展示的是当前账号<strong>有学习记录</strong>的课程；进度按「已完成视频数 / 该课视频总数」计算。
+          口径说明：这里展示的是当前账号<strong>已购</strong>的课程（在课程详情页点「购课」即可加入，退课即移除）；
+          进度按「已完成视频数 / 该课视频总数」计算。
         </p>
 
         <!-- 课程卡片 -->
@@ -208,9 +210,9 @@ onMounted(() => {
 
         <el-empty
           v-if="!loading && !courses.length && !loadError"
-          description="暂无学习记录，先去课程中心挑一门开始吧"
+          description="暂无已购课程——去课程中心挑一门，点「购课」即可加入这里"
         >
-          <RouterLink to="/" class="btn btn--solid">前往全部课程</RouterLink>
+          <RouterLink to="/" class="btn btn--solid">去课程中心购课</RouterLink>
         </el-empty>
 
         <div v-if="loadError" class="state-panel state-panel--error">

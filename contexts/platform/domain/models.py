@@ -12,7 +12,19 @@ from datetime import datetime
 from typing import Any
 
 from shared.common.util.date_util import iso as _iso
-from shared.common.util.date_util import to_cn
+from shared.common.util.date_util import iso_cn_naive, to_cn
+from shared.common.util.string_util import mask_phone
+
+# ---------------------------------------------------------------- 演示账号常量
+#
+# 演示学员（决策 D-19）：`student` 表里的 `stu_1001`。
+# 口令是**明文常量**——只给 `/api/v1/auth/demo-accounts` 一键填充用，
+# 库里存的是 bcrypt 哈希。正式上线前该接口必须下线或加开关。
+
+DEMO_STUDENT_ID = "stu_1001"
+DEMO_STUDENT_MOBILE = "13800000000"
+DEMO_STUDENT_PASSWORD = "stu123"
+DEMO_STUDENT_DISPLAY_NAME = "学员 · 张同学"
 
 
 def _iso_cn(value: datetime | None) -> str | None:
@@ -112,48 +124,106 @@ class CategoryNode:
 
 
 @dataclass(frozen=True, slots=True)
-class DemoAccount:
-    """演示账号。
+class StudentAccount:
+    """学员账号（决策 D-19：学员端正式登录）。
 
-    `password` 是**明文演示口令**：需求方明确要求不引入密码哈希，登录页上也要直接展示，
-    因此这个字段会跟着 `/auth/demo-accounts` 一起返回（仅演示环境）。
+    对应 `student` 表的一行。账号由**本系统自管**（不代理上游登录）：
 
-    `student_id` 是这个账号在本地学习数据里的学员 id：本地**没有学员表**
-    （2026-12-11 用户决定），演示账号直接映射到 `student_video_progress.student_id`
-    用的 `stu_1001`。映射不上时为 `None`，此时「我的课程 / 个人中心」如实显示为空。
+    - `mobile` 是唯一登录标识，**对外展示一律脱敏**（`mask_phone`）；
+    - `password_hash` 是 bcrypt 哈希，领域层只负责比对，不接触明文；
+    - `student_id` 与学习 / 练习数据里的 `student_id` 是同一个字符串口径。
     """
 
-    account_id: str
-    username: str
-    display_name: str
-    role: str
-    password: str
-    student_id: str | None = None
+    student_id: str
+    mobile: str
+    role: str = "student"
+    status: str = "active"
+    display_name: str | None = None
+    avatar: str | None = None
+    sign: str | None = None
+    vip_level: int = 0
+    class_id: str | None = None
+    school: str | None = None
+    sid: str | None = None
+    age: int | None = None
+    login_times: int = 0
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    last_login_at: datetime | None = None
+
+    @property
+    def masked_mobile(self) -> str:
+        """展示用的脱敏手机号。"""
+        return mask_phone(self.mobile)
+
+    @property
+    def is_active(self) -> bool:
+        """账号是否可用（`status == "active"`）。"""
+        return self.status == "active"
 
     def to_api(self) -> dict[str, Any]:
+        """登录响应里的 `user`（不含口令，也不含手机号明文）。"""
         return {
-            "accountId": self.account_id,
-            "username": self.username,
+            "studentId": self.student_id,
+            "mobile": self.masked_mobile,
             "displayName": self.display_name,
             "role": self.role,
-            # 演示环境故意公开口令，方便一键填充；正式环境绝不能这样返回
-            "password": self.password,
-            # 账号 → 本地学员 id 的映射（本地没有学员表，只有这一个映射关系）
-            "studentId": self.student_id,
+            "avatar": self.avatar,
+            "vipLevel": self.vip_level,
         }
 
 
 @dataclass(frozen=True, slots=True)
-class LoginStat:
-    """演示账号的登录统计（进程内计数，重启即清零——演示数据）。"""
+class CoursePurchase:
+    """一条购课记录（决策 D-20：联调阶段自助购课，无支付 / 订单流程）。
 
-    times: int = 0
-    last_login_at: datetime | None = None
+    对应 `student_course_purchase` 表的一行。`status = "active"` 表示**已购（有效）**；
+    `"cancelled"` 表示已退课（软删除标记，行保留）。库里存的是**中国本地时间**
+    （与 `student` 表一致，决策 D-20），输出用 `iso_cn_naive` 补 +08:00 偏移。
+    """
+
+    course_id: str
+    status: str = "active"
+    purchased_at: datetime | None = None
+    cancelled_at: datetime | None = None
+
+    @property
+    def is_active(self) -> bool:
+        """是否为有效购课记录（练习 / 考试 / 我的课程的「已购」口径）。"""
+        return self.status == "active"
 
     def to_api(self) -> dict[str, Any]:
         return {
-            "times": self.times,
-            "lastLoginAt": _iso_cn(self.last_login_at),
+            "courseId": self.course_id,
+            "status": self.status,
+            "purchased": self.is_active,
+            "purchasedAt": iso_cn_naive(self.purchased_at),
+            "cancelledAt": iso_cn_naive(self.cancelled_at),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DemoAccountHint:
+    """演示账号提示（**明文口令，刻意如此**）。
+
+    只给 `/api/v1/auth/demo-accounts` 用：登录页一键填充。
+    正式上线前必须下线该接口或加开关（见 docs/决策记录.md D-19）。
+    """
+
+    student_id: str
+    display_name: str
+    mobile_masked: str
+    role: str
+    password: str
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "studentId": self.student_id,
+            "displayName": self.display_name,
+            "mobileMasked": self.mobile_masked,
+            "role": self.role,
+            # 演示环境故意公开口令，方便一键填充；正式环境绝不能这样返回
+            "password": self.password,
         }
 
 
@@ -276,18 +346,15 @@ class LearningSnapshot:
 class ProfileSummary:
     """「个人中心」的一份档案。
 
-    上游 `getMemberInfo` 的字段里，本地能给出真实值的只有一部分：
-    昵称 / 学员编号 / 登录次数 / 学习时长 / 活跃时间等；
-    手机号、班级、学校学号、VIP 等级、头像等本地**没有数据源**，
-    一律给 `None`（前端显示「未绑定 / 未填写 / 普通学员」），不编造。
+    字段与上游 `getMemberInfo` 对齐，但**只给本地 `student` 表里真实有的值**：
+    手机号一律脱敏，档案类字段（昵称 / 班级 / 学校学号 / VIP / 头像）没填就是 `None`
+    （前端显示「未绑定 / 未填写 / 普通学员」），**不编造**。
     """
 
-    account_id: str
-    username: str
-    display_name: str
-    role: str
-    student_id: str | None = None
-    mobile: str | None = None
+    student_id: str
+    mobile: str
+    display_name: str | None = None
+    role: str = "student"
     avatar: str | None = None
     sign: str | None = None
     vip_level: int = 0
@@ -304,11 +371,12 @@ class ProfileSummary:
 
     def to_api(self) -> dict[str, Any]:
         return {
-            "accountId": self.account_id,
-            "username": self.username,
+            # 学员编号：沿用旧字段名 accountId，前端「学员编号」一栏直接用它
+            "accountId": self.student_id,
+            "studentId": self.student_id,
             "displayName": self.display_name,
             "role": self.role,
-            "studentId": self.student_id,
+            # 手机号：展示必须脱敏
             "mobile": self.mobile,
             "avatar": self.avatar,
             "sign": self.sign,
@@ -319,32 +387,107 @@ class ProfileSummary:
             "age": self.age,
             "disabled": self.disabled,
             "loginTimes": self.login_times,
-            "lastLoginAt": _iso_cn(self.last_login_at),
-            "joinedAt": _iso_cn(self.joined_at),
-            "updatedAt": _iso_cn(self.updated_at),
+            # student 表存的是中国本地时间，输出直接补 +08:00 偏移
+            "lastLoginAt": iso_cn_naive(self.last_login_at),
+            "joinedAt": iso_cn_naive(self.joined_at),
+            "updatedAt": iso_cn_naive(self.updated_at),
             "learning": self.snapshot.to_api(),
         }
 
 
 @dataclass(frozen=True, slots=True)
-class LoginSession:
-    """一次登录的结果：token + 账号信息。
+class KnowledgePoint:
+    """一个可出题的知识点（本地 `video` 一条 = 上游的一个课时 / 知识点）。
 
-    登录响应里**不回显口令**。
+    上游「选择知识点」那一排胶囊就是课程下的课时；本地没有独立的知识点表，
+    用 `video` 承载：**课件正文 `content_md` 不外传**（决策 D-18 同源），
+    只给标题 / 时长 / 摘要 / 有没有讲解内容。
+    """
+
+    video_id: str
+    title: str
+    duration_seconds: int = 0
+    summary: str | None = None
+    chapter_id: str | None = None
+    chapter_title: str | None = None
+    has_content: bool = False
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "videoId": self.video_id,
+            "title": self.title,
+            "durationSeconds": self.duration_seconds,
+            "summary": self.summary,
+            "chapterId": self.chapter_id,
+            "chapterTitle": self.chapter_title,
+            # 是否已有讲解内容：没有内容的视频后端出不了题，页面要提前提示
+            "hasContent": self.has_content,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CourseKnowledge:
+    """一门课的知识点列表（练习 / 考试页的「选择知识点」步骤用）。"""
+
+    course_id: str
+    course_title: str
+    lesson_num: int = 0
+    items: tuple[KnowledgePoint, ...] = ()
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "courseId": self.course_id,
+            "courseTitle": self.course_title,
+            "lessonNum": self.lesson_num,
+            "total": len(self.items),
+            "items": [item.to_api() for item in self.items],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PracticeRecord:
+    """一条练习 / 考试记录（只列**已提交**的，口径见契约 §2.10）。"""
+
+    practice_id: str
+    session_type: str
+    status: str
+    course_title: str | None = None
+    started_at: datetime | None = None
+    submitted_at: datetime | None = None
+    total_score: float | None = None
+    full_score: float | None = None
+    correct_count: int = 0
+    question_count: int = 0
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "practiceId": self.practice_id,
+            "sessionType": self.session_type,
+            "courseTitle": self.course_title,
+            "status": self.status,
+            "startedAt": _iso_cn(self.started_at),
+            "submittedAt": _iso_cn(self.submitted_at),
+            "totalScore": self.total_score,
+            "fullScore": self.full_score,
+            "correctCount": self.correct_count,
+            "questionCount": self.question_count,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LoginSession:
+    """一次登录的结果：token + 学员信息。
+
+    登录响应里**不回显口令**，手机号只给脱敏值。
     """
 
     token: str
-    account: DemoAccount
+    student: StudentAccount
     expires_in: int
 
     def to_api(self) -> dict[str, Any]:
         return {
             "token": self.token,
-            "user": {
-                "accountId": self.account.account_id,
-                "username": self.account.username,
-                "displayName": self.account.display_name,
-                "role": self.account.role,
-            },
+            "user": self.student.to_api(),
             "expiresIn": self.expires_in,
         }

@@ -41,5 +41,16 @@ class ErrorCode(IntEnum):
     # ---- 智能助教 ----
     TEACHING_NO_EVIDENCE = 60001
 
-    # ---- 平台门户（演示登录）----
+    # ---- 平台门户（学员端登录与鉴权，决策 D-19）----
     AUTH_INVALID_CREDENTIALS = 70001
+    AUTH_TOKEN_REQUIRED = 70002
+    AUTH_TOKEN_INVALID = 70003
+    AUTH_STUDENT_MISMATCH = 70004
+    AUTH_ACCOUNT_DISABLED = 70005
+
+    # ---- 平台门户（自助购课，决策 D-20）----
+    COURSE_NOT_FOUND = 70006
+    PURCHASE_NOT_FOUND = 70007
+
+    # ---- 平台门户（学员自助注册，决策 D-21）----
+    AUTH_MOBILE_REGISTERED = 70008

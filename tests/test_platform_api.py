@@ -1,4 +1,4 @@
-"""interface 层单测：课程目录与演示登录四个接口（组长维护）。
+"""interface 层单测：课程目录与学员登录四个接口（组长维护）。
 
 `api/routes/catalog.py` / `api/routes/auth.py` 归组长聚合，
 这里自建 app + 依赖覆盖做接口测试，不改 `api/`。
@@ -16,13 +16,19 @@ from sqlalchemy.orm import Session
 from api.handlers import register_exception_handlers
 from contexts.platform.interface.routes import auth_router, catalog_router
 from shared.common.exception.codes import ErrorCode
+from shared.infrastructure.auth.passwords import hash_password
 from shared.infrastructure.db import get_session
-from shared.infrastructure.db.models import Chapter, Course, Video
+from shared.infrastructure.db.models import Chapter, Course, Student, Video
 
 COURSES_URL = "/api/v1/catalog/courses"
 CATEGORIES_URL = "/api/v1/catalog/categories"
 LOGIN_URL = "/api/v1/auth/login"
 DEMO_ACCOUNTS_URL = "/api/v1/auth/demo-accounts"
+
+DEMO_MOBILE = "13800000000"
+DEMO_PASSWORD = "stu123"
+# bcrypt 一次约 0.3 秒，模块级算一次就够
+DEMO_PASSWORD_HASH = hash_password(DEMO_PASSWORD)
 
 
 @dataclass
@@ -136,6 +142,18 @@ def _seed(session: Session) -> None:
                 duration_seconds=1800,
             ),
         ]
+    )
+    # 演示学员账号（决策 D-19）：登录用手机号 + 口令，库里只存 bcrypt 哈希
+    session.add(
+        Student(
+            student_id="stu_1001",
+            mobile=DEMO_MOBILE,
+            password_hash=DEMO_PASSWORD_HASH,
+            role="student",
+            status="active",
+            display_name="学员 · 张同学",
+            login_times=0,
+        )
     )
     session.commit()
 
@@ -304,11 +322,11 @@ def test_list_categories_returns_level1_with_children(api: Api) -> None:
     ]
 
 
-# ------------------------------------------------------------------ 演示登录
+# ------------------------------------------------------------------ 学员登录
 
 
-def test_login_with_demo_account_returns_token(api: Api) -> None:
-    resp = api.client.post(LOGIN_URL, json={"username": "stu_1001", "password": "stu123"})
+def test_login_with_mobile_and_password_returns_token(api: Api) -> None:
+    resp = api.client.post(LOGIN_URL, json={"mobile": DEMO_MOBILE, "password": DEMO_PASSWORD})
 
     assert resp.status_code == 200
     body = resp.json()
@@ -319,17 +337,19 @@ def test_login_with_demo_account_returns_token(api: Api) -> None:
     assert data["token"]
     assert data["expiresIn"] == 24 * 3600
     assert data["user"] == {
-        "accountId": "acc_stu_1001",
-        "username": "stu_1001",
+        "studentId": "stu_1001",
+        "mobile": "138****0000",
         "displayName": "学员 · 张同学",
         "role": "student",
+        "avatar": None,
+        "vipLevel": 0,
     }
     # 登录响应不回显口令
     assert "password" not in str(data)
 
 
 def test_login_with_wrong_password_returns_70001(api: Api) -> None:
-    resp = api.client.post(LOGIN_URL, json={"username": "stu_1001", "password": "wrong"})
+    resp = api.client.post(LOGIN_URL, json={"mobile": DEMO_MOBILE, "password": "wrong"})
 
     assert resp.status_code == 401
     body = resp.json()
@@ -338,14 +358,33 @@ def test_login_with_wrong_password_returns_70001(api: Api) -> None:
 
 
 def test_login_with_unknown_account_returns_70001(api: Api) -> None:
-    resp = api.client.post(LOGIN_URL, json={"username": "nobody", "password": "stu123"})
+    resp = api.client.post(LOGIN_URL, json={"mobile": "13900000000", "password": DEMO_PASSWORD})
 
     assert resp.status_code == 401
     assert resp.json()["code"] == int(ErrorCode.AUTH_INVALID_CREDENTIALS)
 
 
-def test_login_with_blank_username_returns_10001(api: Api) -> None:
-    resp = api.client.post(LOGIN_URL, json={"username": "   ", "password": "stu123"})
+def test_login_error_message_does_not_reveal_account_existence(api: Api) -> None:
+    """账号不存在与口令错误：同一句提示，不泄露账号是否存在。"""
+    wrong_password = api.client.post(
+        LOGIN_URL, json={"mobile": DEMO_MOBILE, "password": "wrong"}
+    )
+    unknown_account = api.client.post(
+        LOGIN_URL, json={"mobile": "13900000000", "password": DEMO_PASSWORD}
+    )
+
+    assert wrong_password.json()["message"] == unknown_account.json()["message"]
+
+
+def test_login_with_blank_mobile_returns_10001(api: Api) -> None:
+    resp = api.client.post(LOGIN_URL, json={"mobile": "   ", "password": DEMO_PASSWORD})
+
+    assert resp.status_code == 422
+    assert resp.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
+
+
+def test_login_with_illegal_mobile_format_returns_10001(api: Api) -> None:
+    resp = api.client.post(LOGIN_URL, json={"mobile": "123", "password": DEMO_PASSWORD})
 
     assert resp.status_code == 422
     assert resp.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
@@ -358,6 +397,17 @@ def test_login_without_body_returns_10001(api: Api) -> None:
     assert resp.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
 
 
+def test_login_with_disabled_account_returns_70005(api: Api) -> None:
+    row = api.session.query(Student).filter(Student.student_id == "stu_1001").one()
+    row.status = "disabled"
+    api.session.commit()
+
+    resp = api.client.post(LOGIN_URL, json={"mobile": DEMO_MOBILE, "password": DEMO_PASSWORD})
+
+    assert resp.status_code == 403
+    assert resp.json()["code"] == int(ErrorCode.AUTH_ACCOUNT_DISABLED)
+
+
 def test_demo_accounts_lists_only_student_account(api: Api) -> None:
     resp = api.client.get(DEMO_ACCOUNTS_URL)
 
@@ -365,17 +415,17 @@ def test_demo_accounts_lists_only_student_account(api: Api) -> None:
     assert body["code"] == int(ErrorCode.OK)
     accounts = body["data"]["accounts"]
     # 2026-12-11 用户决定：演示账号只保留学员，不做老师端 / 管理端
-    assert [account["username"] for account in accounts] == ["stu_1001"]
+    assert [account["studentId"] for account in accounts] == ["stu_1001"]
     assert [account["role"] for account in accounts] == ["student"]
     # 演示环境故意公开口令，方便登录页一键填充
     assert accounts[0]["password"] == "stu123"
+    # 手机号一律脱敏
+    assert accounts[0]["mobileMasked"] == "138****0000"
 
 
-@pytest.mark.parametrize("username", ["tea_1001", "adm_1001"])
-def test_removed_demo_accounts_can_no_longer_log_in(api: Api, username: str) -> None:
-    resp = api.client.post(
-        LOGIN_URL, json={"username": username, "password": f"{username}_pass"}
-    )
+@pytest.mark.parametrize("mobile", ["13900001001", "13800001002"])
+def test_other_accounts_can_no_longer_log_in(api: Api, mobile: str) -> None:
+    resp = api.client.post(LOGIN_URL, json={"mobile": mobile, "password": "whatever"})
 
     assert resp.status_code == 401
     assert resp.json()["code"] == int(ErrorCode.AUTH_INVALID_CREDENTIALS)

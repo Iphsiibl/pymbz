@@ -10,12 +10,13 @@
  * 手机号 / 班级 / 学校学号 / VIP / 头像一律为空，页面显示「未绑定 / 未填写」，不编造。
  */
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { fetchMyProfile, fetchStudentAnalytics } from '@/api/me'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 
 const profile = ref(null)
@@ -28,6 +29,52 @@ const verifyNotice = ref('')
 const displayName = computed(() => profile.value?.displayName || auth.user?.displayName || '码帮智学员')
 const avatarText = computed(() => displayName.value.trim().slice(0, 1) || '学')
 const learning = computed(() => profile.value?.learning || {})
+
+/**
+ * 左侧「功能聚合」菜单。
+ *
+ * 跳转目标**只取路由表里真实存在的路由**（frontend/src/router/index.js）：
+ * - `/profile` 本页 · `/my-courses` 我的课程 · `/practice` 自主练习
+ * - `/exam` 章节考试 · `/teaching` 智能助教（组长在路由表加的助教单独入口）
+ * - `/analytics` 学情看板
+ *
+ * 路由表里**没有**对应页面的条目走 `disabled` 分支：渲染成不可点的「暂未开放」，
+ * 不做死链、也不新建占位页（要新增页面请先改路由表）。
+ */
+const MENU_ICONS = {
+  user:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5.5 19.6c1.4-3.2 3.6-4.8 6.5-4.8s5.1 1.6 6.5 4.8"/></svg>',
+  monitor:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg>',
+  edit:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20.2h4.1L19.2 9.1a2.1 2.1 0 0 0-3-3L5 17.1v3.1z"/><path d="M14.6 6.4l3 3"/></svg>',
+  doc:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h7.4L18 8.1v12.4H6z"/><path d="M13.4 3.5v4.6H18"/><path d="M9 12.8h6M9 16.2h4"/></svg>',
+  chat:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12.2c0 3.8-3.6 6.9-8 6.9-1 0-2-.2-2.9-.5l-4.6 1.9 1.3-3.4C4.3 15.5 4 13.9 4 12.2c0-3.8 3.6-6.9 8-6.9s8 3.1 8 6.9z"/><path d="M9.2 11.3h.01M12 11.3h.01M14.8 11.3h.01"/></svg>',
+  chart:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.5h17v11h-17z"/><path d="M12 15.5v4M8.2 19.5h7.6"/><path d="M7.6 12.4l3-3 2.5 2 3.4-4"/></svg>',
+}
+
+const menuItems = [
+  { key: 'profile', label: '基本信息', to: '/profile', icon: MENU_ICONS.user },
+  { key: 'my-courses', label: '我的课程', to: '/my-courses', icon: MENU_ICONS.monitor },
+  { key: 'practice', label: '开始练习', to: '/practice', icon: MENU_ICONS.edit },
+  { key: 'exam', label: '章节考试', to: '/exam', icon: MENU_ICONS.doc },
+  {
+    key: 'teaching',
+    label: '智能助教',
+    to: '/teaching',
+    icon: MENU_ICONS.chat,
+  },
+  { key: 'analytics', label: '学情分析', to: '/analytics', icon: MENU_ICONS.chart },
+]
+
+/** 当前页对应的高亮条目；菜单只在本页出现，落在别的路径时兜底高亮「基本信息」。 */
+const activeMenuKey = computed(() => {
+  const hit = menuItems.find((item) => item.to === route.path)
+  return hit ? hit.key : 'profile'
+})
 
 const memberLevel = computed(() => (profile.value?.vipLevel > 0 ? `VIP ${profile.value.vipLevel}` : '普通学员'))
 const mobileText = computed(() => profile.value?.mobile || '未绑定')
@@ -201,21 +248,51 @@ onMounted(() => {
           </div>
         </section>
 
-        <!-- 学习时长 -->
-        <section class="stats">
-          <div v-for="card in studyCards" :key="card.label" class="stat-card">
-            <span class="stat-card__label">{{ card.label }}</span>
-            <div class="stat-card__value">
-              {{ card.value }} <small>分钟</small>
-            </div>
-            <div class="stat-card__foot">阶段排名：暂无排名</div>
-            <div class="stat-card__bar">
-              <span :style="{ width: `${card.ratio}%` }" />
-            </div>
-          </div>
-        </section>
+        <!-- 左侧功能聚合菜单 + 右侧主体内容 -->
+        <div class="profile-body">
+          <aside class="side-menu">
+            <p class="side-menu__title">功能聚合</p>
+            <nav class="side-menu__list">
+              <template v-for="item in menuItems" :key="item.key">
+                <span
+                  v-if="item.disabled"
+                  class="side-menu__item side-menu__item--disabled"
+                  :title="item.disabledReason || '暂未开放'"
+                >
+                  <span class="side-menu__icon" v-html="item.icon" />
+                  <span class="side-menu__label">{{ item.label }}</span>
+                  <span class="side-menu__tag">暂未开放</span>
+                </span>
+                <RouterLink
+                  v-else
+                  :to="item.to"
+                  class="side-menu__item"
+                  :class="{ 'side-menu__item--active': item.key === activeMenuKey }"
+                >
+                  <span class="side-menu__icon" v-html="item.icon" />
+                  <span class="side-menu__label">{{ item.label }}</span>
+                  <span v-if="item.hint" class="side-menu__hint">{{ item.hint }}</span>
+                </RouterLink>
+              </template>
+            </nav>
+          </aside>
 
-        <div class="detail-grid">
+          <div class="profile-main">
+            <!-- 学习时长 -->
+            <section class="stats">
+              <div v-for="card in studyCards" :key="card.label" class="stat-card">
+                <span class="stat-card__label">{{ card.label }}</span>
+                <div class="stat-card__value">
+                  {{ card.value }} <small>分钟</small>
+                </div>
+                <div class="stat-card__foot">阶段排名：暂无排名</div>
+                <div class="stat-card__bar">
+                  <span :style="{ width: `${card.ratio}%` }" />
+                </div>
+              </div>
+            </section>
+
+            <div class="detail-grid">
           <!-- 账户详细信息 -->
           <section class="panel">
             <header class="panel__head">
@@ -297,6 +374,8 @@ onMounted(() => {
                 </RouterLink>
               </nav>
             </section>
+          </div>
+            </div>
           </div>
         </div>
       </template>
@@ -425,12 +504,122 @@ onMounted(() => {
   gap: 12px;
 }
 
+/* ---------------- 布局：左侧功能聚合菜单 + 右侧内容 ---------------- */
+.profile-body {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  margin-top: 26px;
+}
+
+.profile-main {
+  min-width: 0;
+}
+
+/* ---------------- 功能聚合菜单 ---------------- */
+.side-menu {
+  position: sticky;
+  top: 88px;
+  background: var(--mbz-surface);
+  border: 1px solid var(--mbz-line);
+  border-radius: var(--mbz-radius-lg);
+  padding: 16px 12px 18px;
+  box-shadow: var(--mbz-shadow-sm);
+}
+
+.side-menu__title {
+  margin: 0 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 3px;
+  color: var(--mbz-muted);
+}
+
+.side-menu__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.side-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: var(--mbz-radius-md);
+  color: var(--mbz-muted);
+  font-size: 15px;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.side-menu__item:hover {
+  background: var(--mbz-brand-soft);
+  color: var(--mbz-brand);
+}
+
+/* 当前页高亮：浅墨绿底 + 墨绿加粗（对齐参考站点的浅色胶囊高亮） */
+.side-menu__item--active,
+.side-menu__item--active:hover {
+  background: var(--mbz-brand-soft);
+  color: var(--mbz-brand);
+  font-weight: 700;
+}
+
+.side-menu__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+/* v-html 注入的 svg 不带 scoped 属性，需要 :deep */
+.side-menu__icon :deep(svg) {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.side-menu__label {
+  flex: 1;
+}
+
+.side-menu__hint {
+  font-size: 11px;
+  color: var(--mbz-muted);
+  border: 1px solid var(--mbz-line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+/* 路由表里没有对应页面：不可点，不做死链 */
+.side-menu__item--disabled,
+.side-menu__item--disabled:hover {
+  color: #a8b2b0;
+  background: transparent;
+  cursor: not-allowed;
+}
+
+.side-menu__tag {
+  font-size: 11px;
+  color: var(--mbz-muted);
+  background: var(--mbz-bg);
+  border: 1px dashed var(--mbz-line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
 /* ---------------- 学习时长 ---------------- */
 .stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 22px;
-  margin: 26px 0;
+  margin: 0 0 26px;
 }
 
 .stat-card {
@@ -763,6 +952,26 @@ onMounted(() => {
   .detail-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  /* 窄屏：菜单移到内容上方，改成横向排布 */
+  .profile-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .side-menu {
+    position: static;
+  }
+
+  .side-menu__list {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .side-menu__item {
+    width: auto;
+    padding: 9px 14px;
+  }
 }
 
 @media (max-width: 760px) {
@@ -782,6 +991,14 @@ onMounted(() => {
     flex-direction: column;
     align-items: flex-start;
     gap: 14px;
+  }
+
+  .side-menu__list {
+    flex-direction: column;
+  }
+
+  .side-menu__item {
+    width: 100%;
   }
 }
 </style>

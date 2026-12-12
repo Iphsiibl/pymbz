@@ -1,6 +1,6 @@
 """平台门户的依赖注入组装。
 
-数据库 Session 每个请求新建；演示账号与 token 表是进程内单例（演示状态，进程重启即清空）。
+数据库 Session 每个请求新建；令牌签发走 `shared.infrastructure.auth` 的 JWT 服务。
 """
 
 from __future__ import annotations
@@ -9,25 +9,32 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from contexts.platform.application.service import (
-    DemoLoginUseCase,
+    CancelPurchaseUseCase,
     GetMyProfileUseCase,
+    GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
     ListCoursesUseCase,
     ListDemoAccountsUseCase,
+    ListKnowledgePointsUseCase,
     ListMyCoursesUseCase,
-    ResolveSessionUseCase,
+    ListPracticeRecordsUseCase,
+    PurchaseCourseUseCase,
+    StudentLoginUseCase,
+    StudentRegisterUseCase,
 )
-from contexts.platform.domain.ports import CourseCatalogPort, LearningRepositoryPort
+from contexts.platform.domain.ports import (
+    AuthTokenPort,
+    CourseCatalogPort,
+    CoursePurchasePort,
+    LearningRepositoryPort,
+    StudentAccountPort,
+)
+from contexts.platform.infrastructure.auth_tokens import JwtAuthTokenAdapter
 from contexts.platform.infrastructure.course_repository import SqlCourseCatalog
-from contexts.platform.infrastructure.demo_accounts import (
-    InMemoryDemoAccountRepository,
-    InMemoryTokenStore,
-)
 from contexts.platform.infrastructure.learning_repository import SqlLearningRepository
+from contexts.platform.infrastructure.purchase_repository import SqlCoursePurchaseRepository
+from contexts.platform.infrastructure.student_repository import SqlStudentAccountRepository
 from shared.infrastructure.db import get_session
-
-_accounts = InMemoryDemoAccountRepository()
-_tokens = InMemoryTokenStore()
 
 
 def get_catalog(session: Session = Depends(get_session)) -> CourseCatalogPort:
@@ -36,6 +43,18 @@ def get_catalog(session: Session = Depends(get_session)) -> CourseCatalogPort:
 
 def get_learning(session: Session = Depends(get_session)) -> LearningRepositoryPort:
     return SqlLearningRepository(session)
+
+
+def get_accounts(session: Session = Depends(get_session)) -> StudentAccountPort:
+    return SqlStudentAccountRepository(session)
+
+
+def get_purchases(session: Session = Depends(get_session)) -> CoursePurchasePort:
+    return SqlCoursePurchaseRepository(session)
+
+
+def get_tokens() -> AuthTokenPort:
+    return JwtAuthTokenAdapter()
 
 
 def get_list_courses_use_case(
@@ -50,16 +69,36 @@ def get_list_categories_use_case(
     return ListCategoriesUseCase(catalog=catalog)
 
 
-def get_login_use_case() -> DemoLoginUseCase:
-    return DemoLoginUseCase(accounts=_accounts, tokens=_tokens)
+def get_list_knowledge_points_use_case(
+    catalog: CourseCatalogPort = Depends(get_catalog),
+) -> ListKnowledgePointsUseCase:
+    return ListKnowledgePointsUseCase(catalog=catalog)
 
 
-def get_demo_accounts_use_case() -> ListDemoAccountsUseCase:
-    return ListDemoAccountsUseCase(accounts=_accounts)
+def get_list_practice_records_use_case(
+    learning: LearningRepositoryPort = Depends(get_learning),
+) -> ListPracticeRecordsUseCase:
+    return ListPracticeRecordsUseCase(learning=learning)
 
 
-def get_resolve_session_use_case() -> ResolveSessionUseCase:
-    return ResolveSessionUseCase(tokens=_tokens)
+def get_login_use_case(
+    accounts: StudentAccountPort = Depends(get_accounts),
+    tokens: AuthTokenPort = Depends(get_tokens),
+) -> StudentLoginUseCase:
+    return StudentLoginUseCase(accounts=accounts, tokens=tokens)
+
+
+def get_register_use_case(
+    accounts: StudentAccountPort = Depends(get_accounts),
+    tokens: AuthTokenPort = Depends(get_tokens),
+) -> StudentRegisterUseCase:
+    return StudentRegisterUseCase(accounts=accounts, tokens=tokens)
+
+
+def get_demo_accounts_use_case(
+    accounts: StudentAccountPort = Depends(get_accounts),
+) -> ListDemoAccountsUseCase:
+    return ListDemoAccountsUseCase(accounts=accounts)
 
 
 def get_list_my_courses_use_case(
@@ -68,20 +107,47 @@ def get_list_my_courses_use_case(
     return ListMyCoursesUseCase(learning=learning)
 
 
+def get_purchase_course_use_case(
+    purchases: CoursePurchasePort = Depends(get_purchases),
+) -> PurchaseCourseUseCase:
+    return PurchaseCourseUseCase(purchases=purchases)
+
+
+def get_cancel_purchase_use_case(
+    purchases: CoursePurchasePort = Depends(get_purchases),
+) -> CancelPurchaseUseCase:
+    return CancelPurchaseUseCase(purchases=purchases)
+
+
+def get_purchase_status_use_case(
+    purchases: CoursePurchasePort = Depends(get_purchases),
+) -> GetPurchaseStatusUseCase:
+    return GetPurchaseStatusUseCase(purchases=purchases)
+
+
 def get_get_my_profile_use_case(
     learning: LearningRepositoryPort = Depends(get_learning),
+    accounts: StudentAccountPort = Depends(get_accounts),
 ) -> GetMyProfileUseCase:
-    return GetMyProfileUseCase(learning=learning, accounts=_accounts)
+    return GetMyProfileUseCase(learning=learning, accounts=accounts)
 
 
 __all__ = [
+    "get_accounts",
+    "get_cancel_purchase_use_case",
     "get_catalog",
     "get_demo_accounts_use_case",
     "get_get_my_profile_use_case",
     "get_learning",
     "get_list_categories_use_case",
     "get_list_courses_use_case",
+    "get_list_knowledge_points_use_case",
     "get_list_my_courses_use_case",
+    "get_list_practice_records_use_case",
     "get_login_use_case",
-    "get_resolve_session_use_case",
+    "get_purchase_course_use_case",
+    "get_purchase_status_use_case",
+    "get_purchases",
+    "get_register_use_case",
+    "get_tokens",
 ]

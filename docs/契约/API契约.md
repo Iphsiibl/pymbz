@@ -5,7 +5,9 @@
 | 状态 | **已冻结**。前端据此用 mock 先行开发，Day 6 起逐接口替换真实数据（规划 `:223`） |
 | 改动流程 | 提 Issue → 组长同意 → 同步前端负责人与领域负责人 → 改本文件 |
 | 权威性 | 路径与字段以本文件为准；需求书 §15.1 与规划 §4 冲突处见 `docs/决策记录.md` D-03、D-04、D-12 |
-| 本次新增 | 2026-12-11 组长新增 §2.12 / §2.13 / §2.14（平台门户：课程目录只读 + 演示账号登录），不改动原有 11 个接口 |
+| 本次新增 | 2026-12-11 组长新增 §2.12 / §2.13 / §2.14（平台门户：课程目录只读 + 登录），不改动原有 11 个接口 |
+| 本次修订 | 2026-12-12 决策 **D-19**：§2.14 改为**手机号 + 口令 + JWT**；练习 / 学情 / 我的课程 / 个人中心等改为**受保护接口**（学员 id 从令牌取）；新增错误码 `70002`~`70005` |
+| 本次新增 | 2026-12-12 决策 **D-21**：新增 §2.21 `POST /auth/register` 学员自助注册（手机号 + 口令，注册即登录）；新增错误码 `70008` |
 
 ---
 
@@ -18,7 +20,7 @@
 | 请求体 | **不加壳**，直接是业务 JSON |
 | 字段命名 | **camelCase**（`practiceId` / `questionId` / `sessionType`）。数据库列名是 snake_case，由应用层转换 |
 | 时间格式 | ISO8601 **带 `+08:00` 偏移**，如 `2026-12-09T10:00:00+08:00`。库里存 naive UTC，输出前用 `date_util.to_cn()` 转换 |
-| 鉴权 | v1.0 **无**。学员端接口直接传 `studentId`（决策 P-04）。演示登录（§2.14）另发一个简单 token，仅供页面演示 |
+| 鉴权 | **决策 D-19（2026-12-12）**：学员端**正式登录**。受保护接口必须带 `Authorization: Bearer <token>`（`POST /auth/login` 签发的 JWT）；未带令牌 `401`，令牌无效 / 过期 `401`，请求里的 `studentId` 与令牌里的不是同一个人 `403`。**公开接口**：健康检查、课程目录（§2.12 / §2.13）、登录（§2.14）、演示账号清单（§2.15）、**注册（§2.21，D-21）**、营销对话、智能助教 |
 | 列表分页 | 原 11 个接口**不分页**（数据量小）。**课程目录接口（§2.12）分页**——主页需要，契约在此登记 |
 | 错误码 | 见 `shared/common/exception/codes.py`，下表 §3 |
 | 文档 | 启动后 `GET /docs` 可看 OpenAPI |
@@ -56,7 +58,7 @@
 
 ---
 
-## 1. 接口清单（15 个）
+## 1. 接口清单（16 个）
 
 | # | 方法 | 路径 | 负责人 | 需求依据 |
 |---|---|---|---|---|
@@ -64,17 +66,18 @@
 | 2 | POST | `/api/v1/sales/chat` | 组员 2 | FR-001~004、FR-006 |
 | 3 | POST | `/api/v1/sales/leads` | 组员 2 | FR-005 `:371`（**[补充]** 规划 §4 未列，见决策 D-13） |
 | 4 | POST | `/api/v1/teaching/ask` | 组员 3 | FR-008~009 |
-| 5 | GET | `/api/v1/analytics/student/{studentId}` | 组员 4 | FR-022~024 |
+| 5 | GET | `/api/v1/analytics/student/{studentId}` | 组员 4 | FR-022~024（**受保护**，D-19） |
 | 6 | GET | `/api/v1/practice/available-videos` | 组员 1 | FR-010 `:410` |
-| 7 | POST | `/api/v1/practice/generate` | 组员 1 | §15.1.1 `:988`（决策 D-03） |
-| 8 | POST | `/api/v1/practice/grade` | 组员 1 | §15.1.2 `:1016`（决策 D-03） |
-| 9 | POST | `/api/v1/practice/chapter-exam` | 组员 1 | §15.1.3 `:1042`、FR-037 |
-| 10 | GET | `/api/v1/practice/history` | 组员 1 | §15.1.4 `:1071`、FR-021、FR-039 |
-| 11 | GET | `/api/v1/practice/{practiceId}` | 组员 1 | FR-021 `:456` |
+| 7 | POST | `/api/v1/practice/generate` | 组员 1 | §15.1.1 `:988`（决策 D-03；**受保护**，D-19） |
+| 8 | POST | `/api/v1/practice/grade` | 组员 1 | §15.1.2 `:1016`（决策 D-03；**受保护**，D-19） |
+| 9 | POST | `/api/v1/practice/chapter-exam` | 组员 1 | §15.1.3 `:1042`、FR-037（**受保护**，D-19） |
+| 10 | GET | `/api/v1/practice/history` | 组员 1 | §15.1.4 `:1071`、FR-021、FR-039（**受保护**，D-19） |
+| 11 | GET | `/api/v1/practice/{practiceId}` | 组员 1 | FR-021 `:456`（**受保护**，D-19） |
 | 12 | GET | `/api/v1/catalog/courses` | 组长 | **[补充]** 主页课程列表：分类 + 搜索 + 分页，只读本地 course/chapter/video |
 | 13 | GET | `/api/v1/catalog/categories` | 组长 | **[补充]** 主页分类导航 |
-| 14 | POST | `/api/v1/auth/login` | 组长 | **[补充]** 演示账号登录（**非安全方案**，仅演示观感） |
+| 14 | POST | `/api/v1/auth/login` | 组长 | **[修订]** 学员登录：手机号 + 口令 + JWT（D-19，2026-12-12 起生效） |
 | 15 | GET | `/api/v1/auth/demo-accounts` | 组长 | **[补充]** 演示账号清单（登录页一键填充用） |
+| 16 | POST | `/api/v1/auth/register` | 组长 | **[补充]** 学员自助注册（决策 D-21；注册即登录） |
 
 ---
 
@@ -463,61 +466,72 @@ Query：
 - 只统计 `listed = true` 的课程，分类导航跟着主页列表走。
 - 分类来自本地课程数据，**不随上游系统变化**。
 
-### 2.14 POST `/api/v1/auth/login` — 演示账号登录
+### 2.14 POST `/api/v1/auth/login` — 学员登录
 
-**[补充] 2026-12-11 组长新增。**
+**[修订] 2026-12-12 决策 D-19：手机号 + 口令，签发 JWT（推翻 P-04）。**
 
-> **这不是安全方案**：账号口令是明文常量，没有密码哈希、没有 JWT，token 是进程内随机串、
-> 无签名无持久化（进程重启即失效）。只为演示环境让页面流程完整，不要用于真实场景。
+> 旧的「账号 + 明文口令 + 进程内随机串」演示登录**已下线**：
+> 口令在库里是 **bcrypt 哈希**，令牌是 **HS256 签名的 JWT**（载荷含 `studentId` 与 `role`，默认 24 小时）。
+> 签名密钥来自环境变量 **`AUTH_SECRET_KEY`**：设置了它，进程重启后令牌**仍然有效**；
+> 服务器部署未设置时由容器入口**首次启动自动生成并持久化**（命名卷 `auth-secret`，
+> 重建容器沿用同一把，登录态不丢；2026-12-12 起 compose 不再要求手动设置该变量）；
+> 本地开发（不经容器入口）回退**进程内随机密钥**，重启后已签发令牌全部失效（`401` / `70003`）。
 
 请求：
 
 ```json
-{ "username": "stu_1001", "password": "stu123" }
+{ "mobile": "13800000000", "password": "stu123" }
 ```
 
 响应 `data`：
 
 ```json
-{ "token": "z3i4iaU9gn4EqhMc_HknbS2kI2ZCM2_wWiECiV-4k7s",
-  "user": { "accountId": "acc_stu_1001",
-            "username": "stu_1001",
+{ "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "user": { "studentId": "stu_1001",
+            "mobile": "138****0000",
             "displayName": "学员 · 张同学",
-            "role": "student" },
+            "role": "student",
+            "avatar": null,
+            "vipLevel": 0 },
   "expiresIn": 86400 }
 ```
 
 规则：
 
-- 演示账号**只有学员一个**：`stu_1001 / stu123`（2026-12-11 用户决定：不做老师端和管理端的演示账号）。
-- 账号或口令不对 → `401` + `70001 AUTH_INVALID_CREDENTIALS`；账号为空 → `422` + `10001`。
-- 登录响应**不回显口令**。
-- token 由前端存在 `localStorage`，刷新后保留；需要鉴权的接口见 §2.16 / §2.17（请求头带 `Authorization: Bearer <token>`）。
+- **手机号 + 口令**登录；手机号格式必须是 11 位中国大陆手机号，否则 `422` + `10001`。
+- 口令用 **bcrypt** 校验，**库里不存明文**。
+- **不泄露账号是否存在**：账号不存在与口令错误都是 `401` + `70001 AUTH_INVALID_CREDENTIALS`，
+  **提示文案一致**（"手机号或密码不正确"）。
+- 账号被停用（`status != active`）→ `403` + `70005 AUTH_ACCOUNT_DISABLED`。
+- 登录响应**不回显口令**，手机号**脱敏**。
+- 成功登录会 `loginTimes + 1`、更新 `lastLoginAt`（写 `student` 表）。
+- token 由前端存在 `localStorage`（`mbz_token`），请求头带 `Authorization: Bearer <token>`。
 
 ### 2.15 GET `/api/v1/auth/demo-accounts` — 演示账号清单
 
-**[补充] 2026-12-11 组长新增。** 登录页的快捷入口。
+**[补充] 2026-12-11 组长新增；2026-12-12 随 D-19 调整字段。** 登录页的快捷入口。
 
 响应 `data`：
 
 ```json
 { "accounts": [
-    { "accountId": "acc_stu_1001", "username": "stu_1001",
-      "displayName": "学员 · 张同学", "role": "student", "password": "stu123",
-      "studentId": "stu_1001" } ] }
+    { "studentId": "stu_1001", "displayName": "学员 · 张同学",
+      "mobileMasked": "138****0000", "role": "student", "password": "stu123" } ] }
 ```
 
-规则：**明文返回口令是刻意的**（演示环境一键填充），仅限演示环境；正式环境绝不能这样返回。
+规则：
 
-`studentId` 是这个演示账号映射到的本地学员 id（本地没有学员表，只有这一条映射关系），
-「我的课程 / 个人中心」用它读本地学习数据；映射不上时为 `null`。
+- **明文返回口令是刻意的**（演示环境一键填充），仅限演示环境；
+  **正式上线前必须下线该接口或加开关**（D-19 的遗留风险）。
+- 手机号**只给脱敏值**（`mobileMasked`）；登录页一键填充用前端的演示常量。
+- 演示学员就是 `student` 表里的 `stu_1001`（种子数据）。
+
 
 ### 2.16 GET `/api/v1/me/courses` — 我的课程
 
-**[补充] 2026-12-11 组长新增。** 「我的课程」页。数据**只读本地 `course` / `video` /
-`student_video_progress`**，不接上游课程系统。
+**[补充] 2026-12-11 组长新增；2026-12-12 起为受保护接口（D-19）。** 「我的课程」页。数据只读本地 `course` / `video` / `student_video_progress` 与 `student_course_purchase`，不接上游课程系统；课程集合按当前学员有效购课记录筛选（D-20）。
 
-请求头：`Authorization: Bearer <token>`（2.14 签发的演示 token）。
+请求头：`Authorization: Bearer <token>`（2.14 签发的 JWT）。**学员 id 从令牌取**。
 
 Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1）、`pageSize`（默认 8，1~24）。
 
@@ -535,25 +549,44 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 
 规则：
 
-- **口径**：本地**没有订单表**，所以「我的课程」= 该账号在 `student_video_progress` 里出现过的课程，
-  不是上游的「已购课程」。页面与文档都写明了这一点。
+- **口径**：仅返回 `student_course_purchase.status = active` 的课程；没有有效购课记录时返回空列表。课程进度仍由本地学习记录汇总。
 - 进度 = 已完成视频数 / 该课视频总数（没有视频时为 0）；`completed_at` 为空的视频不算完成。
-- 时间输出统一是**北京时间（+08:00）**（库里存 naive UTC）。
-- 未登录 / token 失效 → `401` + `70001 AUTH_INVALID_CREDENTIALS`。
+- 学习时间输出统一是**北京时间（+08:00）**（学习表库里存 naive UTC）；购课时间使用中国本地时间（`+08:00`）。
+- 未带令牌 → `401` + `70002 AUTH_TOKEN_REQUIRED`；令牌无效 / 过期 → `401` + `70003 AUTH_TOKEN_INVALID`。
+
+### 2.18 GET `/api/v1/me/courses/{courseId}/purchase` — 购课状态
+
+受保护接口，当前学员 ID 从 JWT 取得。未购过或已退课均返回 HTTP 200 和 `purchased: false`；已购返回 `purchased: true`。
+
+### 2.19 POST `/api/v1/me/courses/{courseId}/purchase` — 自助购课
+
+受保护接口；联调阶段点一下即购课，不涉及支付、订单金额或订单号。响应为购课状态对象：
+
+```json
+{ "courseId": "course_001", "status": "active", "purchased": true,
+  "purchasedAt": "2026-12-12T14:00:00+08:00", "cancelledAt": null }
+```
+
+重复购买幂等；已退课后再次购买复用原购课行。课程不存在返回 `404` + `70006 COURSE_NOT_FOUND`。
+
+### 2.20 DELETE `/api/v1/me/courses/{courseId}/purchase` — 退课
+
+受保护接口。只软删除购课记录（状态改为 `cancelled` 并设置 `cancelledAt`），不删除学习进度或练习/考试记录。没有有效购课记录返回 `404` + `70007 PURCHASE_NOT_FOUND`。
+
+练习与章节考试列表及「我的课程」仅显示有效购课课程；**出题/考试生成接口本身不额外校验购课状态**。学情画像「已购课程数」仍按学习记录统计（D-20 的口径例外）。
 
 ### 2.17 GET `/api/v1/me/profile` — 个人中心
 
-**[补充] 2026-12-11 组长新增。** 「个人中心」页。请求头同 2.16。
+**[补充] 2026-12-11 组长新增；2026-12-12 起为受保护接口（D-19）。** 「个人中心」页。请求头同 2.16。
 
 响应 `data`：
 
 ```json
-{ "accountId": "acc_stu_1001", "username": "stu_1001", "displayName": "学员 · 张同学",
-  "role": "student", "studentId": "stu_1001",
-  "mobile": null, "avatar": null, "sign": null, "vipLevel": 0,
+{ "accountId": "stu_1001", "studentId": "stu_1001", "displayName": "学员 · 张同学",
+  "role": "student", "mobile": "138****0000", "avatar": null, "sign": null, "vipLevel": 0,
   "classId": null, "school": null, "sid": null, "age": null, "disabled": false,
-  "loginTimes": 3, "lastLoginAt": "2026-12-11T21:05:48+08:00",
-  "joinedAt": null, "updatedAt": "2026-12-11T21:05:48+08:00",
+  "loginTimes": 3, "lastLoginAt": "2026-12-12T21:05:48+08:00",
+  "joinedAt": "2026-12-11T09:00:00+08:00", "updatedAt": "2026-12-12T21:05:48+08:00",
   "learning": { "learningCourseCount": 1, "completedCourseCount": 1,
                 "totalVideoCount": 3, "completedVideoCount": 3,
                 "totalStudySeconds": 5400, "dayStudySeconds": 5400,
@@ -571,10 +604,52 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
   `lastLoginTime → lastLoginAt`、`gmtCreate → joinedAt`、`gmtModified → updatedAt`、
   `dayStudyTime → learning.dayStudySeconds`（**单位：秒**，页面换算成分钟），
   `preDayRank` 等四个排名字段**不返回**（本地只有演示数据，没有横向排名，页面显示「暂无排名」）。
-- 本地**没有学员档案表**，因此 `mobile` / `avatar` / `sign` / `classId` / `school` / `sid` /
-  `age` / `joinedAt` 一律为 `null`（前端显示「未绑定 / 未填写 / 普通学员」），**不编造**。
-- `loginTimes` / `lastLoginAt` 是进程内计数（演示账号每次成功登录 +1，进程重启即清零）。
+- 账号信息来自 **`student` 表**（决策 D-19）：手机号**脱敏**；
+  档案字段（`avatar` / `sign` / `classId` / `school` / `sid` / `age`）没填就是 `null`
+  （前端显示「未绑定 / 未填写 / 普通学员」），**不编造**。
+- `loginTimes` / `lastLoginAt` 落在 `student` 表里（每次成功登录 +1 / 更新，重启不清零）。
 - `learning.accuracyPercent` 在没有判分记录时为 `null`（**不编造 0**）。
+
+### 2.21 POST `/api/v1/auth/register` — 学员自助注册
+
+**[补充] 2026-12-12 决策 D-21。** 注册页用的公开接口；成功后**注册即登录**——
+响应结构与 §2.14 登录完全一致，前端同样落 `localStorage`，无需再调登录。
+
+请求（`Authorization` **不需要**）：
+
+```json
+{ "mobile": "13911112222", "password": "secret6" }
+```
+
+「确认密码」由前端本地校验，**接口不收**（契约只有这两个字段，不要发明 `confirmPassword`）。
+
+响应 `data`（与 §2.14 登录一致）：
+
+```json
+{ "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "user": { "studentId": "stu_1002",
+            "mobile": "139****2222",
+            "displayName": null,
+            "role": "student",
+            "avatar": null,
+            "vipLevel": 0 },
+  "expiresIn": 86400 }
+```
+
+规则：
+
+- 手机号格式必须为 11 位中国大陆手机号，口令 **6~64 位**，否则 `422` + `10001`。
+- 手机号**唯一**：已注册 → `409` + `70008 AUTH_MOBILE_REGISTERED`
+  （「该手机号已注册，请直接登录」），**不产生第二条记录**。
+  注册**必须**明确告知"已注册"，不套用登录的"不泄露账号存在性"口径。
+- 口令用 **bcrypt** 哈希落 `student.password_hash`，**库里不存明文、日志不落明文**。
+- 新学员 id 沿用 `stu_` 前缀递增（`stu_1001` 是种子演示账号，新账号从 `stu_1002` 起），
+  与学习 / 练习数据的 `student_id` 同一字符串口径；新账号档案字段（昵称 / 班级 / 学校 /
+  VIP / 头像）一律 `null` / 0，**不编造**；`created_at` / `updated_at` 由表默认值填
+  **中国本地时间**（与 `student` 表既有口径一致，Asia/Shanghai）。
+- 注册成功直接签发 JWT（同 §2.14 的密钥与有效期），前端落 `localStorage` 后即为登录态。
+- 注册**不验证手机号归属**（当前没有短信验证码服务）；公开部署前是否接入验证码
+  由需求方决定（决策 D-21 的遗留风险，与 §2.15 演示账号接口同批上线前检查）。
 
 ---
 
@@ -599,7 +674,14 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 | 50001 | 404 | `SALES_COURSE_NOT_FOUND` | 课程不存在 |
 | 50002 | 422 | `SALES_LEAD_INVALID` | 留资信息不合法（缺联系方式） |
 | 60001 | 422 | `TEACHING_NO_EVIDENCE` | 无课件依据，无法作答 |
-| 70001 | 401 | `AUTH_INVALID_CREDENTIALS` | 演示登录账号或口令不正确 |
+| 70001 | 401 | `AUTH_INVALID_CREDENTIALS` | 登录手机号或口令不正确（**不区分账号是否存在**） |
+| 70002 | 401 | `AUTH_TOKEN_REQUIRED` | 受保护接口没带令牌 |
+| 70003 | 401 | `AUTH_TOKEN_INVALID` | 令牌无效 / 被篡改 / 已过期 |
+| 70004 | 403 | `AUTH_STUDENT_MISMATCH` | 请求里的学员 id 与令牌里的不是同一个人 |
+| 70005 | 403 | `AUTH_ACCOUNT_DISABLED` | 账号已被停用 |
+| 70006 | 404 | `COURSE_NOT_FOUND` | 课程不存在，无法购课 |
+| 70007 | 404 | `PURCHASE_NOT_FOUND` | 没有有效购课记录，无法退课 |
+| 70008 | 409 | `AUTH_MOBILE_REGISTERED` | 注册手机号已被占用（**明确告知**，不产生第二条记录，D-21） |
 
 错误响应体统一为 `{ "code": 20001, "message": "今日练习出题次数已达上限（每日 2 次）", "data": null }`。
 

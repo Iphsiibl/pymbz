@@ -60,3 +60,14 @@ class LeadFollowStatus(StrEnum):
     FOLLOWING = "following"
     CONVERTED = "converted"
     CLOSED = "closed"
+
+
+class PurchaseStatus(StrEnum):
+    """购课记录状态（决策 D-20：联调阶段自助购课）。
+
+    退课是**软删除**：记录保留，状态翻成 `cancelled`；
+    再次购课把同一条记录翻回 `active`，保证同一学生同一课程**不会出现两条有效记录**。
+    """
+
+    ACTIVE = "active"
+    CANCELLED = "cancelled"

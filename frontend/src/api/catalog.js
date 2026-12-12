@@ -7,13 +7,13 @@
 import http from './http'
 
 /**
- * @param {{level1?: string, level2?: string, keyword?: string, page?: number, pageSize?: number}} params
+ * @param {{level1?: string, level2?: string, keyword?: string, page?: number, pageSize?: number, includeUnlisted?: boolean}} params
  * @returns {Promise<{items: Array, total: number, page: number, pageSize: number, totalPages: number}>}
  */
 export async function fetchCourses(params = {}) {
-  const { level1, level2, keyword, page = 1, pageSize = 8 } = params
+  const { level1, level2, keyword, page = 1, pageSize = 8, includeUnlisted = false } = params
   return http.get('/catalog/courses', {
-    params: { level1, level2, keyword, page, pageSize },
+    params: { level1, level2, keyword, page, pageSize, includeUnlisted },
   })
 }
 
@@ -24,4 +24,18 @@ export async function fetchCourses(params = {}) {
 export async function fetchCategories() {
   const data = await http.get('/catalog/categories')
   return data?.categories || []
+}
+
+/**
+ * 某门课的知识点（= 该课课时 / 视频）列表：练习页「选择知识点」用。
+ *
+ * 只返回 videoId / 标题 / 时长 / 摘要 / 有没有讲解内容，**不返回课件正文**
+ * （决策 D-18：课件由后端出题时自己从 video.content_md 读）。
+ *
+ * @param {string} courseId
+ * @returns {Promise<{courseId: string, courseTitle: string, lessonNum: number, total: number, items: Array}>}
+ */
+export async function fetchKnowledgePoints(courseId) {
+  if (!courseId) return { courseId: '', courseTitle: '', lessonNum: 0, total: 0, items: [] }
+  return http.get(`/catalog/courses/${encodeURIComponent(courseId)}/knowledge-points`)
 }

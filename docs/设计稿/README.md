@@ -12,6 +12,10 @@
 | `profile-mockup.jpg` | **个人中心页效果图**（H3 生成，16:9）。设计基准：档案卡（头像 / 昵称 / 会员等级 / 账号状态 / 信息胶囊）+ 四张学习时长卡 + 账户详细信息 + 登录安全状态 + 快捷学习入口 |
 | `my-courses-render.png` | 实际实现的「我的课程」页渲染截图（本地 5173 端口，登录态） |
 | `profile-render.png` | 实际实现的「个人中心」页渲染截图（本地 5173 端口，登录态） |
+| `profile-menu-render.png` | 个人中心**加左侧「功能聚合」菜单后**的宽屏渲染截图（1600×1250，登录态） |
+| `profile-menu-narrow-render.png` | 同上，窄屏（820×1250）：菜单移到内容上方改横向排布 |
+| `profile-menu-mobile-render.png` | 同上，手机宽度（600×1100）：菜单竖排、卡片单列 |
+| `teaching-render.png` | 智能助教独立页 `/teaching` 的渲染截图（提问「过拟合和正则化是什么？」，返回带课件溯源的回答） |
 
 ## 设计变量（落在 `frontend/src/styles/theme.css`）
 

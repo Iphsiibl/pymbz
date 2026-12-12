@@ -7,10 +7,20 @@
 完整路径：
 - `GET  /api/v1/catalog/courses`   课程列表（分类 + 关键词 + 分页）
 - `GET  /api/v1/catalog/categories` 分类导航
-- `POST /api/v1/auth/login`         演示账号登录
+- `GET  /api/v1/catalog/courses/{course_id}/knowledge-points` 某门课的知识点（= 课时）列表
+- `POST /api/v1/auth/login`         学员登录（手机号 + 口令，签发 JWT）
+- `POST /api/v1/auth/register`      学员自助注册（手机号 + 口令，决策 D-21，注册即登录）
 - `GET  /api/v1/auth/demo-accounts` 演示账号清单（登录页一键填充）
-- `GET  /api/v1/me/courses`         我的课程（该学员有学习记录的课程）
+- `GET  /api/v1/me/courses`         我的课程（该学员**已购**的课程，决策 D-20）
+- `GET  /api/v1/me/courses/{course_id}/purchase` 某门课的购课状态
+- `POST /api/v1/me/courses/{course_id}/purchase` 购课（自助，点一下就算买）
+- `DELETE /api/v1/me/courses/{course_id}/purchase` 退课（软删除）
 - `GET  /api/v1/me/profile`         个人中心（账号信息 + 本地学习事实）
+- `GET  /api/v1/me/practice-records` 练习 / 考试记录（只列已提交的）
+
+决策 D-19：`/me/*` 是**受保护接口**，学员 id 一律从令牌里取
+（`shared.infrastructure.auth.require_student`）；请求里再带 studentId
+且与令牌不一致 → 403。
 
 路由层不写 try/except，异常统一由 api/handlers.py 转成 {code, message, data}。
 """
@@ -19,29 +29,42 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Query
 
 from contexts.platform.application.service import (
+    CancelPurchaseUseCase,
     CourseQuery,
-    DemoLoginUseCase,
     GetMyProfileUseCase,
+    GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
     ListCoursesUseCase,
     ListDemoAccountsUseCase,
+    ListKnowledgePointsUseCase,
     ListMyCoursesUseCase,
+    ListPracticeRecordsUseCase,
     LoginCommand,
-    ResolveSessionUseCase,
+    PurchaseCourseUseCase,
+    RegisterCommand,
+    StudentLoginUseCase,
+    StudentRegisterUseCase,
 )
 from contexts.platform.interface.dependencies import (
+    get_cancel_purchase_use_case,
     get_demo_accounts_use_case,
     get_get_my_profile_use_case,
     get_list_categories_use_case,
     get_list_courses_use_case,
+    get_list_knowledge_points_use_case,
     get_list_my_courses_use_case,
+    get_list_practice_records_use_case,
     get_login_use_case,
-    get_resolve_session_use_case,
+    get_purchase_course_use_case,
+    get_purchase_status_use_case,
+    get_register_use_case,
 )
-from contexts.platform.interface.schemas import LoginRequest
+from contexts.platform.interface.schemas import LoginRequest, RegisterRequest
+from shared.infrastructure.auth.dependencies import require_student
+from shared.infrastructure.auth.tokens import AuthClaims
 from shared.infrastructure.web.response import ok
 
 catalog_router = APIRouter()
@@ -56,6 +79,11 @@ def list_courses(
     keyword: str | None = Query(default=None, max_length=100, description="标题/简介关键词"),
     page: int = Query(default=1, ge=1, le=1000, description="页码，从 1 开始"),
     page_size: int = Query(default=9, ge=1, le=24, alias="pageSize", description="每页条数"),
+    include_unlisted: bool = Query(
+        default=False,
+        alias="includeUnlisted",
+        description="是否把不在主页展示的课程也算进来（练习 / 考试页要用）",
+    ),
     use_case: ListCoursesUseCase = Depends(get_list_courses_use_case),
 ) -> dict[str, Any]:
     """课程列表：分类 + 关键词 + 分页。只读本地 course / chapter / video。"""
@@ -66,9 +94,22 @@ def list_courses(
             keyword=keyword,
             page=page,
             page_size=page_size,
+            include_unlisted=include_unlisted,
         )
     )
     return ok(outcome.to_api())
+
+
+@catalog_router.get("/courses/{course_id}/knowledge-points")
+def list_knowledge_points(
+    course_id: str,
+    use_case: ListKnowledgePointsUseCase = Depends(get_list_knowledge_points_use_case),
+) -> dict[str, Any]:
+    """某门课的知识点（= 该课课时 / 视频）列表。
+
+    只给标题 / 时长 / 摘要 / 有没有讲解内容，**不返回课件正文**（决策 D-18 同源）。
+    """
+    return ok(use_case.execute(course_id=course_id).to_api())
 
 
 @catalog_router.get("/categories")
@@ -83,14 +124,33 @@ def list_categories(
 @auth_router.post("/login")
 def login(
     payload: LoginRequest,
-    use_case: DemoLoginUseCase = Depends(get_login_use_case),
+    use_case: StudentLoginUseCase = Depends(get_login_use_case),
 ) -> dict[str, Any]:
-    """演示账号登录：账号口令正确则发一个简单 token。
+    """学员登录：手机号 + 口令。
 
-    口令错误返回 401 + `70001 AUTH_INVALID_CREDENTIALS`。
+    口令错误或账号不存在 → 401 + `70001 AUTH_INVALID_CREDENTIALS`（文案一致，
+    不泄露账号是否存在）；账号停用 → 403 + `70005`；成功 → 签发 JWT。
     """
     outcome = use_case.execute(
-        LoginCommand(username=payload.username, password=payload.password)
+        LoginCommand(mobile=payload.mobile, password=payload.password)
+    )
+    return ok(outcome.to_api())
+
+
+@auth_router.post("/register", status_code=200)
+def register(
+    payload: RegisterRequest,
+    use_case: StudentRegisterUseCase = Depends(get_register_use_case),
+) -> dict[str, Any]:
+    """学员自助注册（决策 D-21）：手机号 + 口令创建 `student` 表账号。
+
+    - 注册成功**直接签发 JWT**（注册即登录，响应结构与登录一致）；
+    - 手机号已注册 → `409` + `70008 AUTH_MOBILE_REGISTERED`（明确告知，
+      不产生第二条记录）；
+    - 口令哈希 bcrypt，库里不存明文、日志不落明文；「确认密码」由前端本地校验。
+    """
+    outcome = use_case.execute(
+        RegisterCommand(mobile=payload.mobile, password=payload.password)
     )
     return ok(outcome.to_api())
 
@@ -99,40 +159,53 @@ def login(
 def demo_accounts(
     use_case: ListDemoAccountsUseCase = Depends(get_demo_accounts_use_case),
 ) -> dict[str, Any]:
-    """演示账号清单（含明文口令，登录页一键填充用；仅演示环境）。"""
+    """演示账号清单（含明文口令，登录页一键填充用；仅演示环境）。
+
+    **正式上线前必须下线该接口或加开关**（决策 D-19 的遗留风险）。
+    """
     accounts = [account.to_api() for account in use_case.execute()]
     return ok({"accounts": accounts})
 
 
-def _bearer_token(authorization: str | None) -> str:
-    """从 `Authorization: Bearer <token>` 里取出 token。"""
-    raw = (authorization or "").strip()
-    if not raw:
-        return ""
-    if raw.lower().startswith("bearer "):
-        return raw[7:].strip()
-    return raw
+@me_router.get("/practice-records")
+def practice_records(
+    claims: AuthClaims = Depends(require_student),
+    student_id: str | None = Query(
+        default=None,
+        max_length=64,
+        alias="studentId",
+        description="学员 id（带令牌时必须与令牌一致，否则 403）",
+    ),
+    session_type: str | None = Query(
+        default=None,
+        max_length=32,
+        alias="sessionType",
+        description="practice / chapter_exam；缺省返回全部",
+    ),
+    use_case: ListPracticeRecordsUseCase = Depends(get_list_practice_records_use_case),
+) -> dict[str, Any]:
+    """练习 / 考试记录：只列**已提交**的会话，按提交时间倒序（契约 §2.10）。
+
+    决策 D-19：学员 id 统一从令牌取；请求里再带 `studentId` 且与令牌不一致 → 403。
+    """
+    records = use_case.execute(student_id=claims.student_id, session_type=session_type)
+    return ok({"sessions": [record.to_api() for record in records]})
 
 
 @me_router.get("/courses")
 def my_courses(
-    authorization: str | None = Header(default=None, description="Bearer <token>"),
+    claims: AuthClaims = Depends(require_student),
     keyword: str | None = Query(default=None, max_length=100, description="课程名关键词"),
     page: int = Query(default=1, ge=1, le=1000, description="页码，从 1 开始"),
     page_size: int = Query(default=8, ge=1, le=24, alias="pageSize", description="每页条数"),
-    session_use_case: ResolveSessionUseCase = Depends(get_resolve_session_use_case),
     use_case: ListMyCoursesUseCase = Depends(get_list_my_courses_use_case),
 ) -> dict[str, Any]:
-    """我的课程：当前登录账号**有学习记录**的课程（本地没有订单表）。
+    """我的课程：当前登录学员**已购**的课程（决策 D-20，退课即消失）。
 
-    未登录 / token 失效返回 401（`70001`）。
+    未带令牌 → 401（`70002`）；令牌无效 → 401（`70003`）。
     """
-    account = session_use_case.execute(_bearer_token(authorization))
-    student_id = account.student_id
-    if not student_id:
-        return ok(MyCoursePage(items=(), total=0, page=page, page_size=page_size).to_api())
     outcome = use_case.execute(
-        student_id=student_id,
+        student_id=claims.student_id,
         keyword=keyword,
         page=page,
         page_size=page_size,
@@ -140,19 +213,73 @@ def my_courses(
     return ok(outcome.to_api())
 
 
+@me_router.get("/courses/{course_id}/purchase")
+def purchase_status(
+    course_id: str,
+    claims: AuthClaims = Depends(require_student),
+    use_case: GetPurchaseStatusUseCase = Depends(get_purchase_status_use_case),
+) -> dict[str, Any]:
+    """某门课的购课状态（课程详情页「购课」按钮的初始状态）。
+
+    从未购过返回 `purchased: false`（200，**不抛 404**，方便页面直接用）；
+    退过课的也返回 `purchased: false`，附带 `cancelledAt`。
+    """
+    outcome = use_case.execute(student_id=claims.student_id, course_id=course_id)
+    if outcome is not None:
+        return ok(outcome.to_api())
+    return ok(
+        {
+            "courseId": (course_id or "").strip(),
+            "status": None,
+            "purchased": False,
+            "purchasedAt": None,
+            "cancelledAt": None,
+        }
+    )
+
+
+@me_router.post("/courses/{course_id}/purchase")
+def purchase_course(
+    course_id: str,
+    claims: AuthClaims = Depends(require_student),
+    use_case: PurchaseCourseUseCase = Depends(get_purchase_course_use_case),
+) -> dict[str, Any]:
+    """购课（决策 D-20：联调阶段自助购课，点一下就算买，无支付 / 订单流程）。
+
+    **幂等**：重复购课原样返回现有记录；退过课的把原记录翻回有效。
+    课程不存在 → 404 + `70006 COURSE_NOT_FOUND`。
+    """
+    outcome = use_case.execute(student_id=claims.student_id, course_id=course_id)
+    return ok(outcome.to_api())
+
+
+@me_router.delete("/courses/{course_id}/purchase")
+def cancel_purchase(
+    course_id: str,
+    claims: AuthClaims = Depends(require_student),
+    use_case: CancelPurchaseUseCase = Depends(get_cancel_purchase_use_case),
+) -> dict[str, Any]:
+    """退课（决策 D-20：软删除——记录保留、标记失效）。
+
+    只动购课表，**不动**学习进度与练习 / 考试记录；
+    退课后再购课，课程会重新出现在练习 / 考试 / 「我的课程」。
+    没有有效购课记录 → 404 + `70007 PURCHASE_NOT_FOUND`。
+    """
+    outcome = use_case.execute(student_id=claims.student_id, course_id=course_id)
+    return ok(outcome.to_api())
+
+
 @me_router.get("/profile")
 def my_profile(
-    authorization: str | None = Header(default=None, description="Bearer <token>"),
-    session_use_case: ResolveSessionUseCase = Depends(get_resolve_session_use_case),
+    claims: AuthClaims = Depends(require_student),
     use_case: GetMyProfileUseCase = Depends(get_get_my_profile_use_case),
 ) -> dict[str, Any]:
     """个人中心：账号信息 + 本地学习事实。
 
-    手机号 / 班级 / 学校学号 / VIP 等本地没有数据源，字段给 null，
-    前端显示「未绑定 / 未填写」，**不编造**。
+    手机号一律脱敏；班级 / 学校学号 / VIP 等没填就是 null（前端显示「未填写」），
+    **不编造**。
     """
-    account = session_use_case.execute(_bearer_token(authorization))
-    return ok(use_case.execute(account).to_api())
+    return ok(use_case.execute(claims.student_id).to_api())
 
 
 __all__ = ["auth_router", "catalog_router", "me_router"]

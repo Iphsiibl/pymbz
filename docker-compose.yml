@@ -29,6 +29,14 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: mbz
+      # JWT 签名密钥（决策 D-19；2026-12-12 修订）：显式设置（服务器 .env / 环境变量）
+      # 则优先使用；不设置时容器入口 scripts/docker-entrypoint.sh 首次启动自动生成，
+      # 持久化到下方 auth-secret 卷，容器重建 / CI 全量重建沿用同一把，登录态不丢。
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
+    volumes:
+      # 密钥持久化目录：镜像内没有 /app/.auth，命名卷不会遮住任何已有内容。
+      # 不要执行 docker compose down -v：会把密钥与数据库数据一起清空。
+      - auth-secret:/app/.auth
     depends_on:
       mysql:
         condition: service_healthy
@@ -51,3 +59,4 @@ services:
 
 volumes:
   mysql-data:
+  auth-secret:

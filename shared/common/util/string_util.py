@@ -35,6 +35,15 @@ def has_long_code_block(text: str, min_lines: int = 15) -> bool:
     return False
 
 
+# 中国大陆手机号：1 开头，第二位 3-9，共 11 位
+CN_MOBILE_PATTERN = re.compile(r"^1[3-9]\d{9}$")
+
+
+def is_valid_cn_mobile(mobile: str) -> bool:
+    """是否为合法的中国大陆 11 位手机号（登录 / 注册共用同一口径）。"""
+    return bool(CN_MOBILE_PATTERN.match((mobile or "").strip()))
+
+
 def mask_phone(phone: str) -> str:
     """手机号脱敏（需求书 FR-028 :558、§12.3）。"""
     digits = re.sub(r"\D", "", phone)

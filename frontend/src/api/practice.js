@@ -1,147 +1,78 @@
 /**
- * 自主练习 / 章节考试接口 —— 负责人：组员 1
+ * 自主练习 / 章节考试接口 —— 负责人：组员 1（本次由组长按上游结构重做两页时接真实接口）
  *
- * 现在是 mock（契约见 docs/契约/API契约.md §2.6 ~ §2.11）。
- * Day 6 起逐个把 USE_MOCK 分支换成真实调用，函数签名与返回结构不要改。
+ * 契约见 docs/契约/API契约.md §2.6 ~ §2.11。注意决策 D-03：路径是 generate / grade，
+ * 不是规划文档里的 start / submit。
  *
- * 注意决策 D-03：路径是 generate / grade，不是规划文档里的 start / submit。
+ * 两处**后端尚未实现**的契约接口，用平台上下文（组长维护）的只读接口顶上，
+ * 字段已经归一到页面要用的形状：
+ * - §2.6 `GET /practice/available-videos` → `GET /catalog/courses/{id}/knowledge-points`
+ * - §2.10 `GET /practice/history`         → `GET /me/practice-records`
+ *
+ * 登录令牌由 `src/api/http.js` 的请求拦截器统一带上（决策 D-19），这里不再自己拼 header。
  */
 import http from './http'
 
-const USE_MOCK = true
+import { fetchKnowledgePoints } from './catalog'
+import { fetchPracticeRecords } from './me'
 
-const MOCK_VIDEOS = {
-  courses: [{ courseId: 'course_001', title: '机器学习入门' }],
-  // 注意：不返回 contentMd（决策 D-18）。课件内容由后端出题时从 video.content_md 读。
-  videos: [
-    {
-      videoId: 'vid_01',
-      title: '1.1 机器学习概述与监督学习',
-      durationSeconds: 1500,
-      summary: '监督学习与无监督学习的区别；训练集/验证集/测试集的划分原则。',
-      completedAt: '2026-12-08T20:00:00+08:00',
-    },
-    {
-      videoId: 'vid_02',
-      title: '1.2 过拟合与正则化',
-      durationSeconds: 1800,
-      summary: '过拟合与欠拟合的判别；L1/L2 正则化、交叉验证与早停的作用。',
-      completedAt: '2026-12-08T20:30:00+08:00',
-    },
-  ],
-}
+/** 出题 / 判分要走真实 LLM，比默认 30 秒长，单独放宽超时。 */
+const GENERATE_TIMEOUT = 180000
+const EXAM_TIMEOUT = 300000
 
-const MOCK_QUESTIONS = [
-  {
-    questionId: 'q1',
-    type: 'indefinite',
-    videoId: 'vid_01',
-    stem: '下列哪些属于监督学习？',
-    options: [
-      { label: 'A', text: '分类' },
-      { label: 'B', text: '聚类' },
-      { label: 'C', text: '回归' },
-      { label: 'D', text: '降维' },
-    ],
-  },
-  {
-    questionId: 'q2',
-    type: 'essay',
-    videoId: 'vid_01',
-    stem: '简述过拟合的成因与缓解手段',
-  },
-  {
-    questionId: 'q3',
-    type: 'code',
-    videoId: 'vid_02',
-    stem: '补全下列代码',
-    code: 'n = ___(1)___\nfor i in range(n):\n    print(i)',
-    blanks: 1,
-  },
-  {
-    questionId: 'q4',
-    type: 'scenario',
-    videoId: 'vid_02',
-    scenario: '你是某电商平台的数据分析师，模型在训练集上准确率 99%、测试集 62%。',
-    stem: '请给出你的判断与处理思路',
-  },
-]
-
+/**
+ * 可选视频（知识点）列表。
+ *
+ * 契约里的 `available-videos` 后端还没实现；这里用平台的只读知识点接口：
+ * 同样只给 videoId / 标题 / 时长 / 摘要，**不返回课件正文**（决策 D-18）。
+ *
+ * @param {string} studentId
+ * @param {string} courseId
+ * @returns {Promise<{courseId: string, courseTitle: string, lessonNum: number, total: number, items: Array}>}
+ */
 export async function fetchAvailableVideos(studentId, courseId) {
-  if (!USE_MOCK) return http.get('/practice/available-videos', { params: { studentId, courseId } })
-  return MOCK_VIDEOS
+  return fetchKnowledgePoints(courseId)
 }
 
+/**
+ * 发起自主练习（D-18：后端按 videoId 自己读 video.content_md）。
+ * @param {{studentId: string, courseId?: string, courseTitle?: string, videos: Array}} payload
+ */
 export async function generatePractice(payload) {
-  if (!USE_MOCK) return http.post('/practice/generate', payload)
-  return { practiceId: 'pr_demo', sessionType: 'practice', questions: MOCK_QUESTIONS, warnings: [] }
+  return http.post('/practice/generate', payload, { timeout: GENERATE_TIMEOUT })
 }
 
+/**
+ * 提交作答并判分；判分响应才返回参考答案与解析（防作弊）。
+ * @param {{practiceId: string, answers: Array}} payload
+ */
 export async function gradePractice(payload) {
-  if (!USE_MOCK) return http.post('/practice/grade', payload)
-  return {
-    practiceId: payload.practiceId,
-    totalScore: 8.5,
-    fullScore: 10,
-    correctCount: 2,
-    questionCount: MOCK_QUESTIONS.length,
-    results: MOCK_QUESTIONS.map((q) => ({
-      questionId: q.questionId,
-      isCorrect: q.questionId === 'q1',
-      score: q.questionId === 'q1' ? 1 : 0,
-      feedback: q.questionId === 'q1' ? '正确' : '要点不全',
-      referenceAnswer: { answer: [0, 2] },
-      explanation: '（mock 解析）',
-    })),
-  }
+  return http.post('/practice/grade', payload, { timeout: GENERATE_TIMEOUT })
 }
 
+/**
+ * 发起章节考试（固定 20 不定项 + 5 论述 + 1 代码 + 1 场景）。
+ * @param {{studentId: string, courseId?: string, courseTitle?: string, chapterId?: string, videos: Array}} payload
+ */
 export async function startChapterExam(payload) {
-  if (!USE_MOCK) return http.post('/practice/chapter-exam', payload)
-  return { practiceId: 'pr_exam_demo', sessionType: 'chapter_exam', questions: MOCK_QUESTIONS, warnings: [] }
+  return http.post('/practice/chapter-exam', payload, { timeout: EXAM_TIMEOUT })
 }
 
+/**
+ * 练习 / 考试记录（只列已提交的）。
+ * @param {string} studentId
+ * @param {'practice' | 'chapter_exam'} [sessionType]
+ * @returns {Promise<{sessions: Array}>}
+ */
 export async function fetchHistory(studentId, sessionType) {
-  if (!USE_MOCK) return http.get('/practice/history', { params: { studentId, sessionType } })
-  return {
-    sessions: [
-      {
-        practiceId: 'pr_demo',
-        sessionType: sessionType || 'practice',
-        courseTitle: '机器学习入门',
-        startedAt: '2026-11-28T10:00:00+08:00',
-        submittedAt: '2026-11-28T10:20:00+08:00',
-        status: 'submitted',
-        totalScore: 8.5,
-        fullScore: 10,
-        correctCount: 2,
-        questionCount: 4,
-      },
-    ],
-  }
+  const data = await fetchPracticeRecords({ studentId, sessionType })
+  return { sessions: data?.sessions || [] }
 }
 
+/**
+ * 练习回顾（未提交不返回参考答案与解析）。
+ * @param {string} practiceId
+ */
 export async function fetchPracticeDetail(practiceId) {
-  if (!USE_MOCK) return http.get(`/practice/${practiceId}`)
-  return {
-    practiceId,
-    sessionType: 'practice',
-    courseTitle: '机器学习入门',
-    status: 'submitted',
-    startedAt: '2026-11-28T10:00:00+08:00',
-    submittedAt: '2026-11-28T10:20:00+08:00',
-    totalScore: 8.5,
-    fullScore: 10,
-    correctCount: 2,
-    questionCount: MOCK_QUESTIONS.length,
-    questions: MOCK_QUESTIONS.map((q) => ({
-      ...q,
-      myAnswer: null,
-      isCorrect: q.questionId === 'q1',
-      score: q.questionId === 'q1' ? 1 : 0,
-      feedback: q.questionId === 'q1' ? '正确' : '要点不全',
-      referenceAnswer: { answer: [0, 2] },
-      explanation: '（mock 解析）',
-    })),
-  }
+  return http.get(`/practice/${practiceId}`)
 }

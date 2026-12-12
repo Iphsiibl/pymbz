@@ -1,14 +1,14 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { login as loginApi } from '@/api/auth'
+import { login as loginApi, register as registerApi } from '@/api/auth'
 
 /**
  * 登录态（组长维护）。
  *
- * v1.0 学员端本来不做登录（决策 P-04），本次新增**演示账号版登录**：
- * 后端发一个简单 token，前端存在 localStorage，刷新后仍保留。
- * 这只为页面完整与演示观感，不是安全方案。
+ * 决策 D-19：学员端**正式登录**——手机号 + 口令，后端签发 JWT。
+ * token 存在 localStorage（`mbz_token`），刷新后仍保留；
+ * 请求拦截器（src/api/http.js）会统一带上 `Authorization: Bearer <token>`。
  */
 const TOKEN_KEY = 'mbz_token'
 const USER_KEY = 'mbz_user'
@@ -26,13 +26,27 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref(localStorage.getItem(TOKEN_KEY) || '')
   const user = ref(readUser())
   const isLoggedIn = computed(() => Boolean(token.value))
+  /** 当前学员 id（受保护接口由后端从令牌取，前端只用于展示与请求参数对齐） */
+  const studentId = computed(() => user.value?.studentId || '')
 
-  async function login(username, password) {
-    const data = await loginApi(username, password)
+  /** 登录 / 注册成功后的会话落盘（token + user），两处共用同一份存储逻辑 */
+  function applySession(data) {
     token.value = data.token
     user.value = data.user
     localStorage.setItem(TOKEN_KEY, data.token)
     localStorage.setItem(USER_KEY, JSON.stringify(data.user))
+  }
+
+  async function login(mobile, password) {
+    const data = await loginApi(mobile, password)
+    applySession(data)
+    return data
+  }
+
+  /** 注册即登录（决策 D-21）：后端注册成功直接签发 token，前端与登录同样落盘 */
+  async function register(mobile, password) {
+    const data = await registerApi(mobile, password)
+    applySession(data)
     return data
   }
 
@@ -43,5 +57,5 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem(USER_KEY)
   }
 
-  return { token, user, isLoggedIn, login, logout }
+  return { token, user, studentId, isLoggedIn, login, register, logout }
 })

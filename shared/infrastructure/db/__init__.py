@@ -9,6 +9,7 @@ from shared.infrastructure.db.models import (
     PracticeAnswer,
     PracticeQuestion,
     PracticeSession,
+    Student,
     StudentVideoProgress,
     Video,
 )
@@ -31,6 +32,7 @@ __all__ = [
     "PracticeQuestion",
     "PracticeSession",
     "SessionLocal",
+    "Student",
     "StudentVideoProgress",
     "Video",
     "create_engine_from_env",
