@@ -109,3 +109,18 @@ def test_app_error_defaults_and_override() -> None:
 
 def test_conflict_error_status() -> None:
     assert ConflictError().http_status == 409
+
+
+def test_to_cn_treats_naive_as_beijing_time() -> None:
+    """2026-12-12 起 naive 即北京时间：to_cn 只补时区，不再 +8 位移。"""
+    assert date_util.to_cn(datetime(2026, 12, 12, 10, 30)).isoformat() == "2026-12-12T10:30:00+08:00"
+    aware = datetime(2026, 12, 12, 10, 30, tzinfo=timezone.utc)
+    assert date_util.to_cn(aware).isoformat() == "2026-12-12T18:30:00+08:00"
+
+
+def test_now_cn_naive_matches_beijing_wall_clock() -> None:
+    now = date_util.now_cn_naive()
+    expected = date_util.to_cn(datetime.now(timezone.utc)).replace(tzinfo=None)
+
+    assert now.tzinfo is None
+    assert abs((expected - now).total_seconds()) < 5

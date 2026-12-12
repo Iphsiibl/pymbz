@@ -48,7 +48,7 @@ from shared.infrastructure.db.models import (
     StudentVideoProgress,
     Video,
 )
-from shared.common.util.date_util import utc_now_naive
+from shared.common.util.date_util import now_cn_naive
 
 STUDENT_ID = "stu_1001"
 COURSE_ID = "course_001"
@@ -372,7 +372,7 @@ def seed() -> None:
         videos = build_videos()
         session.add_all(videos)
         session.flush()
-        now = utc_now_naive()
+        now = now_cn_naive()
         session.add_all(
             [
                 StudentVideoProgress(

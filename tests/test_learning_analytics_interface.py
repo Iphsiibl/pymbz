@@ -88,19 +88,19 @@ def _seed_full_scenario(session: Session) -> None:
                 student_id="stu_1001",
                 video_id="vid_01",
                 chapter_id="chap_001",
-                completed_at=datetime(2026, 12, 8, 12, 0, 0),
+                completed_at=datetime(2026, 12, 8, 20, 0, 0),
             ),
             StudentVideoProgress(
                 student_id="stu_1001",
                 video_id="vid_02",
                 chapter_id="chap_002",
-                completed_at=datetime(2026, 12, 9, 1, 0, 0),
+                completed_at=datetime(2026, 12, 9, 9, 0, 0),
             ),
             StudentVideoProgress(
                 student_id="stu_1001",
                 video_id="vid_03",
                 chapter_id="chap_003",
-                completed_at=datetime(2026, 12, 9, 1, 30, 0),
+                completed_at=datetime(2026, 12, 9, 9, 30, 0),
             ),
         ]
     )
@@ -208,7 +208,7 @@ def _seed_full_scenario(session: Session) -> None:
             answer_content=[0],
             is_correct=True,
             score=Decimal("1.00"),
-            answered_at=datetime(2026, 12, 8, 2, 0, 0),
+            answered_at=datetime(2026, 12, 8, 10, 0, 0),
         ),
         PracticeAnswer(
             answer_id="a2",
@@ -219,7 +219,7 @@ def _seed_full_scenario(session: Session) -> None:
             is_correct=False,
             score=Decimal("3.00"),
             feedback="缺少正则化要点",
-            answered_at=datetime(2026, 12, 8, 2, 5, 0),
+            answered_at=datetime(2026, 12, 8, 10, 5, 0),
         ),
         PracticeAnswer(
             answer_id="a3",
@@ -229,7 +229,7 @@ def _seed_full_scenario(session: Session) -> None:
             answer_content="答3",
             is_correct=False,
             score=Decimal("3.20"),
-            answered_at=datetime(2026, 12, 9, 1, 0, 0),
+            answered_at=datetime(2026, 12, 9, 9, 0, 0),
         ),
         *[
             PracticeAnswer(
@@ -240,7 +240,7 @@ def _seed_full_scenario(session: Session) -> None:
                 answer_content=[0],
                 is_correct=(i < 3),
                 score=Decimal("1.00") if i < 3 else Decimal("0.00"),
-                answered_at=datetime(2026, 12, 9, 1, 10, 0),
+                answered_at=datetime(2026, 12, 9, 9, 10, 0),
             )
             for i in range(5)
         ],
@@ -252,7 +252,7 @@ def _seed_full_scenario(session: Session) -> None:
             answer_content=[0],
             is_correct=True,
             score=Decimal("1.00"),
-            answered_at=datetime(2026, 12, 9, 2, 0, 0),
+            answered_at=datetime(2026, 12, 9, 10, 0, 0),
         ),
         PracticeAnswer(
             answer_id="ae2",
@@ -263,7 +263,7 @@ def _seed_full_scenario(session: Session) -> None:
             is_correct=False,
             score=Decimal("4.00"),
             feedback="混淆了召回率分母",
-            answered_at=datetime(2026, 12, 9, 2, 0, 0),
+            answered_at=datetime(2026, 12, 9, 10, 0, 0),
         ),
         PracticeAnswer(
             answer_id="ao1",
@@ -273,7 +273,7 @@ def _seed_full_scenario(session: Session) -> None:
             answer_content=["x"],
             is_correct=True,
             score=Decimal("1.00"),
-            answered_at=datetime(2026, 12, 9, 1, 50, 0),
+            answered_at=datetime(2026, 12, 9, 9, 50, 0),
         ),
     ]
     session.add_all(answers)
@@ -380,7 +380,7 @@ def test_student_with_no_answers_returns_null_accuracy_and_empty_lists(
                 student_id="stu_seed",
                 video_id="vid_01",
                 chapter_id="chap_001",
-                completed_at=datetime(2026, 12, 9, 0, 0, 0),
+                completed_at=datetime(2026, 12, 9, 8, 0, 0),
             ),
         ]
     )
@@ -434,7 +434,7 @@ def test_student_with_only_ungraded_answers_returns_null_stats(
                 answer_content="未批改作答",
                 is_correct=None,
                 score=None,
-                answered_at=datetime(2026, 12, 9, 4, 0, 0),
+                answered_at=datetime(2026, 12, 9, 12, 0, 0),
             ),
         ]
     )
