@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
+from contexts.sales_assistant.application.admin import FOLLOW_STATUSES
+
 
 class SalesChatRequest(BaseModel):
     """`POST /api/v1/sales/chat` 请求体。"""
@@ -41,3 +43,25 @@ class SalesLeadRequest(BaseModel):
         if value is None:
             return None
         return value.strip() or None
+
+
+class SalesLeadUpdateRequest(BaseModel):
+    """管理端更新线索（FR-028）：只允许改跟进状态与备注。"""
+
+    followStatus: str | None = Field(default=None, max_length=32)
+    remark: str | None = Field(default=None, max_length=500)
+
+    @field_validator("followStatus")
+    @classmethod
+    def _known_status(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if cleaned not in FOLLOW_STATUSES:
+            raise ValueError(f"followStatus 只能是 {'/'.join(FOLLOW_STATUSES)}")
+        return cleaned
+
+    @field_validator("remark")
+    @classmethod
+    def _strip_remark(cls, value: str | None) -> str | None:
+        return value.strip() if value and value.strip() else None

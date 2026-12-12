@@ -9,12 +9,20 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from contexts.sales_assistant.domain.lead import LeadDraft
-from contexts.sales_assistant.domain.ports import LeadRecord
-from shared.common.enums import MessageRole, MessageSource
-from shared.common.util.date_util import utc_now_naive
+from contexts.sales_assistant.domain.lead import LeadDraft, mask_wechat
+from contexts.sales_assistant.domain.ports import (
+    ConversationSummary,
+    LeadFilter,
+    LeadRecord,
+    LeadView,
+    MessageView,
+)
+from shared.common.enums import LeadFollowStatus, MessageRole, MessageSource
+from shared.common.util.date_util import now_cn_naive
+from shared.common.util.string_util import mask_phone
 from shared.infrastructure.db.models import ConversationMessage, Lead
 
 
@@ -36,7 +44,7 @@ class SqlConversationRepository:
         user_message: str,
         assistant_message: str,
     ) -> None:
-        now = utc_now_naive()
+        now = now_cn_naive()
         self._session.add_all(
             [
                 ConversationMessage(
@@ -69,7 +77,7 @@ class SqlLeadRepository:
         self._session = session
 
     def create(self, draft: LeadDraft) -> LeadRecord:
-        now = utc_now_naive()
+        now = now_cn_naive()
         lead_id = _new_id("lead")
         self._session.add(
             Lead(
@@ -85,3 +93,164 @@ class SqlLeadRepository:
         )
         self._session.commit()
         return LeadRecord(lead_id=lead_id, created_at=now)
+
+    # ---------- 管理端查询（FR-028）：条件全部下推 SQL ----------
+    def list(self, query: LeadFilter) -> tuple[int, list[LeadView]]:
+        conditions = []
+        if query.direction:
+            conditions.append(Lead.intent_direction == query.direction)
+        if query.source:
+            conditions.append(Lead.source == query.source)
+        if query.vip is not None:
+            conditions.append(Lead.is_vip_reported.is_(query.vip))
+        if query.status:
+            conditions.append(Lead.follow_status == query.status)
+        if query.keyword:
+            like = f"%{query.keyword}%"
+            conditions.append(
+                or_(Lead.phone.like(like), Lead.wechat.like(like), Lead.remark.like(like))
+            )
+
+        total = self._session.execute(
+            select(func.count()).select_from(Lead).where(*conditions)
+        ).scalar_one()
+
+        rows = (
+            self._session.execute(
+                select(Lead)
+                .where(*conditions)
+                .order_by(Lead.created_at.desc())
+                .limit(query.limit)
+                .offset(query.offset)
+            )
+            .scalars()
+            .all()
+        )
+        return total, [self._to_view(row) for row in rows]
+
+    def get(self, lead_id: str) -> LeadView | None:
+        row = self._session.get(Lead, lead_id)
+        return self._to_view(row) if row else None
+
+    def update(
+        self,
+        lead_id: str,
+        *,
+        follow_status: str | None = None,
+        remark: str | None = None,
+    ) -> LeadView | None:
+        row = self._session.get(Lead, lead_id)
+        if row is None:
+            return None
+        if follow_status is not None:
+            row.follow_status = LeadFollowStatus(follow_status)
+        if remark is not None:
+            row.remark = remark
+        row.updated_at = now_cn_naive()
+        self._session.commit()
+        return self._to_view(row)
+
+    @staticmethod
+    def _to_view(row: Lead) -> LeadView:
+        """展示形态：管理端要明文，同时保留脱敏串给招生侧复用。"""
+        return LeadView(
+            lead_id=row.lead_id,
+            phone=row.phone,
+            wechat=row.wechat,
+            phone_masked=mask_phone(row.phone) if row.phone else None,
+            wechat_masked=mask_wechat(row.wechat) if row.wechat else None,
+            intent_direction=row.intent_direction,
+            remark=row.remark,
+            source=row.source,
+            follow_status=(
+                row.follow_status.value
+                if hasattr(row.follow_status, "value")
+                else str(row.follow_status)
+            ),
+            is_vip_reported=bool(row.is_vip_reported),
+            created_at=row.created_at,
+        )
+
+
+class SqlConversationQuery:
+    """`ConversationQueryPort` 实现：会话列表按 conversation_id 聚合。"""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def list(
+        self,
+        *,
+        source: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[int, list[ConversationSummary]]:
+        conditions = []
+        if source:
+            conditions.append(ConversationMessage.source == source)
+
+        total = self._session.execute(
+            select(func.count(func.distinct(ConversationMessage.conversation_id))).where(*conditions)
+        ).scalar_one()
+
+        rows = self._session.execute(
+            select(
+                ConversationMessage.conversation_id,
+                func.count(ConversationMessage.message_id),
+                func.min(ConversationMessage.create_time),
+                func.max(ConversationMessage.create_time),
+            )
+            .where(*conditions)
+            .group_by(ConversationMessage.conversation_id)
+            .order_by(func.max(ConversationMessage.create_time).desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+
+        ids = [row[0] for row in rows]
+        first_questions = self._first_questions(ids)
+        return total, [
+            ConversationSummary(
+                conversation_id=cid,
+                message_count=count,
+                started_at=started,
+                last_at=lasted,
+                first_question=first_questions.get(cid),
+            )
+            for cid, count, started, lasted in rows
+        ]
+
+    def _first_questions(self, ids: list[str]) -> dict[str, str]:
+        if not ids:
+            return {}
+        rows = self._session.execute(
+            select(ConversationMessage.conversation_id, ConversationMessage.message)
+            .where(
+                ConversationMessage.conversation_id.in_(ids),
+                ConversationMessage.role == MessageRole.USER,
+            )
+            .order_by(ConversationMessage.create_time)
+        ).all()
+        out: dict[str, str] = {}
+        for cid, message in rows:
+            out.setdefault(cid, message)
+        return out
+
+    def messages(self, conversation_id: str) -> list[MessageView]:
+        rows = (
+            self._session.execute(
+                select(ConversationMessage)
+                .where(ConversationMessage.conversation_id == conversation_id)
+                .order_by(ConversationMessage.create_time)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            MessageView(
+                role=row.role.value if hasattr(row.role, "value") else str(row.role),
+                message=row.message,
+                created_at=row.create_time,
+            )
+            for row in rows
+        ]
