@@ -2,10 +2,10 @@
 
 聚合领域自己的 interface 层 router（contexts/teaching_assistant/interface/routes.py）。
 
-注意前缀：领域 router 自身已经带 `/teaching` 前缀（`APIRouter(prefix="/teaching")`），
-所以本 router 在 `api/main.py` 里挂在 `/api/v1` 下，最终对外路径就是
-`/api/v1/teaching/ask`（契约 §2.4）——不能再叠一层 `/teaching`，否则会变成
-`/api/v1/teaching/teaching/ask`。
+前缀约定：领域 router 定义**裸路径**（`/ask`、`/conversations` 等，不带 `/teaching`），
+对外前缀由本聚合层统一补 `prefix="/teaching"`，再由 `api/main.py` 挂到 `/api/v1` 下，
+最终对外路径即契约 §2.4 的 `/api/v1/teaching/ask`——
+不能叠成 `/api/v1/teaching/teaching/ask`，也不能漏掉这一层（否则路由挂在 `/api/v1/ask`）。
 
 契约见 docs/契约/API契约.md 的「POST /api/v1/teaching/ask」。
 """
@@ -17,4 +17,4 @@ from fastapi import APIRouter
 from contexts.teaching_assistant.interface.routes import router as teaching_router
 
 router = APIRouter()
-router.include_router(teaching_router)
+router.include_router(teaching_router, prefix="/teaching")
