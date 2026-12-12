@@ -18,6 +18,11 @@ MIN_PHONE_DIGITS = 7
 MAX_PHONE_DIGITS = 15
 MIN_WECHAT_LENGTH = 2
 
+# 11 位手机号按内地号段校验（1 开头、第二位 3-9）；7-15 位留给座机/境外号，只校验长度
+_MOBILE_11 = re.compile(r"^1[3-9]\d{9}$")
+# 允许的书写字符：数字 + 常见分隔符；出现字母等字符直接判非法（否则 "111111111dfa" 会被洗成 9 位假号码）
+_PHONE_SHAPE = re.compile(r"^[\d\s\-+()]+$")
+
 
 def normalize_phone(raw: str | None) -> str | None:
     """去掉分隔符，只留数字。空值返回 None。"""
@@ -71,6 +76,9 @@ def build_lead(
     conversation_id: str | None = None,
 ) -> LeadDraft:
     """校验并归一化留资信息。缺联系方式或格式明显不合法都抛 50002。"""
+    if phone and phone.strip() and not _PHONE_SHAPE.match(phone.strip()):
+        raise SalesLeadInvalidError("手机号只能填数字，请检查后重试")
+
     normalized_phone = normalize_phone(phone)
     normalized_wechat = normalize_wechat(wechat)
 
@@ -80,6 +88,10 @@ def build_lead(
     if normalized_phone and not (
         MIN_PHONE_DIGITS <= len(normalized_phone) <= MAX_PHONE_DIGITS
     ):
+        raise SalesLeadInvalidError("手机号格式不正确，请检查后重试")
+
+    # "111111111dfa" 这种去字母后凑成 11 位的假号码要挡住（客户会照着打不通）
+    if normalized_phone and len(normalized_phone) == 11 and not _MOBILE_11.match(normalized_phone):
         raise SalesLeadInvalidError("手机号格式不正确，请检查后重试")
 
     if normalized_wechat and len(normalized_wechat) < MIN_WECHAT_LENGTH:

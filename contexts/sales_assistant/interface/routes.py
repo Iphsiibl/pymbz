@@ -1,7 +1,8 @@
 """智能营销 REST 路由（SA-08）。
 
 挂载点：`api/routes/sales.py` 将本 router 挂到 `/api/v1/sales` 下（组长 Day 6 聚合），
-完整路径为 `POST /api/v1/sales/chat`、`POST /api/v1/sales/leads`（API契约 §2.2 / §2.3）。
+完整路径为 `POST /api/v1/sales/chat`、`POST /api/v1/sales/leads`（API契约 §2.2 / §2.3），
+以及管理端 5 个契约外接口（FR-028）。
 路由层不写 try/except，异常统一由 api/handlers.py 转成 {code, message, data}。
 """
 
@@ -11,13 +12,31 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
+from contexts.sales_assistant.application.admin import (
+    GetConversationUseCase,
+    GetLeadUseCase,
+    LeadQuery,
+    ListConversationsUseCase,
+    ListLeadsUseCase,
+    UpdateLeadUseCase,
+)
 from contexts.sales_assistant.application.chat import ChatCommand, SalesChatUseCase
 from contexts.sales_assistant.application.lead import LeadCommand, SubmitLeadUseCase
 from contexts.sales_assistant.interface.dependencies import (
     get_chat_use_case,
+    get_conversation_use_case,
+    get_lead_detail_use_case,
     get_lead_use_case,
+    get_list_conversations_use_case,
+    get_list_leads_use_case,
+    get_update_lead_use_case,
 )
-from contexts.sales_assistant.interface.schemas import SalesChatRequest, SalesLeadRequest
+from contexts.sales_assistant.interface.schemas import (
+    SalesChatRequest,
+    SalesLeadRequest,
+    SalesLeadUpdateRequest,
+)
+from shared.common.exception import NotFoundError
 from shared.infrastructure.web.response import ok
 
 router = APIRouter()
@@ -58,3 +77,84 @@ def create_sales_lead(
 
 
 __all__ = ["router"]
+
+
+# ---------------------------------------------------------------- 管理端（FR-028，契约外）
+
+@router.get("/leads")
+def list_sales_leads(
+    direction: str | None = None,
+    source: str | None = None,
+    vip: bool | None = None,
+    status: str | None = None,
+    keyword: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    use_case: ListLeadsUseCase = Depends(get_list_leads_use_case),
+) -> dict[str, Any]:
+    """线索列表：筛选与分页全部下推 SQL，联系方式已脱敏。"""
+    return ok(
+        use_case.execute(
+            LeadQuery(
+                direction=direction,
+                source=source,
+                vip=vip,
+                status=status,
+                keyword=keyword,
+                limit=max(1, min(limit, 100)),
+                offset=max(0, offset),
+            )
+        )
+    )
+
+
+@router.get("/leads/{lead_id}")
+def get_sales_lead(
+    lead_id: str,
+    use_case: GetLeadUseCase = Depends(get_lead_detail_use_case),
+) -> dict[str, Any]:
+    view = use_case.execute(lead_id)
+    if view is None:
+        raise NotFoundError("线索不存在")
+    return ok(view)
+
+
+@router.patch("/leads/{lead_id}")
+def update_sales_lead(
+    lead_id: str,
+    payload: SalesLeadUpdateRequest,
+    use_case: UpdateLeadUseCase = Depends(get_update_lead_use_case),
+) -> dict[str, Any]:
+    """更新跟进状态与备注；状态枚举非法由请求模型挡住（10001）。"""
+    view = use_case.execute(
+        lead_id,
+        follow_status=payload.followStatus,
+        remark=payload.remark,
+    )
+    if view is None:
+        raise NotFoundError("线索不存在")
+    return ok(view)
+
+
+@router.get("/conversations")
+def list_sales_conversations(
+    source: str | None = "sales",
+    limit: int = 20,
+    offset: int = 0,
+    use_case: ListConversationsUseCase = Depends(get_list_conversations_use_case),
+) -> dict[str, Any]:
+    return ok(
+        use_case.execute(
+            source=source,
+            limit=max(1, min(limit, 100)),
+            offset=max(0, offset),
+        )
+    )
+
+
+@router.get("/conversations/{conversation_id}")
+def get_sales_conversation(
+    conversation_id: str,
+    use_case: GetConversationUseCase = Depends(get_conversation_use_case),
+) -> dict[str, Any]:
+    return ok(use_case.execute(conversation_id))

@@ -18,6 +18,7 @@ from contexts.sales_assistant.domain.errors import SalesLeadInvalidError
 from contexts.sales_assistant.domain.lead import LeadDraft
 from contexts.sales_assistant.domain.ports import (
     DialogueTurn,
+    FaqHit,
     LeadRecord,
     ReplyRequest,
     ReplyResult,
@@ -131,6 +132,33 @@ class FakeComposer:
         return ReplyResult(text=self.text, degraded=self.degraded)
 
 
+class FakeFaq:
+    """可配置的 FAQ 索引：按 top-k 返回固定原文。"""
+
+    def __init__(self, hit: FaqHit | None = None, extra: tuple[FaqHit, ...] = ()) -> None:
+        self.hit = hit
+        self.extra = extra
+        self.queries: list[str] = []
+        self.raws: list[str | None] = []
+
+    def search(self, query: str) -> FaqHit | None:
+        self.queries.append(query)
+        return self.hit
+
+    def search_topk(
+        self,
+        query: str,
+        *,
+        raw: str | None = None,
+        k: int = 3,
+    ) -> tuple[FaqHit, ...]:
+        self.queries.append(query)
+        self.raws.append(raw)
+        if self.hit is None:
+            return ()
+        return (self.hit, *self.extra)[:k]
+
+
 @dataclass
 class Fakes:
     use_case: SalesChatUseCase
@@ -138,6 +166,7 @@ class Fakes:
     conversations: FakeConversations
     memory: FakeMemory
     composer: FakeComposer
+    faq: FakeFaq | None = None
 
 
 def build_fakes(
@@ -146,6 +175,7 @@ def build_fakes(
     conversations: FakeConversations | None = None,
     memory: FakeMemory | None = None,
     composer: FakeComposer | None = None,
+    faq: FakeFaq | None = None,
 ) -> Fakes:
     catalog = catalog or FakeCatalog()
     conversations = conversations or FakeConversations()
@@ -156,8 +186,9 @@ def build_fakes(
         conversations=conversations,
         memory=memory,
         composer=composer,
+        faq_index=faq,
     )
-    return Fakes(use_case, catalog, conversations, memory, composer)
+    return Fakes(use_case, catalog, conversations, memory, composer, faq)
 
 
 def _run(fakes: Fakes, message: str, conversation_id: str = "conv_1", **kwargs) -> ChatOutcome:
@@ -334,7 +365,7 @@ class FakeLeads:
         self.drafts.append(draft)
         return LeadRecord(
             lead_id=f"lead_{len(self.drafts):03d}",
-            created_at=datetime(2026, 12, 9, 2, 5, 0),  # naive UTC
+            created_at=datetime(2026, 12, 9, 10, 5, 0),  # naive 北京时间
         )
 
 
@@ -384,3 +415,81 @@ def test_submit_lead_repository_error_propagates() -> None:
 
     with pytest.raises(RuntimeError):
         SubmitLeadUseCase(leads=leads).execute(LeadCommand(phone="13812345678"))
+
+
+def test_faq_hit_is_rewritten_in_service_tone_and_recorded() -> None:
+    """FAQ 命中：原文作为唯一事实源交给话术层改写，屏幕与库都用改写后的文本。"""
+    hit = FaqHit(
+        faq_id="faq_004",
+        question="学费多少钱？怎么收费？",
+        answer="学费按当期标准执行，具体金额和缴费方式由老师告知。",
+        category="enrollment",
+        score=0.87,
+    )
+    rewritten = "学费是按当期标准来的，具体怎么交我让老师跟你说清楚。"
+    fakes = build_fakes(faq=FakeFaq(hit=hit), composer=FakeComposer(text=rewritten))
+
+    outcome = _run(fakes, "学费多少钱")
+
+    assert outcome.reply == rewritten
+    assert outcome.courses == []
+    assert outcome.recorded is True
+    assert outcome.intent.action == GuidanceAction.ANSWER_FAQ
+    assert fakes.conversations.pairs[0]["assistant_message"] == rewritten
+    assert fakes.composer.requests[0].faq_hits == (hit,)
+
+
+def test_faq_rewrite_degrades_to_verbatim_answer() -> None:
+    """改写不可用（模型挂了/未过校验）时退回原文，用户照样拿到人工审过的答案。"""
+    hit = FaqHit(
+        faq_id="faq_018",
+        question="课程有效期 24 个月是什么意思？服务多久？",
+        answer="24 个月指的是 VIP 班学员的服务时间，课程本身终生开放。",
+        category="study",
+        score=0.91,
+    )
+    fakes = build_fakes(
+        faq=FakeFaq(hit=hit),
+        composer=FakeComposer(text="模型话术", degraded=True),
+    )
+
+    outcome = _run(fakes, "课程有效期是什么意思")
+
+    assert outcome.reply == hit.answer
+    assert fakes.conversations.pairs[0]["assistant_message"] == hit.answer
+
+
+def test_faq_miss_falls_back_to_llm() -> None:
+    fakes = build_fakes(faq=FakeFaq(hit=None), composer=FakeComposer(text="模型话术"))
+
+    outcome = _run(fakes, "机器学习")
+
+    assert outcome.reply == "模型话术"
+    assert fakes.conversations.pairs[0]["assistant_message"] == fakes.composer.text
+    assert fakes.composer.requests != []
+
+
+def test_faq_index_receives_raw_message() -> None:
+    faq = FakeFaq(hit=None)
+    fakes = build_fakes(faq=faq)
+
+    _run(fakes, "你们包就业吗")
+
+    assert faq.queries == ["你们包就业吗"]
+
+
+def test_follow_up_faq_uses_rewritten_query_and_only_close_candidates() -> None:
+    """多轮追问：检索句拼上文；次条只在分差 ≤0.10 时带上，避免混入无关原文。"""
+    best = FaqHit("faq_018", "课程有效期 24 个月？", "24 个月指的是服务时间。", "study", 0.91)
+    near = FaqHit("faq_030", "学习周期多久？", "一般几个月，看个人时间。", "study", 0.86)
+    far = FaqHit("faq_004", "学费多少钱？", "学费按当期标准执行。", "enrollment", 0.71)
+    faq = FakeFaq(hit=best, extra=(near, far))
+    fakes = build_fakes(faq=faq, composer=FakeComposer(text="改写后的回答"))
+
+    _run(fakes, "课程有效期 24 个月是什么意思？")
+    outcome = _run(fakes, "那服务多久")
+
+    assert faq.queries[-1] == "课程有效期 24 个月是什么意思？ 那服务多久"
+    assert faq.raws[-1] == "那服务多久"
+    assert [hit.faq_id for hit in fakes.composer.requests[-1].faq_hits] == ["faq_018", "faq_030"]
+    assert outcome.reply == "改写后的回答"

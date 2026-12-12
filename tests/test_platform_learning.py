@@ -614,9 +614,9 @@ def test_study_time_window_uses_china_natural_day() -> None:
     """跨天的完成时间按中国自然日切分（不是 UTC 自然日）。"""
     from contexts.platform.infrastructure.learning_repository import _in_period
 
-    today = datetime(2026, 12, 11, 4, 0, 0).date()  # 北京时间当天 12:00
-    # UTC 2026-12-10 17:00 = 北京时间 2026-12-11 01:00 → 属于「今日」
-    moment = datetime(2026, 12, 10, 17, 0, 0)
+    today = datetime(2026, 12, 11, 12, 0, 0).date()
+    # 库内即北京时间：2026-12-11 01:00 → 属于「今日」
+    moment = datetime(2026, 12, 11, 1, 0, 0)
 
     in_day, in_week, in_month, in_quarter = _in_period(moment, today=today)
 
@@ -629,8 +629,8 @@ def test_study_time_window_uses_china_natural_day() -> None:
 def test_study_time_window_excludes_previous_day() -> None:
     from contexts.platform.infrastructure.learning_repository import _in_period
 
-    today = datetime(2026, 12, 11, 4, 0, 0).date()
-    moment = datetime(2026, 12, 9, 17, 0, 0)  # 北京时间 2026-12-10 01:00
+    today = datetime(2026, 12, 11, 12, 0, 0).date()
+    moment = datetime(2026, 12, 10, 1, 0, 0)  # 北京时间 12-10 01:00，属前一日
 
     in_day, _, _, _ = _in_period(moment, today=today)
 

@@ -1,23 +1,25 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useRoute } from 'vue-router'
 
-import SalesChat from './sales.vue'
+import SalesAdmin from './SalesAdmin.vue'
 import TeachingChat from './teaching.vue'
 
 /**
  * 对话页容器（组长维护）。
- * 营销窗口由组员 2 负责（sales.vue），答疑窗口由组员 3 负责（teaching.vue），
- * 两者共用 components/ChatPanel.vue（规划 :156）。
+ *
+ * - 默认只保留「课后答疑（助教）」这一步，营销咨询已搬到首页右下角浮层（组员 2）；
+ * - `?admin=1` 直接渲染销售线索后台（不新增路由，避免改 router 表）。
  */
-const activeTab = ref('sales')
+const route = useRoute()
+const isAdmin = computed(() => route.query.admin === '1')
+const activeTab = ref('teaching')
 </script>
 
 <template>
-  <div class="chat-view">
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="课程咨询（营销）" name="sales">
-        <SalesChat v-if="activeTab === 'sales'" />
-      </el-tab-pane>
+  <div class="chat-view" :class="{ 'chat-view--wide': isAdmin }">
+    <SalesAdmin v-if="isAdmin" />
+    <el-tabs v-else v-model="activeTab">
       <el-tab-pane label="课后答疑（助教）" name="teaching">
         <TeachingChat v-if="activeTab === 'teaching'" />
       </el-tab-pane>
@@ -29,5 +31,8 @@ const activeTab = ref('sales')
 .chat-view {
   max-width: 900px;
   margin: 0 auto;
+}
+.chat-view--wide {
+  max-width: 1100px;
 }
 </style>

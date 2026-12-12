@@ -4,9 +4,9 @@
 1. 表模型集中在本文件，由组长维护，组员**只读不改**；要加字段先在群里说。
 2. 本文件只含字段、类型、索引、注释，**不含任何业务方法**（需求书 §6.5.3 :255-257）。
 3. 领域层请用自己的 dataclass / 值对象做业务判断，不要把 ORM 对象当业务对象用。
-4. 所有 datetime 存 **naive UTC**；按中国自然日的判断先 to_cn()（见 shared/common/util/date_util.py）。
-   **例外（决策 D-19 / D-20）**：`student` 表与 `student_course_purchase` 表（购课记录）按需求方要求
-   存**中国本地时间（naive，UTC+8）**，用 `date_util.cn_now_naive()` 写、`date_util.iso_cn_naive()` 输出。
+4. 所有 datetime 存 **naive 北京时间**；自然日判断用 today_cn()（见 date_util.py）。
+   学员账号相关表（决策 D-19 / D-20：`student` 与 `student_course_purchase`）同样按
+   北京时间落库，写用 `date_util.cn_now_naive()`、输出用 `date_util.iso_cn_naive()`。
 5. 字段来源标注：[§14] 需求书 §14 数据需求；[补充] 组长补充，理由写在注释里。
 
 字段说明与读写归属见 docs/契约/数据模型.md。
@@ -22,7 +22,6 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
-    Enum as SAEnum,
     ForeignKey,
     Index,
     Integer,
@@ -30,6 +29,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+)
+from sqlalchemy import (
+    Enum as SAEnum,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,7 +45,7 @@ from shared.common.enums import (
     QuestionType,
     SessionType,
 )
-from shared.common.util.date_util import cn_now_naive, utc_now_naive
+from shared.common.util.date_util import cn_now_naive, now_cn_naive
 from shared.infrastructure.db.base import Base
 
 
@@ -79,9 +81,9 @@ class Course(Base):
     # [补充] 是否在主页课程列表展示：联调用课程（course_001）置 False，只留在库里给
     # 学情 / 练习演示用，不出现在主页。
     listed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_cn_naive, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
+        DateTime, default=now_cn_naive, onupdate=now_cn_naive, nullable=False
     )
 
 
@@ -157,7 +159,7 @@ class PracticeSession(Base):
     chapter_id: Mapped[str | None] = mapped_column(String(64))
     video_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     session_type: Mapped[SessionType] = mapped_column(_enum(SessionType), nullable=False)
-    started_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=now_cn_naive, nullable=False)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime)
     total_score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     # [补充] §14 未列 full_score，但 FR-020 :452 要求返回满分
@@ -185,7 +187,7 @@ class PracticeQuestion(Base):
     status: Mapped[QuestionStatus] = mapped_column(
         _enum(QuestionStatus), default=QuestionStatus.ACTIVE, nullable=False
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_cn_naive, nullable=False)
 
 
 class PracticeAnswer(Base):
@@ -209,7 +211,7 @@ class PracticeAnswer(Base):
     is_correct: Mapped[bool | None] = mapped_column(Boolean)
     score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     feedback: Mapped[str | None] = mapped_column(Text)
-    answered_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    answered_at: Mapped[datetime] = mapped_column(DateTime, default=now_cn_naive, nullable=False)
 
 
 # ---------------------------------------------------------------- 会话 / 线索
@@ -232,7 +234,7 @@ class ConversationMessage(Base):
     source: Mapped[MessageSource] = mapped_column(_enum(MessageSource), nullable=False)
     # [补充] §14 未列，但 FR-009 :402 要求 assistant 记录携带溯源 sources
     sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
-    create_time: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    create_time: Mapped[datetime] = mapped_column(DateTime, default=now_cn_naive, nullable=False)
 
 
 class Lead(Base):
@@ -250,9 +252,9 @@ class Lead(Base):
         _enum(LeadFollowStatus), default=LeadFollowStatus.NEW, nullable=False
     )
     is_vip_reported: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_cn_naive, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False
+        DateTime, default=now_cn_naive, onupdate=now_cn_naive, nullable=False
     )
 
 

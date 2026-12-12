@@ -1,12 +1,12 @@
 """日期工具：统一时区口径。
 
-口径（组长拍板，见 docs/契约/数据模型.md）：
-- 数据库里所有 datetime 字段存 **naive UTC**；
-- 任何"按中国自然日"的判断（每日出题限额 FR-040 :656）必须先 to_cn() 再取 date()。
+口径（2026-12-12 起：存北京时间，替代原 naive UTC）：
+- 数据库里所有 datetime 字段存 **naive 北京时间**；
+- 对外输出用 `to_cn()` 补 `+08:00`（不再做 +8 位移）；
+- 任何"按中国自然日"的判断（每日出题限额 FR-040 :656）直接用 `today_cn()`。
 
-**例外（决策 D-19）**：`student` 表（学员账号）的时间字段按需求方要求存
-**中国本地时间（naive，UTC+8）**，读写用 `cn_now_naive()` / `iso_cn_naive()`，
-不要与其它表的 naive UTC 口径混用。
+学员账号（`student` 表，决策 D-19：时间字段按中国时区 UTC+8 落库）与全局口径
+一致，读写用 `cn_now_naive()` / `iso_cn_naive()`（等价 `now_cn_naive()`）。
 """
 
 from __future__ import annotations
@@ -16,33 +16,37 @@ from datetime import date, datetime, timedelta, timezone
 CN_TZ = timezone(timedelta(hours=8), name="UTC+8")
 
 
+def now_cn_naive() -> datetime:
+    """当前北京时间（naive），用于写库。"""
+    return datetime.now(CN_TZ).replace(tzinfo=None)
+
+
 def utc_now_naive() -> datetime:
-    """当前 UTC 时间（naive），用于写库。"""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    """历史名称，保留兼容：语义已改为「北京时间（naive）」，等价于 `now_cn_naive()`。
+
+    新代码请用 `now_cn_naive()`；不要再按 UTC 理解本函数。
+    """
+    return now_cn_naive()
 
 
 def to_cn(value: datetime) -> datetime:
-    """naive UTC -> 带时区的北京时间。已是带时区则直接换算。"""
+    """库里的 naive 时间已是北京时间 -> 直接补时区；带时区则换算到 +08:00。"""
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
+        return value.replace(tzinfo=CN_TZ)
     return value.astimezone(CN_TZ)
 
 
 def cn_now_naive() -> datetime:
     """当前**中国本地时间**（naive，UTC+8）。
 
-    只给 `student` 表用（决策 D-19：学员账号时间字段按中国时区落库）。
-    其它表仍用 `utc_now_naive()`。
+    为 `student` 表读写保留（决策 D-19），语义与 `now_cn_naive()` 相同
+    （全库已统一存北京时间）。
     """
-    return datetime.now(CN_TZ).replace(tzinfo=None)
+    return now_cn_naive()
 
 
 def iso_cn_naive(value: datetime | None) -> str | None:
-    """naive 中国本地时间 -> 带 `+08:00` 的 ISO8601。
-
-    与 `iso()` 的区别：不做 UTC -> 北京时间的换算，只补时区偏移，
-    因为库里存的就是中国本地时间（决策 D-19）。
-    """
+    """naive 北京时间 -> 带 `+08:00` 的 ISO8601（决策 D-19，student 表用）。"""
     if value is None:
         return None
     if value.tzinfo is None:
@@ -52,7 +56,7 @@ def iso_cn_naive(value: datetime | None) -> str | None:
 
 def today_cn(now: datetime | None = None) -> date:
     """中国时区自然日（每日限额的边界，FR-040 :656）。"""
-    return to_cn(now or utc_now_naive()).date()
+    return to_cn(now or now_cn_naive()).date()
 
 
 def iso(value: datetime | None) -> str | None:

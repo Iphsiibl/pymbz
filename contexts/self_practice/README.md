@@ -24,7 +24,7 @@
 | 项 | 原因 |
 |---|---|
 | `GET /practice/available-videos` | 平台已有课程列表接口（规划 §1.2） |
-| `GET /practice/history` | 历史列表本轮不做；回顾按 `practiceId` 查 |
+| ~~`GET /practice/history`~~ | **已实现（2026-12-12）**；统计字段由 `practice_answer` 聚合，不改表 |
 | 真实鉴权 | v1.0 学员端无鉴权，仅预留 `token` / `studentId`（决策 P-04） |
 | 前端页面 | `frontend/src/views/practice|exam/` 仍为占位，未接入 |
 | 每日限额之外的频率控制 | 仅按自然日计数（FR-040） |
@@ -85,6 +85,7 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 | POST | `/generate` | 发起自主练习，返回 `practiceId` + 脱敏题目 + `warnings` | 10001、20001、20004 |
 | POST | `/chapter-exam` | 发起章节考试（固定 20/5/1/1） | 10001、20001、20005 |
 | POST | `/grade` | 提交作答，返回汇总 + `results`（含答案与解析） | 20002、20003、20006 |
+| GET | `/history` | 当前学生已提交的练习/考试记录，按时间倒序 | — |
 | GET | `/{practiceId}` | 回顾；未提交不返回答案与解析 | 20002 |
 
 错误码定义在 `shared/common/exception/codes.py`，本模块只用既有编号。
@@ -163,7 +164,7 @@ grade   : START → collect_answers → grade → persist_answers → summarize 
 
 | 项 | 影响 | 处理 |
 |---|---|---|
-| 无 `history` 接口 | 换设备后前端拿不到 `practiceId` 列表，无法自行恢复历史 | 已知 `practiceId` 时回顾可用；要列表需补接口 |
+| `history` 无鉴权 | `?studentId=` 可查任意学生的练习记录 | 鉴权由组长接入后收敛为“只能查自己”；接入前不要公网开放 |
 | 无 `available-videos` 接口 | 前端需从平台课程接口取视频列表 | 平台已有该能力 |
 | 无真实鉴权 | 知道 `practiceId` 即可查看作答与答案 | v1.0 决策 P-04；接入前不要公网开放 |
 | `courseDocument` 覆盖未实现 | 契约 §2.7 的“传了则覆盖”不生效 | 与决策 D-18 口径冲突，待组长拍板 |

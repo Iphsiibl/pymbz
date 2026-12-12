@@ -104,11 +104,8 @@ def test_repository_counts_today(repo: PracticeRepository) -> None:
     assert repo.count_today(student_id="stu_1", session_type=SessionType.CHAPTER_EXAM) == 0
 
 
-def test_count_today_splits_at_utc_16(repo: PracticeRepository) -> None:
-    """中国自然日的边界是 UTC 16:00（FR-040 :656）。
-
-    UTC 15:59:59 → 中国 23:59:59（当天）；UTC 16:00:00 → 中国次日 00:00:00。
-    """
+def test_count_today_splits_at_midnight_cn(repo: PracticeRepository) -> None:
+    """库内时间已是北京时间，自然日边界是 00:00（FR-040 :656）。"""
     repo.create_session(
         practice_id="pr_before",
         student_id="stu_tz",
@@ -117,7 +114,7 @@ def test_count_today_splits_at_utc_16(repo: PracticeRepository) -> None:
         course_title=None,
         chapter_id=None,
         video_ids=["v1"],
-        started_at=datetime(2026, 12, 11, 15, 59, 59),
+        started_at=datetime(2026, 12, 11, 23, 59, 59),
     )
     repo.create_session(
         practice_id="pr_after",
@@ -127,14 +124,14 @@ def test_count_today_splits_at_utc_16(repo: PracticeRepository) -> None:
         course_title=None,
         chapter_id=None,
         video_ids=["v1"],
-        started_at=datetime(2026, 12, 11, 16, 0, 0),
+        started_at=datetime(2026, 12, 12, 0, 0, 0),
     )
-    day_11 = datetime(2026, 12, 11, 4, 0, 0)  # 中国 12-11 12:00
-    day_12 = datetime(2026, 12, 12, 4, 0, 0)  # 中国 12-12 12:00
+    day_11 = datetime(2026, 12, 11, 12, 0, 0)
+    day_12 = datetime(2026, 12, 12, 12, 0, 0)
     assert repo.count_today(student_id="stu_tz", session_type=SessionType.PRACTICE, now=day_11) == 1
     assert repo.count_today(student_id="stu_tz", session_type=SessionType.PRACTICE, now=day_12) == 1
     # 再过一天归零，限额自然重置
-    day_13 = datetime(2026, 12, 13, 4, 0, 0)
+    day_13 = datetime(2026, 12, 13, 12, 0, 0)
     assert repo.count_today(student_id="stu_tz", session_type=SessionType.PRACTICE, now=day_13) == 0
 
 

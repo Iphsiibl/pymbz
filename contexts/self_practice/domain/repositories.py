@@ -61,6 +61,22 @@ class AnswerRecord:
     feedback: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class SessionSummary:
+    """历史列表的一条记录（`practice_session` + 作答统计）。"""
+
+    practice_id: str
+    session_type: SessionType
+    course_title: str | None
+    started_at: datetime
+    submitted_at: datetime | None
+    status: str
+    total_score: float | None
+    full_score: float | None
+    question_count: int
+    correct_count: int
+
+
 @runtime_checkable
 class PracticeRepository(Protocol):
     """练习 / 考试三张表的读写端口。"""
@@ -102,6 +118,15 @@ class PracticeRepository(Protocol):
         """读会话；不存在返回 None。"""
         ...
 
+    def list_submitted_sessions(
+        self,
+        *,
+        student_id: str,
+        session_type: SessionType | str | None = None,
+    ) -> list[SessionSummary]:
+        """按学生列已提交会话（时间倒序），并聚合作答统计（契约 §2.10）。"""
+        ...
+
     def get_questions(self, *, practice_id: str) -> list[QuestionRecord]:
         """按 practice_id 读全部题目。"""
         ...
@@ -137,4 +162,10 @@ class PracticeRepository(Protocol):
         ...
 
 
-__all__ = ["AnswerRecord", "PracticeRepository", "QuestionRecord", "SessionRecord"]
+__all__ = [
+    "AnswerRecord",
+    "PracticeRepository",
+    "QuestionRecord",
+    "SessionRecord",
+    "SessionSummary",
+]
