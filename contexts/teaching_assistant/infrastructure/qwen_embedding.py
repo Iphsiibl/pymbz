@@ -13,8 +13,8 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Iterable, Sequence
 
 
 def _load_dotenv(path: str | Path = ".env") -> None:
@@ -42,15 +42,23 @@ class QwenEmbedding:
                  model: str | None = None, timeout: int = 60,
                  cache_dir: str | Path | None = None):
         _load_dotenv()
-        self.base_url = (base_url or os.getenv("QWEN_BASE_URL", "")).rstrip("/")
-        self.api_key = api_key or os.getenv("QWEN_API_KEY", "")
-        self.model = model or os.getenv("QWEN_EMBEDDING_MODEL", "")
+        # D-15 二次修订 / 自检清单第 2 条：配置用供应商无关的 EMBEDDING_* 三行；
+        # QWEN_* 保留为兼容别名，存量 .env 无需改名即可继续工作。
+        self.base_url = (base_url or os.getenv("EMBEDDING_BASE_URL")
+                         or os.getenv("QWEN_BASE_URL", "")).rstrip("/")
+        self.api_key = (api_key or os.getenv("EMBEDDING_API_KEY")
+                        or os.getenv("QWEN_API_KEY", ""))
+        self.model = (model or os.getenv("EMBEDDING_MODEL")
+                      or os.getenv("QWEN_EMBEDDING_MODEL", ""))
         self.timeout = timeout
         self.cache_dir = Path(cache_dir) if cache_dir else None
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
         if not (self.base_url and self.api_key and self.model):
-            raise RuntimeError("Qwen Embedding 配置缺失：需要 QWEN_BASE_URL / QWEN_API_KEY / QWEN_EMBEDDING_MODEL")
+            raise RuntimeError(
+                "Embedding 配置缺失：需要 EMBEDDING_BASE_URL / EMBEDDING_API_KEY / "
+                "EMBEDDING_MODEL（兼容 QWEN_BASE_URL / QWEN_API_KEY / QWEN_EMBEDDING_MODEL）"
+            )
 
     def _cache_path(self, texts: Sequence[str]) -> Path | None:
         if not self.cache_dir:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import urllib.error
 from unittest.mock import patch
 
 import pytest
@@ -24,13 +25,43 @@ def test_load_dotenv_reads_env(monkeypatch, tmp_path):
 
 
 def test_init_requires_config(monkeypatch):
-    monkeypatch.setenv("QWEN_BASE_URL", "")
-    monkeypatch.setenv("QWEN_API_KEY", "")
-    monkeypatch.setenv("QWEN_EMBEDDING_MODEL", "")
+    for key in ("EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "EMBEDDING_MODEL",
+                "QWEN_BASE_URL", "QWEN_API_KEY", "QWEN_EMBEDDING_MODEL"):
+        monkeypatch.setenv(key, "")
     # 让 _load_dotenv 不覆盖为空的环境变量（值是空串，仍在 os.environ 中）
     with patch("contexts.teaching_assistant.infrastructure.qwen_embedding._load_dotenv"):
         with pytest.raises(RuntimeError, match="配置缺失"):
             QwenEmbedding(cache_dir=None)
+
+
+def test_config_uses_embedding_star_names(monkeypatch):
+    """自检清单第 2 条：供应商无关的 EMBEDDING_* 三行配置生效。"""
+    for key in ("EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "EMBEDDING_MODEL",
+                "QWEN_BASE_URL", "QWEN_API_KEY", "QWEN_EMBEDDING_MODEL"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "https://embed.example.com/v1/")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "embed-key")
+    monkeypatch.setenv("EMBEDDING_MODEL", "embed-model")
+    with patch("contexts.teaching_assistant.infrastructure.qwen_embedding._load_dotenv"):
+        emb = QwenEmbedding(cache_dir=None)
+    assert emb.base_url == "https://embed.example.com/v1"
+    assert emb.api_key == "embed-key"
+    assert emb.model == "embed-model"
+
+
+def test_config_falls_back_to_qwen_star_names(monkeypatch):
+    """存量 .env 的 QWEN_* 命名仍可用（兼容别名）。"""
+    for key in ("EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "EMBEDDING_MODEL",
+                "QWEN_BASE_URL", "QWEN_API_KEY", "QWEN_EMBEDDING_MODEL"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("QWEN_BASE_URL", "https://qwen.example.com/v1/")
+    monkeypatch.setenv("QWEN_API_KEY", "qwen-key")
+    monkeypatch.setenv("QWEN_EMBEDDING_MODEL", "qwen-model")
+    with patch("contexts.teaching_assistant.infrastructure.qwen_embedding._load_dotenv"):
+        emb = QwenEmbedding(cache_dir=None)
+    assert emb.base_url == "https://qwen.example.com/v1"
+    assert emb.api_key == "qwen-key"
+    assert emb.model == "qwen-model"
 
 
 def test_embed_with_cache_and_batch_split(monkeypatch):
@@ -94,6 +125,25 @@ def test_embed_batch_failure_splits_recursively(monkeypatch):
         out = emb.embed(texts)
     assert len(out) == 3
     assert out[0] == [0.0] and out[2] == [2.0]
+
+
+def test_embed_total_failure_raises_after_retry(monkeypatch):
+    """Embedding 服务不可用：单条重试后仍失败，抛明确错误而非静默返回空。"""
+    emb = QwenEmbedding(base_url="https://api.example.com/v1", api_key="k",
+                        model="m", cache_dir=None)
+
+    def always_fail(req, timeout=None):
+        raise urllib.error.HTTPError("url", 503, "service unavailable", None, None)
+
+    monkeypatch.setattr(
+        "contexts.teaching_assistant.infrastructure.qwen_embedding.time.sleep",
+        lambda _: None,
+    )
+    with patch("urllib.request.urlopen", side_effect=always_fail) as mock_urlopen:
+        with pytest.raises(RuntimeError, match="Qwen Embedding 调用失败"):
+            emb.embed(["必然失败"])
+    # _embed_once 内部重试一次（2 次），batch 层单条兜底再调一次（2 次）
+    assert mock_urlopen.call_count == 4
 
 
 def test_cosine():

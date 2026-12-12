@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import pytest
 from contexts.teaching_assistant.domain.models import RetrievalHit
-from contexts.teaching_assistant.infrastructure.vector_store import LocalVectorStore
-from contexts.teaching_assistant.infrastructure.retrieval import VectorRetrieval
-from contexts.teaching_assistant.infrastructure.explanation import LLMExplanation
 from contexts.teaching_assistant.domain.rules import build_sources
+from contexts.teaching_assistant.infrastructure.explanation import LLMExplanation
+from contexts.teaching_assistant.infrastructure.retrieval import VectorRetrieval
+from contexts.teaching_assistant.infrastructure.vector_store import LocalVectorStore
 
 
 def test_vector_store_rebuild_and_search(tmp_path, monkeypatch):
     md = tmp_path / "docA.md"
-    md.write_text("# 标题\n\n第一段内容关于向量检索与语义相似度。\n\n## 1.1 小节\n第二段内容。", encoding="utf-8")
+    md.write_text(
+        "# 标题\n\n第一段内容关于向量检索与语义相似度。\n\n## 1.1 小节\n第二段内容。",
+        encoding="utf-8",
+    )
 
     class FakeEmb:
         model = "fake"
@@ -73,7 +77,10 @@ def test_default_vector_dir_is_outside_repo_and_migrates_legacy(tmp_path, monkey
     # 构造仓库内旧索引
     legacy = tmp_path / "data" / "vector_store" / "index.json"
     legacy.parent.mkdir(parents=True)
-    legacy.write_text('{"strategy":"paragraph","model":"fake","items":[{"chunk_id":"c1"}]}', encoding="utf-8")
+    legacy.write_text(
+        '{"strategy":"paragraph","model":"fake","items":[{"chunk_id":"c1"}]}',
+        encoding="utf-8",
+    )
     monkeypatch.setattr(vs, "LEGACY_INDEX", legacy)
 
     class FakeEmb:
@@ -84,6 +91,24 @@ def test_default_vector_dir_is_outside_repo_and_migrates_legacy(tmp_path, monkey
     assert store.index_file.parent == fake_home / vs.DEFAULT_VECTOR_SUBDIR
     assert store.load() is True
     assert store.index_file.exists()
+
+
+def test_vector_store_top_k_boundaries(tmp_path):
+    """top_k 边界：0/负数返回空；超过库容量返回全部，不报错。"""
+    class FakeEmb:
+        model = "fake"
+        def embed(self, texts): return [[1.0, 0.0] for _ in texts]
+
+    store = LocalVectorStore(persist_dir=tmp_path / "store", embedder=FakeEmb())
+    store._index = {"items": [
+        {"chunk_id": f"c{i}", "doc_id": "d", "title": "t", "anchor": "# a",
+         "content": f"内容{i}", "strategy": "paragraph", "vector": [1.0, i / 10.0]}
+        for i in range(3)
+    ]}
+    assert store.search([1.0, 0.0], top_k=0, min_score=0.0) == []
+    assert store.search([1.0, 0.0], top_k=-1, min_score=0.0) == []
+    assert len(store.search([1.0, 0.0], top_k=99, min_score=0.0)) == 3
+    assert len(store.search([1.0, 0.0], top_k=2, min_score=0.0)) == 2
 
 
 def test_vector_retrieval_maps_to_domain(tmp_path):
@@ -106,6 +131,29 @@ def test_explanation_degrades_on_llm_error():
     exp = LLMExplanation(BrokenLLM())
     ans = exp.explain("q", "课件依据内容")
     assert "课件里的相关内容" in ans
+
+
+@pytest.mark.parametrize("bad_result", [
+    "answer: 随便写的文本",        # 非 JSON 字符串
+    {"wrong_field": "x"},          # JSON 但缺 answer
+    {"answer": 123},               # answer 非字符串
+])
+def test_explanation_degrades_on_non_json_llm(bad_result):
+    """LLM 返回非 JSON / 缺有效 answer：重试一次后降级，不把脏数据当答案。"""
+    class BadJSONLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_json(self, *a, **k):
+            self.calls += 1
+            return bad_result
+
+    llm = BadJSONLLM()
+    exp = LLMExplanation(llm)
+    ans = exp.explain("问题", "机器学习通过数据训练模型。这是第一条课件依据。")
+    assert "课件里的相关内容" in ans
+    assert "随便写的文本" not in ans
+    assert llm.calls == 2  # 首次失败后重试一次
 
 
 def test_explanation_uses_answer_field():
