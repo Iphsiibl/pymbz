@@ -91,6 +91,17 @@ def test_repository_reads_video_content_md(repo: PracticeRepository) -> None:
     }
 
 
+def _save_test_question(repo: PracticeRepository, practice_id: str) -> None:
+    question = Question(
+        question_id=f"q_{practice_id}",
+        video_id="v1",
+        question_type=QuestionType.ESSAY,
+        content={"stem": "什么是过拟合？"},
+        reference_answer={"points": ["训练误差低，泛化误差高"]},
+    )
+    repo.save_questions(practice_id=practice_id, questions=[question])
+
+
 def test_repository_counts_today(repo: PracticeRepository) -> None:
     repo.create_session(
         practice_id="pr_1",
@@ -101,6 +112,8 @@ def test_repository_counts_today(repo: PracticeRepository) -> None:
         chapter_id=None,
         video_ids=["v1"],
     )
+    assert repo.count_today(student_id="stu_1", session_type=SessionType.PRACTICE) == 0
+    _save_test_question(repo, "pr_1")
     assert repo.count_today(student_id="stu_1", session_type=SessionType.PRACTICE) == 1
     assert repo.count_today(student_id="stu_1", session_type=SessionType.CHAPTER_EXAM) == 0
 
@@ -127,6 +140,8 @@ def test_count_today_splits_at_midnight_cn(repo: PracticeRepository) -> None:
         video_ids=["v1"],
         started_at=datetime(2026, 12, 12, 0, 0, 0),
     )
+    _save_test_question(repo, "pr_before")
+    _save_test_question(repo, "pr_after")
     day_11 = datetime(2026, 12, 11, 12, 0, 0)
     day_12 = datetime(2026, 12, 12, 12, 0, 0)
     assert repo.count_today(student_id="stu_tz", session_type=SessionType.PRACTICE, now=day_11) == 1
@@ -152,6 +167,7 @@ def test_count_today_is_independent_per_type_and_student(repo: PracticeRepositor
             video_ids=["v1"],
             started_at=same_day,
         )
+        _save_test_question(repo, f"pr_mix_{index}")
     repo.create_session(
         practice_id="pr_other",
         student_id="stu_other",
@@ -162,6 +178,7 @@ def test_count_today_is_independent_per_type_and_student(repo: PracticeRepositor
         video_ids=["v1"],
         started_at=same_day,
     )
+    _save_test_question(repo, "pr_other")
     assert repo.count_today(
         student_id="stu_mix", session_type=SessionType.PRACTICE, now=same_day
     ) == 2

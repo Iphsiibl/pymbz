@@ -16,16 +16,19 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.sqlite import SqliteSaver
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
 from contexts.self_practice.application.graph import PracticeGraph
+from contexts.self_practice.domain.ports import Question, QuestionPlan, VideoContent
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
 from contexts.self_practice.interface.dependencies import get_graph, get_repository
 from contexts.self_practice.interface.routes import router
-from shared.common.exception import AppError, ErrorCode
-from shared.infrastructure.db.models import Course, Video
+from shared.common.enums import SessionType
+from shared.common.exception import AppError, ErrorCode, LLMUnavailableError
+from shared.infrastructure.db.models import Course, PracticeSession, Video
 from shared.infrastructure.db.session import get_session, init_db
 from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
 
@@ -253,6 +256,85 @@ def test_chapter_exam_uses_summary_and_returns_questions(api_client: TestClient)
     data = response.json()["data"]
     assert data["sessionType"] == "chapter_exam"
     assert data["questions"]
+
+
+def test_chapter_exam_allocates_one_plan_across_distinct_videos(
+    api_client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, QuestionPlan]] = []
+    generate = LLMQuestionGenerator._generate_for_video
+
+    def record(
+        self: LLMQuestionGenerator, video: VideoContent, share: QuestionPlan
+    ) -> list[Question]:
+        calls.append((video.video_id, share))
+        return generate(self, video, share)
+
+    monkeypatch.setattr(LLMQuestionGenerator, "_generate_for_video", record)
+    videos = [
+        {"videoId": f"v{i}", "title": f"视频{i}", "summary": "监督学习介绍。"}
+        for i in range(8)
+    ]
+    response = api_client.post(
+        "/api/v1/practice/chapter-exam",
+        json={"studentId": "stu_plan", "videos": [*videos, videos[0]]},
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert all(q["videoId"] is None for q in data["questions"])
+    expected_ids = [item["videoId"] for item in videos]
+    assert session.get(PracticeSession, data["practiceId"]).video_ids == expected_ids
+    # 测试模型每次只发一道题，首轮预算共 26 道，最后另有一次缺额补题。
+    initial = calls[:-1]
+    assert sorted(video_id for video_id, _ in initial) == expected_ids
+    assert sum(share.total for _, share in initial) == 26
+    assert calls[-1][1].total == 26 - len(videos)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "session_type", "limit"),
+    [
+        ("generate", SessionType.PRACTICE, 2),
+        ("chapter-exam", SessionType.CHAPTER_EXAM, 1),
+    ],
+)
+def test_empty_papers_do_not_consume_quota_and_can_retry(
+    api_client: TestClient,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    session_type: SessionType,
+    limit: int,
+) -> None:
+    repo = SqlPracticeRepository(session=session)
+    for i in range(limit):
+        repo.create_session(
+            practice_id=f"legacy_{i}",
+            student_id="stu_retry",
+            session_type=session_type,
+            course_id="c1",
+            course_title="课程",
+            chapter_id="ch1",
+            video_ids=["v1"],
+        )
+    repo.commit()
+    url = f"/api/v1/practice/{endpoint}"
+    payload = {"studentId": "stu_retry", "videos": [{"videoId": "v1", "summary": "监督学习"}]}
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise LLMUnavailableError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeLLMAdapter, "complete_json", unavailable)
+        response = api_client.post(url, json=payload)
+    assert response.status_code == 503
+    assert response.json()["code"] == int(ErrorCode.LLM_UNAVAILABLE)
+    assert response.json()["data"] is None
+    assert len(session.scalars(select(PracticeSession)).all()) == limit
+    assert repo.count_today(student_id="stu_retry", session_type=session_type) == 0
+    for _ in range(limit):
+        assert api_client.post(url, json=payload).json()["data"]["questions"]
+    assert api_client.post(url, json=payload).status_code == 429
 
 
 def test_daily_limit_blocks_third_practice(api_client: TestClient) -> None:

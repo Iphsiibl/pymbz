@@ -41,6 +41,7 @@ from shared.common.exception import (
     ConflictError,
     DailyLimitExceededError,
     ErrorCode,
+    LLMUnavailableError,
     NotFoundError,
     ValidationError,
 )
@@ -159,33 +160,32 @@ class PracticeGraph:
         """准入校验 + 按 D-18 组装出题上下文。"""
         session_type = state.get("session_type", SessionType.PRACTICE)
         if session_type == SessionType.CHAPTER_EXAM:
-            summaries = state.get("summaries") or []
-            if not summaries:
-                raise ValidationError(
-                    "该章节暂无可考内容", code=ErrorCode.PRACTICE_NO_EXAMABLE_CONTENT
-                )
-            usable = [
-                VideoSummary(
-                    video_id=str(item.get("videoId") or ""),
-                    title=str(item.get("title") or ""),
-                    summary=str(item.get("summary") or ""),
-                )
-                for item in summaries
-                if isinstance(item, dict) and str(item.get("summary") or "").strip()
-            ]
+            # 路由已把 videoId 转成 video_id。每个视频只保留第一份有效摘要，
+            # 避免按 ID 分配的份额被多个并行任务重复领取。
+            usable: dict[str, dict[str, str]] = {}
+            for item in state.get("summaries") or []:
+                if not isinstance(item, dict):
+                    continue
+                video_id = str(item.get("video_id") or item.get("videoId") or "").strip()
+                summary = str(item.get("summary") or "").strip()
+                if not video_id or not summary or video_id in usable:
+                    continue
+                usable[video_id] = {
+                    "video_id": video_id,
+                    "title": str(item.get("title") or ""),
+                    "summary": summary,
+                }
             if not usable:
                 raise ValidationError(
                     "该章节暂无可考内容", code=ErrorCode.PRACTICE_NO_EXAMABLE_CONTENT
                 )
             return {
-                "summaries": [
-                    {"video_id": item.video_id, "title": item.title, "summary": item.summary}
-                    for item in usable
-                ],
+                "video_ids": list(usable),
+                "summaries": list(usable.values()),
                 "stage": "prepared",
             }
 
-        video_ids = list(state.get("video_ids") or [])
+        video_ids = list(dict.fromkeys(state.get("video_ids") or []))
         if not video_ids:
             raise ValidationError("请选择至少一个视频")
         contents_map = self._repo.get_video_contents(video_ids=video_ids)
@@ -208,7 +208,12 @@ class PracticeGraph:
                 "所选视频暂无讲解内容，无法出题",
                 code=ErrorCode.PRACTICE_VIDEO_CONTENT_MISSING,
             )
-        return {"contents": contents, "warnings": warnings, "stage": "prepared"}
+        return {
+            "video_ids": video_ids,
+            "contents": contents,
+            "warnings": warnings,
+            "stage": "prepared",
+        }
 
     def _plan(self, state: PracticeState) -> dict[str, Any]:
         """按合并后总字数算题量（FR-014 / FR-016）。"""
@@ -243,6 +248,8 @@ class PracticeGraph:
                 for item in state.get("contents") or []
             ]
             questions = self._generator.generate_by_video(video_contents=contents, plan=plan)
+        if not questions:
+            raise LLMUnavailableError("本次未生成有效题目，未扣除出题次数，请稍后重试")
         return {"questions": list(questions), "stage": "generated"}
 
     def _persist_questions(self, state: PracticeState) -> dict[str, Any]:
