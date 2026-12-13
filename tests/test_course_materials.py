@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from contexts.platform.infrastructure.course_repository import SqlCourseCatalog
+from contexts.platform.infrastructure.learning_repository import SqlLearningRepository
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
 from scripts import seed
 from scripts.course_materials import TRANSFORMER
@@ -25,13 +27,16 @@ from shared.infrastructure.db.models import (
 
 
 @pytest.fixture
-def database(monkeypatch: pytest.MonkeyPatch) -> sessionmaker[Session]:
+def database(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
     engine = create_engine("sqlite:///:memory:")
     factory = sessionmaker(engine, autoflush=False)
     monkeypatch.setattr(seed, "init_db", lambda: Base.metadata.create_all(engine))
     monkeypatch.setattr(seed, "SessionLocal", factory)
-    seed.seed(materials_only=True)
-    return factory
+    try:
+        seed.seed(materials_only=True)
+        yield factory
+    finally:
+        engine.dispose()
 
 
 def test_practice_and_exam_materials(database: sessionmaker[Session]) -> None:
@@ -99,3 +104,71 @@ def test_conflicting_video_rolls_back(database: sessionmaker[Session]) -> None:
         seed.seed(materials_only=True)
     with database() as session:
         assert session.get(Video, original["videos"][0]["videoId"]) is None
+
+
+def test_snapshot_duration_and_literal_search(database: sessionmaker[Session]) -> None:
+    with database() as session:
+        catalog = SqlCourseCatalog(session)
+        mysql = catalog.list_courses(keyword="MYSQL技术").items[0]
+        assert mysql.lesson_num == 20 and mysql.video_count == 1
+        assert mysql.duration_seconds is None
+        session.add(StudentCoursePurchase(student_id="test", course_id=mysql.course_id))
+        session.commit()
+        mine = SqlLearningRepository(session)
+        assert mine.list_my_courses(student_id="test").items[0].duration_seconds is None
+        for keyword in ("_", "%"):
+            assert not mine.list_my_courses(student_id="test", keyword=keyword).items
+            expected = {
+                course.course_id
+                for course in session.query(Course).filter_by(listed=True)
+                if keyword in course.title or keyword in (course.description or "")
+            }
+            matches = catalog.list_courses(keyword=keyword, page_size=32)
+            assert matches.total == len(expected)
+            assert {item.course_id for item in matches.items} == expected
+
+
+def test_full_seed_keeps_existing_lessons_and_other_progress(
+    database: sessionmaker[Session],
+) -> None:
+    seed.seed()
+    with database() as session:
+        session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
+        video_id = seed.build_videos()[0].video_id
+        session.get(Video, video_id).content_md = "已修订的内容"
+        session.add(
+            StudentVideoProgress(
+                student_id="other",
+                video_id=video_id,
+                chapter_id=seed.CHAPTER_ID,
+                completed_at=seed.cn_now_naive(),
+            )
+        )
+        session.commit()
+    seed.seed()
+    with database() as session:
+        assert session.get(Video, video_id).content_md == "已修订的内容"
+        assert session.query(StudentVideoProgress).filter_by(student_id="other").count() == 1
+        assert (
+            session.query(StudentVideoProgress).filter_by(student_id=seed.STUDENT_ID).count() == 3
+        )
+
+
+def test_reimport_preserves_disabled_student_and_cancelled_purchase(
+    database: sessionmaker[Session],
+) -> None:
+    seed.seed()
+    with database() as session:
+        student = session.query(Student).one()
+        student.password_hash = "changed-hash"
+        student.status = "disabled"
+        purchase = session.query(StudentCoursePurchase).one()
+        purchase.status = "cancelled"
+        purchase.cancelled_at = seed.cn_now_naive()
+        session.commit()
+    seed.seed()
+    with database() as session:
+        student = session.query(Student).one()
+        assert student.password_hash == "changed-hash" and student.status == "disabled"
+        purchase = session.query(StudentCoursePurchase).one()
+        assert purchase.status == "cancelled" and purchase.cancelled_at is not None

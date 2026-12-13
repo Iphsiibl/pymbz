@@ -9,6 +9,12 @@ import { useAuthStore } from '@/stores/auth'
 // 受保护页面：我的课程 / 个人中心 / 自主练习 / 章节考试 / 学情看板。
 // 公开页面：首页 / 课程详情 / 对话 / 助教（游客可问）。
 const routes = [
+  {
+    path: '/admin/:section(login|courses|questions|leads|conversations)?',
+    name: 'admin',
+    meta: { layout: 'admin' },
+    component: () => import('@/views/admin/AdminView.vue'),
+  },
   { path: '/:pathMatch(.*)*', redirect: '/' },
   {
     path: '/courses',
@@ -99,12 +105,14 @@ const router = createRouter({
 // 未登录访问受保护页面 → 跳登录页（登录后回到原来要去的页面）
 router.beforeEach((to) => {
   const auth = useAuthStore()
+  if (to.name === 'chat' && to.query.admin === '1') return '/admin/leads'
   if (auth.isLoggedIn && to.meta.layout === 'auth') return '/my-courses'
   if (auth.isLoggedIn || !to.meta.requiresAuth) return true
   return { path: '/login', query: { redirect: to.fullPath } }
 })
 
 const titles = {
+  admin: '管理控制台',
   home: '首页',
   courses: '课程中心',
   'course-detail': '课程详情',

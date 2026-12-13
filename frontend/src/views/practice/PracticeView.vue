@@ -14,18 +14,19 @@
  *
  * 时长准入按决策 D-01：**前端按 45–120 分钟校验，后端不校验**。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchAvailableVideos, fetchHistory, generatePractice } from '@/api/practice'
 import { fetchMyCourses } from '@/api/me'
 import CourseCard from '@/components/CourseCard.vue'
+import RequestState from '@/components/RequestState.vue'
+import { PAGE_SIZE, useCourseSelection, usePracticePoints } from './useCourseSelection.js'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
-const PAGE_SIZE = 12
 
 /** 决策 D-01：练习时长准入区间（分钟）。 */
 const MIN_MINUTES = 45
@@ -39,18 +40,18 @@ const studentId = computed(
 )
 
 const phase = ref('setup') // setup | answer
-const courses = ref([])
-const total = ref(0)
-const totalPages = ref(0)
-const page = ref(1)
-const loadingCourses = ref(false)
-
-const selectedCourse = ref(null)
-const knowledgePoints = ref([])
-const loadingPoints = ref(false)
-const selectedPoints = ref([])
-
 const generating = ref(false)
+const {
+  page, coursePage, loadingCourses, courseError, retryCourses,
+  selectedCourse, changePage, chooseCourse,
+} = useCourseSelection(fetchMyCourses, generating)
+const {
+  knowledgePoints, loadingPoints, pointsError, retryPoints, selectedPoints, togglePoint,
+} = usePracticePoints(
+  selectedCourse,
+  (courseId) => fetchAvailableVideos(studentId.value, courseId),
+  generating,
+)
 const session = ref(null)
 
 const recordsVisible = ref(false)
@@ -86,53 +87,9 @@ const canGenerate = computed(
   () => Boolean(selectedCourse.value) && selectedCount.value > 0 && durationOk.value && !generating.value,
 )
 
-async function loadCourses() {
-  loadingCourses.value = true
-  try {
-    // 决策 D-20：只列当前学员**已购**的课程（后端按令牌取学员 id）
-    const data = await fetchMyCourses({
-      page: page.value,
-      pageSize: PAGE_SIZE,
-    })
-    courses.value = data.items || []
-    total.value = data.total || 0
-    totalPages.value = data.totalPages || 0
-  } catch (error) {
-    ElMessage.error(error?.message || '课程加载失败')
-  } finally {
-    loadingCourses.value = false
-  }
-}
-
 /** 一门都没购：引导到课程中心购课。 */
 function goBuyCourses() {
   router.push('/courses')
-}
-
-function changePage(next) {
-  page.value = next
-  loadCourses()
-}
-
-async function chooseCourse(course) {
-  selectedCourse.value = course
-  selectedPoints.value = []
-  knowledgePoints.value = []
-  loadingPoints.value = true
-  try {
-    const data = await fetchAvailableVideos(studentId.value, course.courseId)
-    knowledgePoints.value = data?.items || []
-  } catch (error) {
-    ElMessage.error(error?.message || '知识点加载失败')
-  } finally {
-    loadingPoints.value = false
-  }
-}
-
-function togglePoint(point) {
-  const index = selectedPoints.value.findIndex((item) => item.videoId === point.videoId)
-  if (index === -1) selectedPoints.value = [...selectedPoints.value, point]
-  else selectedPoints.value = selectedPoints.value.filter((item) => item.videoId !== point.videoId)
 }
 
 /** 出题：把选中的知识点 id 交给后端，后端自己读课件（决策 D-18）。 */
@@ -142,19 +99,20 @@ async function generate() {
     ElMessage.error('当前登录账号没有关联学员编号，请重新登录或联系管理员')
     return
   }
+  const course = selectedCourse.value
   generating.value = true
   try {
     const data = await generatePractice({
       studentId: studentId.value,
-      courseId: selectedCourse.value.courseId,
-      courseTitle: selectedCourse.value.title,
+      courseId: course.courseId,
+      courseTitle: course.title,
       videos: selectedPoints.value.map((item) => ({
         videoId: item.videoId,
         title: item.title,
         summary: item.summary,
       })),
     })
-    // 出题失败隔离（决策 D-17）：全部视频都失败时会拿到空卷，不进答题页。
+    // 兼容仍以空题目列表表示出题失败的旧服务。
     if (!(data.questions || []).length) {
       const detail = (data.warnings || []).join('；')
       ElMessage.warning(detail || '本次没有出成题目，请稍后重试')
@@ -162,12 +120,14 @@ async function generate() {
     }
     session.value = {
       practiceId: data.practiceId,
+      courseTitle: course.title,
       questions: data.questions || [],
       warnings: data.warnings || [],
     }
     phase.value = 'answer'
   } catch (error) {
-    ElMessage.error(error?.message || '出题失败，请稍后重试')
+    // http 拦截器已展示接口错误，避免重复弹窗。
+    if (error?.code == null) ElMessage.error('出题失败，请稍后重试')
   } finally {
     generating.value = false
   }
@@ -184,7 +144,7 @@ async function openRecords() {
     const data = await fetchHistory(studentId.value, 'practice')
     records.value = data.sessions || []
   } catch (error) {
-    ElMessage.error(error?.message || '记录加载失败')
+    if (error?.code == null) ElMessage.error('记录加载失败')
   } finally {
     recordsLoading.value = false
   }
@@ -194,8 +154,6 @@ function formatTime(value) {
   if (!value) return '—'
   return String(value).replace('T', ' ').slice(0, 16)
 }
-
-onMounted(loadCourses)
 </script>
 
 <template>
@@ -211,7 +169,7 @@ onMounted(loadCourses)
     <QuestionSheet
       v-if="phase === 'answer' && session"
       title="练习答题"
-      :subtitle="selectedCourse?.title"
+      :subtitle="session.courseTitle"
       :practice-id="session.practiceId"
       :questions="session.questions"
       @back="backToSetup"
@@ -223,34 +181,37 @@ onMounted(loadCourses)
         <header class="card__head">
           <span class="card__step">1</span>
           <h2 class="card__title">选择课程</h2>
-          <span class="card__meta">已购 {{ total }} 门课程</span>
+          <span v-if="coursePage" class="card__meta">已购 {{ coursePage.total }} 门课程</span>
         </header>
 
         <div v-loading="loadingCourses" class="courses">
           <CourseCard
-            v-for="course in courses"
+            v-for="course in coursePage?.items"
             :key="course.courseId"
             :course="course"
             selectable
+            :disabled="generating"
             :selected="selectedCourse?.courseId === course.courseId"
             @click="chooseCourse(course)"
           />
         </div>
 
+        <RequestState v-if="courseError" :error="courseError" @retry="retryCourses" />
         <el-empty
-          v-if="!loadingCourses && !courses.length"
+          v-else-if="!loadingCourses && !coursePage?.items?.length"
           description="还没有已购课程——去课程中心挑一门，购买后再来练习"
         >
           <button class="practice__records" type="button" @click="goBuyCourses">去购课</button>
         </el-empty>
 
-        <div v-if="totalPages > 1" class="pagination">
+        <div v-if="coursePage?.totalPages > 1" class="pagination">
           <el-pagination
             background
             layout="prev, pager, next"
             :current-page="page"
             :page-size="PAGE_SIZE"
-            :total="total"
+            :total="coursePage.total"
+            :disabled="generating"
             @current-change="changePage"
           />
         </div>
@@ -270,6 +231,8 @@ onMounted(loadCourses)
 
         <div v-else-if="loadingPoints" v-loading="true" class="points" />
 
+        <RequestState v-else-if="pointsError" :error="pointsError" @retry="retryPoints" />
+
         <div v-else-if="!knowledgePoints.length" class="hint hint--empty">
           该课程暂无知识点（本地还没有导入课件）
         </div>
@@ -282,6 +245,7 @@ onMounted(loadCourses)
               class="point"
               :class="{ 'point--active': selectedPoints.some((item) => item.videoId === point.videoId) }"
               type="button"
+              :disabled="generating"
               @click="togglePoint(point)"
             >
               {{ index + 1 }}、{{ point.title }}

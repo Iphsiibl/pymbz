@@ -40,6 +40,7 @@ modules =
     contexts.exam_paper_generation
     contexts.exam_grading
     contexts.platform
+    contexts.admin_console
 ignore_imports =
     contexts.exam_paper_generation -> contexts.self_practice.domain.ports
     contexts.exam_paper_generation.** -> contexts.self_practice.domain.ports
@@ -67,6 +68,7 @@ source_modules =
     contexts.exam_paper_generation
     contexts.exam_grading
     contexts.platform
+    contexts.admin_console
 forbidden_modules =
     api
 
@@ -83,6 +85,7 @@ containers =
     contexts.learning_analytics
     contexts.self_practice
     contexts.platform
+    contexts.admin_console
 layers =
     interface
     (application, infrastructure)

@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -57,15 +57,22 @@ class SqlPracticeRepository:
         session_type: SessionType | str,
         now: datetime | None = None,
     ) -> int:
-        """按中国自然日统计发起次数（FR-040）。"""
-        day = today_cn(now)
-        rows = self._session.scalars(
-            select(PracticeSession.started_at).where(
+        """按中国自然日统计有题目的会话（FR-040），忽略历史空卷。"""
+        start = datetime.combine(today_cn(now), time.min)
+        has_questions = (
+            select(PracticeQuestion.question_id)
+            .where(PracticeQuestion.practice_id == PracticeSession.practice_id)
+            .exists()
+        )
+        return self._session.scalar(
+            select(func.count()).select_from(PracticeSession).where(
                 PracticeSession.student_id == student_id,
                 PracticeSession.session_type == SessionType(session_type),
+                PracticeSession.started_at >= start,
+                PracticeSession.started_at < start + timedelta(days=1),
+                has_questions,
             )
-        ).all()
-        return sum(1 for started in rows if today_cn(started) == day)
+        ) or 0
 
     def get_video_contents(self, *, video_ids: Sequence[str]) -> dict[str, str]:
         """按 id 读 `video.content_md`；缺失 / 空字符串不返回（D-18）。"""

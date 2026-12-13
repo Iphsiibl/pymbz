@@ -19,6 +19,7 @@ import logging
 import re
 import time
 from collections import Counter
+from threading import Event
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionG
 from contexts.self_practice.domain.ports import CHAPTER_EXAM_PLAN, QuestionPlan, VideoContent
 from shared.common.enums import QuestionType
 from shared.common.exception import LLMInvalidJsonError, LLMUnavailableError, ValidationError
+from shared.infrastructure.llm.factory import get_llm
 from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
 
 
@@ -375,6 +377,72 @@ def test_generate_by_video_returns_empty_for_no_videos() -> None:
     assert generator.generate_by_video(video_contents=[], plan=QuestionPlan(1, 0, 0, 0)) == []
 
 
+@pytest.mark.parametrize("ids", [["vid_01", "vid_01"], [" "]])
+def test_ambiguous_video_ids_are_rejected_before_calling_llm(ids: list[str]) -> None:
+    llm = _StubLLM()
+    with pytest.raises(ValidationError):
+        _generator(llm).generate_by_video(
+            video_contents=[_video(video_id) for video_id in ids],
+            plan=QuestionPlan(2, 0, 0, 0),
+        )
+    assert not llm.prompts
+
+
+def test_video_timeout_covers_configured_llm_timeout_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 只装配适配器，不发出网络请求。
+    monkeypatch.setenv("LLM_PROVIDER", "real")
+    monkeypatch.setenv("LLM_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("LLM_MODEL", "test")
+    monkeypatch.setenv("LLM_API_KEY", "test")
+    monkeypatch.setenv("LLM_TIMEOUT", "90")
+    llm = get_llm()
+    assert LLMQuestionGenerator(llm=llm)._timeout == 180
+    assert LLMQuestionGenerator(llm=llm, timeout=15)._timeout == 15
+
+
+def test_single_video_timeout_returns_before_worker_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = Event()
+    finished = Event()
+
+    def blocked(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        release.wait(timeout=2)
+        finished.set()
+        return {"questions": [_indefinite_item()]}
+
+    llm = _StubLLM()
+    monkeypatch.setattr(llm, "complete_json", blocked)
+    try:
+        result = _generator(llm, timeout=0.05).generate_by_video(
+            video_contents=[_video("vid_01")], plan=QuestionPlan(1, 0, 0, 0)
+        )
+        assert not finished.is_set()
+        assert result == []
+    finally:
+        release.set()
+    assert finished.wait(timeout=2)
+    assert result == []
+
+
+def test_batch_deadline_skips_backfill_after_slow_video(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 一条视频已出题，另一条请求仍在等待。整批到期后不再发起补题请求。
+    from contexts.exam_paper_generation.infrastructure import generator
+
+    monkeypatch.setattr(generator, "_BATCH_TIMEOUT", 0.2)
+    llm = _StubLLM(slow_videos=frozenset({"vid_02"}), slow_seconds=1.0)
+    questions = _generator(llm, timeout=5).generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert {q.video_id for q in questions} == {"vid_01"}
+    assert len(llm.prompts) == 2
+
+
 def test_generate_by_video_sets_source_video_id() -> None:
     llm = _StubLLM()
     generator = _generator(llm)
@@ -490,7 +558,12 @@ def test_code_question_is_blanked_by_domain() -> None:
     assert question.reference_answer == {"answer": ["len(arr)"]}
 
 
-def test_question_ids_are_unique() -> None:
+def test_question_ids_are_unique(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 曾截断到 8 位，前缀相同的题目落库时会发生主键冲突。
+    import uuid
+
+    ids = iter([uuid.UUID(int=1), uuid.UUID(int=2)])
+    monkeypatch.setattr(uuid, "uuid4", lambda: next(ids))
     llm = _StubLLM(items=[_indefinite_item(), _indefinite_item()])
     questions = _generator(llm).generate_by_video(
         video_contents=[_video("vid_01")],

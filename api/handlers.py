@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -36,7 +35,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             content=fail(
                 ErrorCode.VALIDATION_ERROR,
                 "请求参数不合法",
-                data=jsonable_encoder(exc.errors()),
+                # 只保留字段位置和错误分类，Pydantic 的 input/ctx 可能包含整个登录请求。
+                data=[{"loc": issue["loc"], "type": issue["type"]} for issue in exc.errors()],
             ),
         )
 

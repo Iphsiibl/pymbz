@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from contexts.platform.domain.models import CoursePurchase
@@ -70,7 +71,17 @@ class SqlCoursePurchaseRepository:
                 purchased_at=now,
             )
             self._session.add(row)
-        elif row.status != PurchaseStatus.ACTIVE:
+            try:
+                self._session.commit()
+            except IntegrityError:
+                # 另一个请求可能在查重后先提交；只复用已存在且有效的同一笔购课。
+                self._session.rollback()
+                existing = self._find_row(student_id=student_id, course_id=cleaned)
+                if existing is None or existing.status != PurchaseStatus.ACTIVE:
+                    raise
+                return _to_domain(existing)
+            return _to_domain(row)
+        if row.status != PurchaseStatus.ACTIVE:
             # 退课后再购：把同一条记录翻回有效，不插入新行
             row.status = PurchaseStatus.ACTIVE
             row.purchased_at = now

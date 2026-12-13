@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from time import monotonic
 from typing import Any
 
 from contexts.exam_paper_generation.domain.blanking import blank_code, count_blanks
@@ -44,6 +45,10 @@ from shared.infrastructure.llm.port import LLMPort
 from shared.infrastructure.observability import get_logger
 
 logger = get_logger(__name__)
+
+# 反代对 API 读超时为 120 秒，给会话持久化和响应留出时间。
+# 同一批次所有视频及补题共用此上限，不能随视频数量累加。
+_BATCH_TIMEOUT = 110.0
 
 #: 不定项固定 4 个选项，label 按位置固定（端口契约 §2）
 _OPTION_LABELS = ("A", "B", "C", "D")
@@ -72,8 +77,12 @@ def _require_points(item: dict[str, Any]) -> list[str]:
 class LLMQuestionGenerator:
     """实现 `QuestionGenerationPort`：按视频并行出题，单视频失败隔离。"""
 
-    def __init__(self, *, llm: LLMPort, timeout: float = 30.0, max_workers: int = 4) -> None:
+    def __init__(self, *, llm: LLMPort, timeout: float | None = None, max_workers: int = 4) -> None:
         self._llm = llm
+        # 单视频允许一次 JSON 重试，仍受整批请求的截止时间约束。
+        if timeout is None:
+            request_timeout = getattr(llm, "timeout", None)
+            timeout = 2 * request_timeout if isinstance(request_timeout, (int, float)) else 30.0
         self._timeout = timeout
         self._max_workers = max_workers
 
@@ -98,6 +107,8 @@ class LLMQuestionGenerator:
             return []
 
         lengths = {item.video_id: count_chars(item.content) for item in video_contents}
+        if len(lengths) != len(video_contents) or any(not key.strip() for key in lengths):
+            raise ValidationError("出题视频 ID 不能为空或重复")
         shares = allocate_counts(
             plan=plan,
             lengths=lengths,
@@ -115,15 +126,21 @@ class LLMQuestionGenerator:
 
         questions: list[Question] = []
         healthy: list[VideoContent] = []
-        with ThreadPoolExecutor(max_workers=min(self._max_workers, len(tasks))) as pool:
+        deadline = monotonic() + _BATCH_TIMEOUT
+        pool = ThreadPoolExecutor(max_workers=min(self._max_workers, len(tasks)))
+        try:
             futures = {
                 pool.submit(self._generate_for_video, item, share): item
                 for item, share in tasks
             }
             for future, video in futures.items():
                 try:
-                    questions.extend(future.result(timeout=self._timeout))
+                    remaining = max(0.0, deadline - monotonic())
+                    questions.extend(future.result(timeout=min(self._timeout, remaining)))
                     healthy.append(video)
+                except TimeoutError:
+                    future.cancel()
+                    logger.warning("视频 %s 出题超时，已跳过", video.video_id)
                 except LLMInvalidJsonError as exc:
                     # 需求书 :784：非 JSON 重试后仍失败 → 丢弃该批题、记日志，不中断整批。
                     logger.warning("视频 %s 出题结果非 JSON，已丢弃该批题：%s", video.video_id, exc)
@@ -145,8 +162,14 @@ class LLMQuestionGenerator:
                         code=0,
                         scenario=shortfall.scenario,
                     )
-                if shortfall.total > 0:
-                    self._backfill(pool, backup, shortfall, questions)
+                remaining = deadline - monotonic()
+                if shortfall.total > 0 and remaining > 0:
+                    self._backfill(
+                        pool, backup, shortfall, questions, min(self._timeout, remaining)
+                    )
+        finally:
+            # 上下文管理器会等所有超时任务结束；已在执行的请求由适配器自行超时。
+            pool.shutdown(wait=False, cancel_futures=True)
 
         return questions
 
@@ -216,11 +239,12 @@ class LLMQuestionGenerator:
         backup: VideoContent,
         shortfall: QuestionPlan,
         questions: list[Question],
+        timeout: float,
     ) -> None:
         """补题失败只记日志，不回滚首轮已生成的题目。"""
         try:
             extra = pool.submit(self._generate_for_video, backup, shortfall).result(
-                timeout=self._timeout
+                timeout=timeout
             )
             questions.extend(extra)
             logger.info("视频 %s 补题 %d 道", backup.video_id, len(extra))
@@ -264,7 +288,7 @@ class LLMQuestionGenerator:
         content, reference = builders[question_type](item)
         explanation = item.get("explanation")
         return Question(
-            question_id=f"q_{uuid.uuid4().hex[:8]}",
+            question_id=f"q_{uuid.uuid4().hex}",
             video_id=video_id,
             question_type=question_type,
             content=content,

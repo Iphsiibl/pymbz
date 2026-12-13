@@ -12,7 +12,7 @@
  * - `POST /practice/grade` 判分
  * - `GET /me/practice-records?sessionType=chapter_exam` 考试记录
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
@@ -20,11 +20,12 @@ import { fetchKnowledgePoints } from '@/api/catalog'
 import { fetchHistory, startChapterExam } from '@/api/practice'
 import { fetchMyCourses } from '@/api/me'
 import CourseCard from '@/components/CourseCard.vue'
+import RequestState from '@/components/RequestState.vue'
+import { PAGE_SIZE, useCourseSelection } from '../practice/useCourseSelection.js'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
-const PAGE_SIZE = 12
 
 const auth = useAuthStore()
 
@@ -34,50 +35,20 @@ const studentId = computed(
 )
 
 const phase = ref('setup') // setup | answer
-const courses = ref([])
-const total = ref(0)
-const totalPages = ref(0)
-const page = ref(1)
-const loadingCourses = ref(false)
-
-const selectedCourse = ref(null)
 const starting = ref(false)
+const {
+  page, coursePage, loadingCourses, courseError, retryCourses,
+  selectedCourse, changePage, chooseCourse,
+} = useCourseSelection(fetchMyCourses, starting)
 const session = ref(null)
 
 const recordsVisible = ref(false)
 const records = ref([])
 const recordsLoading = ref(false)
 
-async function loadCourses() {
-  loadingCourses.value = true
-  try {
-    // 决策 D-20：只列当前学员**已购**的课程（后端按令牌取学员 id）
-    const data = await fetchMyCourses({
-      page: page.value,
-      pageSize: PAGE_SIZE,
-    })
-    courses.value = data.items || []
-    total.value = data.total || 0
-    totalPages.value = data.totalPages || 0
-  } catch (error) {
-    ElMessage.error(error?.message || '课程加载失败')
-  } finally {
-    loadingCourses.value = false
-  }
-}
-
 /** 一门都没购：引导到课程中心购课。 */
 function goBuyCourses() {
   router.push('/courses')
-}
-
-function changePage(next) {
-  page.value = next
-  loadCourses()
-}
-
-function chooseCourse(course) {
-  selectedCourse.value = course
 }
 
 /**
@@ -85,25 +56,26 @@ function chooseCourse(course) {
  * 摘要全为空时后端返回 20005「该章节暂无可考内容」。
  */
 async function startExam() {
-  if (!selectedCourse.value || starting.value) return
+  const course = selectedCourse.value
+  if (!course || starting.value) return
   if (!studentId.value) {
     ElMessage.error('当前登录账号没有关联学员编号，请重新登录或联系管理员')
     return
   }
   starting.value = true
   try {
-    const points = await fetchKnowledgePoints(selectedCourse.value.courseId)
+    const points = await fetchKnowledgePoints(course.courseId)
     const data = await startChapterExam({
       studentId: studentId.value,
-      courseId: selectedCourse.value.courseId,
-      courseTitle: selectedCourse.value.title,
+      courseId: course.courseId,
+      courseTitle: course.title,
       videos: (points?.items || []).map((item) => ({
         videoId: item.videoId,
         title: item.title,
         summary: item.summary,
       })),
     })
-    // 出题失败隔离（决策 D-17）：全部视频都失败时会拿到空卷，不进答题页。
+    // 兼容仍以空题目列表表示出题失败的旧服务。
     if (!(data.questions || []).length) {
       const detail = (data.warnings || []).join('；')
       ElMessage.warning(detail || '本次没有出成题目，请稍后重试')
@@ -111,12 +83,14 @@ async function startExam() {
     }
     session.value = {
       practiceId: data.practiceId,
+      courseTitle: course.title,
       questions: data.questions || [],
       warnings: data.warnings || [],
     }
     phase.value = 'answer'
   } catch (error) {
-    ElMessage.error(error?.message || '出题失败，请稍后重试')
+    // http 拦截器已展示接口错误，避免重复弹窗。
+    if (error?.code == null) ElMessage.error('出题失败，请稍后重试')
   } finally {
     starting.value = false
   }
@@ -133,7 +107,7 @@ async function openRecords() {
     const data = await fetchHistory(studentId.value, 'chapter_exam')
     records.value = data.sessions || []
   } catch (error) {
-    ElMessage.error(error?.message || '记录加载失败')
+    if (error?.code == null) ElMessage.error('记录加载失败')
   } finally {
     recordsLoading.value = false
   }
@@ -143,8 +117,6 @@ function formatTime(value) {
   if (!value) return '—'
   return String(value).replace('T', ' ').slice(0, 16)
 }
-
-onMounted(loadCourses)
 </script>
 
 <template>
@@ -160,7 +132,7 @@ onMounted(loadCourses)
     <QuestionSheet
       v-if="phase === 'answer' && session"
       title="章节考试"
-      :subtitle="selectedCourse?.title"
+      :subtitle="session.courseTitle"
       :practice-id="session.practiceId"
       :questions="session.questions"
       @back="backToSetup"
@@ -171,34 +143,37 @@ onMounted(loadCourses)
         <header class="card__head">
           <span class="card__step">1</span>
           <h2 class="card__title">选择课程</h2>
-          <span class="card__meta">已购 {{ total }} 门课程</span>
+          <span v-if="coursePage" class="card__meta">已购 {{ coursePage.total }} 门课程</span>
         </header>
 
         <div v-loading="loadingCourses" class="courses">
           <CourseCard
-            v-for="course in courses"
+            v-for="course in coursePage?.items"
             :key="course.courseId"
             :course="course"
             selectable
+            :disabled="starting"
             :selected="selectedCourse?.courseId === course.courseId"
             @click="chooseCourse(course)"
           />
         </div>
 
+        <RequestState v-if="courseError" :error="courseError" @retry="retryCourses" />
         <el-empty
-          v-if="!loadingCourses && !courses.length"
+          v-else-if="!loadingCourses && !coursePage?.items?.length"
           description="还没有已购课程——去课程中心挑一门，购买后再来考试"
         >
           <button class="exam__records" type="button" @click="goBuyCourses">去购课</button>
         </el-empty>
 
-        <div v-if="totalPages > 1" class="pagination">
+        <div v-if="coursePage?.totalPages > 1" class="pagination">
           <el-pagination
             background
             layout="prev, pager, next"
             :current-page="page"
             :page-size="PAGE_SIZE"
-            :total="total"
+            :total="coursePage.total"
+            :disabled="starting"
             @current-change="changePage"
           />
         </div>

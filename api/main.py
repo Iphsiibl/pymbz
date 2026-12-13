@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI  # noqa: E402
 
 from api import APP_VERSION
 from api.handlers import register_exception_handlers
-from api.routes import analytics, auth, catalog, health, me, practice, sales, teaching
+from api.routes import admin, analytics, auth, catalog, health, me, practice, sales, teaching
 from shared.infrastructure.auth.config import secret_key
 from shared.infrastructure.auth.dependencies import require_student
 from shared.infrastructure.observability import configure_logging
@@ -40,6 +40,7 @@ def create_app() -> FastAPI:
     )
     register_exception_handlers(app)
 
+    app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
     app.include_router(health.router, prefix="/api/v1", tags=["health"])
     app.include_router(sales.router, prefix="/api/v1/sales", tags=["sales"])
     # 智能助教：领域 router 自带 `/teaching` 前缀与 tags，这里只挂 `/api/v1`，
