@@ -91,6 +91,7 @@ function logout() {
         <RouterLink to="/courses">课程中心</RouterLink
         ><RouterLink to="/my-courses">我的课程</RouterLink
         ><RouterLink to="/profile">个人中心</RouterLink>
+        <RouterLink to="/admin">管理端</RouterLink>
       </div>
     </div>
   </footer>

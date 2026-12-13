@@ -48,7 +48,8 @@ const layout = computed(() => (route.meta.layout === 'auth' ? AuthLayout : AppLa
   <div v-if="failed" role="alert" class="route-error">
     页面加载失败，<a :href="failed">重新加载</a>
   </div>
-  <component :is="layout" />
+  <RouterView v-if="route.meta.layout === 'admin'" />
+  <component v-else :is="layout" />
 </template>
 <style scoped>
 .loading-bar,

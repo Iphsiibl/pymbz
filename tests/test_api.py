@@ -112,3 +112,23 @@ def test_unexpected_error_hides_internals(error_app: FastAPI) -> None:
     body = resp.json()
     assert body["code"] == int(ErrorCode.INTERNAL_ERROR)
     assert "hunter2" not in resp.text  # 需求书 §11.3：隐藏内部错误
+
+
+@pytest.mark.parametrize(
+    "path,field,secret",
+    [
+        ("auth/login", "password", "test-private-input"),
+        ("auth/register", "mobile", "139" + "11112222"),
+        ("sales/leads", "phone", 139_1111_2222),
+        ("admin/login", "password", "test-private-input"),
+    ],
+    ids=["login", "registration", "lead", "admin-login"],
+)
+def test_invalid_request_never_echoes_input(
+    client: TestClient, path: str, field: str, secret: str | int
+) -> None:
+    result = client.post("/api/v1/" + path, json={field: secret})
+    assert result.status_code == 422
+    assert str(secret) not in result.text
+    for issue in result.json()["data"]:
+        assert set(issue) == {"loc", "type"}

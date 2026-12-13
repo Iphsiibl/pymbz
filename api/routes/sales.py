@@ -1,6 +1,6 @@
 """智能营销路由聚合（组员 2 负责的领域）。
 
-聚合领域自己的 interface 层 router（contexts/sales_assistant/interface/routes.py），
+仅公开领域 interface 层的两个学员接口，
 本 router 由 api/main.py 挂到 `/api/v1/sales` 前缀下。
 
 契约见 docs/契约/API契约.md 的「POST /api/v1/sales/chat」「POST /api/v1/sales/leads」。
@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from contexts.sales_assistant.interface.routes import router as sales_router
+from contexts.sales_assistant.interface.routes import create_sales_lead, sales_chat
 
+# 仅挂载学员端公开契约，管理读写统一走带鉴权和脱敏的 /admin。
 router = APIRouter()
-router.include_router(sales_router)
+router.post("/chat")(sales_chat)
+router.post("/leads")(create_sales_lead)

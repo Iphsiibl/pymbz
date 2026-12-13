@@ -338,7 +338,20 @@ class StudentCoursePurchase(Base):
     )
 
 
+class AdminUser(Base):
+    """独立管理端账号（FR-025），不与学员身份互换。"""
+
+    __tablename__ = "admin_user"
+    admin_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_cn_naive, nullable=False)
+
+
 __all__ = [
+    "AdminUser",
     "Chapter",
     "ConversationMessage",
     "Course",
