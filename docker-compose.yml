@@ -37,6 +37,10 @@ services:
       # 密钥持久化目录：镜像内没有 /app/.auth，命名卷不会遮住任何已有内容。
       # 不要执行 docker compose down -v：会把密钥与数据库数据一起清空。
       - auth-secret:/app/.auth
+      # 智能助教向量库持久化目录（TA_VECTOR_DIR=/app/vector_store）。
+      # 容器重建（CI 每次 deploy 都会全量重建）后向量库仍在，否则助教问答直接 500
+      # 「向量库尚未构建」。重建命令见 docs/部署手册.md。
+      - vector-store:/app/vector_store
     depends_on:
       mysql:
         condition: service_healthy
@@ -60,3 +64,4 @@ services:
 volumes:
   mysql-data:
   auth-secret:
+  vector-store:
