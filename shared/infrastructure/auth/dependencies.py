@@ -77,20 +77,16 @@ async def _read_body(request: Request) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _requested_student_id(request: Request, body: dict[str, Any] | None) -> str | None:
-    """请求里"声称"的学员 id：路径参数 → 查询参数 → 请求体 `studentId`。"""
-    for key in ("student_id", "studentId"):
-        value = request.path_params.get(key)
-        if value:
-            return str(value).strip()
-    value = request.query_params.get("studentId")
-    if value:
-        return str(value).strip()
-    if body:
-        value = body.get("studentId")
-        if value:
-            return str(value).strip()
-    return None
+def _check_student_ids(request: Request, body: dict[str, Any] | None, student_id: str) -> None:
+    """校验所有来源，避免路径或重复查询参数遮住业务实际读取的学员编号。"""
+    declared = [
+        request.path_params.get("student_id"),
+        request.path_params.get("studentId"),
+        *request.query_params.getlist("studentId"),
+        body.get("studentId") if body else None,
+    ]
+    if any(value is not None and value != student_id for value in declared):
+        raise AuthStudentMismatchError()
 
 
 def _requested_practice_id(request: Request, body: dict[str, Any] | None) -> str | None:
@@ -140,9 +136,7 @@ async def require_student(
     claims = token_service().decode(token)
     body = await _read_body(request)
 
-    requested = _requested_student_id(request, body)
-    if requested and requested != claims.student_id:
-        raise AuthStudentMismatchError()
+    _check_student_ids(request, body, claims.student_id)
 
     _ensure_account_active(session, claims.student_id)
 

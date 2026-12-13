@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { sendSalesChat, submitSalesLead } from '@/api/sales'
+import { useSalesConversation } from '@/utils/useSalesConversation'
 import { useSessionStore } from '@/stores/session'
 
 /**
@@ -23,26 +24,30 @@ const session = useSessionStore()
 const open = ref(false)
 const launcher = ref(null)
 const panel = ref(null)
-const conversationId = ref(session.newConversationId('sales'))
-const messages = ref([])
-const draft = ref('')
-const loading = ref(false)
-const needLead = ref(false)
-const submitted = ref(false)
-const intent = ref({ level1: null, level2: null, clarified: false })
-const leadForm = ref({ phone: '', wechat: '', remark: '' })
-const leadError = ref('')
-const submitting = ref(false)
 const listRef = ref(null)
-
-const WELCOME = '你好，我是码帮智的选课助手。想学什么方向，或者想了解学费、试听，直接问我就行。'
+const {
+  messages,
+  draft,
+  loading,
+  needLead,
+  submitted,
+  intent,
+  leadForm,
+  leadError,
+  submitting,
+  send,
+  submitLead,
+  restart,
+} = useSalesConversation({
+  newId: () => session.newConversationId('sales'),
+  sendSalesChat,
+  submitSalesLead,
+  scrollToBottom,
+})
 
 const QUICK_ASKS = ['有什么课程推荐？', '人工智能', '前端开发', '学费怎么算？', '可以试听吗？']
 
 const quickVisible = computed(() => messages.value.length <= 1 && !loading.value)
-
-/** 内地手机号：11 位、1 开头、第二位 3-9（与后端 domain/lead.py 同一口径） */
-const PHONE_RE = /^1[3-9]\d{9}$/
 
 const intentText = computed(() => {
   if (!intent.value.level1) return ''
@@ -61,9 +66,6 @@ function scrollToBottom() {
 function openPanel() {
   open.value = true
   nextTick(() => panel.value?.focus({ preventScroll: true }))
-  if (!messages.value.length) {
-    messages.value.push({ role: 'assistant', content: WELCOME, courses: [] })
-  }
   scrollToBottom()
 }
 
@@ -79,34 +81,6 @@ function formatDuration(seconds) {
   return `约 ${minutes} 分钟`
 }
 
-function pushAssistant(content, courses = []) {
-  messages.value.push({ role: 'assistant', content, courses })
-  scrollToBottom()
-}
-
-async function send(text) {
-  const content = (text ?? draft.value).trim()
-  if (!content || loading.value) return
-  draft.value = ''
-  messages.value.push({ role: 'user', content, courses: [] })
-  loading.value = true
-  scrollToBottom()
-  try {
-    const data = await sendSalesChat({ conversationId: conversationId.value, message: content })
-    if (data.intent) intent.value = data.intent
-    if (data.conversationId) conversationId.value = data.conversationId
-    pushAssistant(data.reply, data.courses || [])
-    needLead.value = Boolean(data.needLead)
-  } catch {
-    // http.js 已弹过一次提示；这里用气泡承接，留资入口照常给出，避免用户卡死
-    pushAssistant('老师这会儿可能不在线，你可以先留个联系方式，稍后让老师直接回复你。')
-    needLead.value = true
-  } finally {
-    loading.value = false
-    scrollToBottom()
-  }
-}
-
 function openCourse(course) {
   if (!course?.courseId) return
   open.value = false
@@ -120,49 +94,6 @@ function onPhoneInput(event) {
   // v-model 的赋值是异步回写，直接把 DOM 值也改掉，输入框里不会残留字母
   if (event?.target && event.target.value !== digits) event.target.value = digits
   if (leadError.value) leadError.value = ''
-}
-
-async function submitLead() {
-  const phone = leadForm.value.phone.trim()
-  const wechat = leadForm.value.wechat.trim()
-  leadError.value = ''
-  if (!phone && !wechat) {
-    leadError.value = '手机号和微信号至少填一个'
-    return
-  }
-  if (phone && !PHONE_RE.test(phone)) {
-    leadError.value = '手机号格式不对，请填 11 位手机号'
-    return
-  }
-  submitting.value = true
-  try {
-    await submitSalesLead({
-      phone: phone || null,
-      wechat: wechat || null,
-      intentDirection: intent.value.level1 || null,
-      remark: leadForm.value.remark.trim() || null,
-      conversationId: conversationId.value,
-    })
-    submitted.value = true
-    needLead.value = false
-    leadForm.value = { phone: '', wechat: '', remark: '' }
-    pushAssistant('已经收到啦，老师会尽快联系你。想继续了解什么，接着问我就行。')
-  } catch {
-    leadError.value = '提交失败，请稍后再试'
-  } finally {
-    submitting.value = false
-  }
-}
-
-function restart() {
-  conversationId.value = session.newConversationId('sales')
-  messages.value = []
-  intent.value = { level1: null, level2: null, clarified: false }
-  needLead.value = false
-  submitted.value = false
-  leadError.value = ''
-  leadForm.value = { phone: '', wechat: '', remark: '' }
-  pushAssistant(WELCOME)
 }
 
 function onKeydown(event) {

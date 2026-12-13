@@ -460,3 +460,21 @@ def test_register_validation_errors(client: TestClient, payload: dict) -> None:
 
     assert resp.status_code == 422
     assert _db(client).query(Student).filter(Student.mobile == REGISTER_MOBILE).count() == 0
+
+
+def test_validate_all_declared_student_ids(client: TestClient) -> None:
+    headers = _headers(_login(client))
+    duplicate = client.get(
+        "/api/v1/me/profile",
+        params=[("studentId", "another"), ("studentId", STUDENT_ID)],
+        headers=headers,
+    )
+    assert duplicate.status_code == 403
+    mixed = client.post(
+        "/api/v1/practice/generate",
+        params={"studentId": STUDENT_ID},
+        json={"studentId": "another", "videos": []},
+        headers=headers,
+    )
+    assert mixed.status_code == 403
+    assert mixed.json()["code"] == ErrorCode.AUTH_STUDENT_MISMATCH

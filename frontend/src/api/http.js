@@ -54,10 +54,12 @@ http.interceptors.response.use(
     const wrapped = new Error(message)
     wrapped.code = body?.code ?? -1
     wrapped.status = error.response?.status
-    ElMessage.error(message)
-    // 令牌失效 / 没登录：清掉登录态并回登录页（登录接口本身的 401 不跳）
     const isLoginRequest = String(error.config?.url || '').includes('/auth/login')
-    if (error.response?.status === 401 && !isLoginRequest) {
+    if (wrapped.status === 401 && !isLoginRequest) {
+      // 等待响应时可能已重新登录，旧请求无权清理新会话。
+      const token = localStorage.getItem(TOKEN_KEY)
+      const sent = error.config?.headers?.Authorization || ''
+      if (sent !== (token ? `Bearer ${token}` : '')) return Promise.reject(wrapped)
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(USER_KEY)
       if (window.location.pathname !== '/login') {
@@ -67,6 +69,7 @@ http.interceptors.response.use(
         )
       }
     }
+    ElMessage.error(message)
     return Promise.reject(wrapped)
   },
 )
