@@ -81,9 +81,11 @@ class SqlLearningRepository:
 
         statement = select(CourseModel).where(CourseModel.course_id.in_(course_ids))
         if keyword:
-            like = f"%{keyword}%"
             statement = statement.where(
-                or_(CourseModel.title.like(like), CourseModel.description.like(like))
+                or_(
+                    CourseModel.title.contains(keyword, autoescape=True),
+                    CourseModel.description.contains(keyword, autoescape=True),
+                )
             )
 
         total = int(
@@ -99,9 +101,14 @@ class SqlLearningRepository:
             .all()
         )
 
-        progress = self._progress_by_course(student_id, course_ids)
-        chapter_counts = self._chapter_counts(course_ids)
-        items = tuple(self._build_card(row, progress, chapter_counts) for row in rows)
+        page_ids = [row.course_id for row in rows]
+        progress = self._progress_by_course(student_id, page_ids)
+        chapter_counts = self._chapter_counts(page_ids)
+        # 快照课程缺时长时保留未知。仅本地课程按课时汇总，整页共用一次查询。
+        durations = self._video_totals([row.course_id for row in rows if row.lesson_num is None])
+        items = tuple(
+            self._build_card(row, progress, chapter_counts, durations) for row in rows
+        )
         return MyCoursePage(items=items, total=total, page=page, page_size=page_size)
 
     def _purchased_course_ids(self, student_id: str) -> list[str]:
@@ -192,11 +199,11 @@ class SqlLearningRepository:
         row: CourseModel,
         progress: dict[str, tuple[int, int, datetime | None]],
         chapter_counts: dict[str, int],
+        durations: dict[str, int],
     ) -> MyCourseCard:
         """把课程行折算成「我的课程」卡片（进度按视频数算）。"""
         video_count, completed_count, last_learned = progress.get(row.course_id, (0, 0, None))
         percent = round(completed_count * 100 / video_count) if video_count else 0
-        video_seconds = self._video_totals([row.course_id]).get(row.course_id, 0)
         return MyCourseCard(
             course_id=row.course_id,
             title=row.title,
@@ -206,7 +213,9 @@ class SqlLearningRepository:
             subject_level2=row.subject_level2,
             lesson_num=row.lesson_num if row.lesson_num is not None else video_count,
             duration_seconds=(
-                row.duration_seconds if row.duration_seconds is not None else video_seconds
+                row.duration_seconds
+                if row.duration_seconds is not None
+                else durations.get(row.course_id)
             ),
             chapter_count=chapter_counts.get(row.course_id, 0),
             video_count=video_count,
@@ -322,10 +331,22 @@ class SqlLearningRepository:
             1 for total, done, _ in progress.values() if total > 0 and done >= total
         )
 
+        # 与出题额度一致，排除曾经生成失败留下的空卷，保留旧版只有作答的记录。
+        has_question = (
+            select(PracticeQuestionModel.question_id)
+            .where(PracticeQuestionModel.practice_id == PracticeSessionModel.practice_id)
+            .exists()
+        )
+        has_answer = (
+            select(PracticeAnswerModel.answer_id)
+            .where(PracticeAnswerModel.practice_id == PracticeSessionModel.practice_id)
+            .exists()
+        )
         practice_count = int(
             self._session.execute(
                 select(func.count(PracticeSessionModel.practice_id)).where(
-                    PracticeSessionModel.student_id == student_id
+                    PracticeSessionModel.student_id == student_id,
+                    or_(has_question, has_answer),
                 )
             ).scalar_one()
         )

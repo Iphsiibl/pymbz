@@ -37,7 +37,7 @@ def _duration_seconds(
       **不编造 0**。
     - 本地课程（没有上游时长）：有视频才回落到视频时长聚合；连视频都没有就是「未知」→ None。
     """
-    if row.duration_seconds is not None:
+    if row.lesson_num is not None or row.duration_seconds is not None:
         return row.duration_seconds
     stat = video_stats.get(row.course_id)
     if stat is None:
@@ -71,9 +71,11 @@ class SqlCourseCatalog:
         if level2:
             statement = statement.where(CourseModel.subject_level2 == level2)
         if keyword:
-            like = f"%{keyword}%"
             statement = statement.where(
-                or_(CourseModel.title.like(like), CourseModel.description.like(like))
+                or_(
+                    CourseModel.title.contains(keyword, autoescape=True),
+                    CourseModel.description.contains(keyword, autoescape=True),
+                )
             )
 
         total = int(

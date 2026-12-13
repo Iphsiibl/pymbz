@@ -139,6 +139,23 @@ def test_purchase_is_idempotent(repo: SqlCoursePurchaseRepository, session: Sess
     assert len(rows) == 1  # 重复点击不会产生第二条记录
 
 
+def test_simultaneous_purchase_returns_existing_record(
+    repo: SqlCoursePurchaseRepository, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 模拟两个请求都先读到空结果，再由另一个请求抢先插入唯一记录。
+    key = {"student_id": STUDENT_ID, "course_id": "course_002"}
+    winner = repo.purchase(**key)
+    find_row = repo._find_row
+
+    def stale_read(**kwargs: str) -> None:
+        monkeypatch.setattr(repo, "_find_row", find_row)
+        return None
+
+    monkeypatch.setattr(repo, "_find_row", stale_read)
+    assert repo.purchase(**key) == winner
+    assert session.query(StudentCoursePurchase).filter_by(**key).count() == 1
+
+
 def test_purchase_unknown_course_returns_none(repo: SqlCoursePurchaseRepository) -> None:
     assert repo.purchase(student_id=STUDENT_ID, course_id="course_999") is None
 

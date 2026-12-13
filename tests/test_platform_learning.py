@@ -344,6 +344,16 @@ def test_repository_snapshot_counts_study_time_and_practice(session: Session) ->
     assert snapshot.last_active_at is not None
 
 
+def test_repository_snapshot_excludes_empty_papers(session: Session) -> None:
+    _seed(session)
+    session.add(
+        PracticeSession(practice_id="empty", student_id=STUDENT_ID, session_type="chapter_exam")
+    )
+    session.commit()
+    snapshot = SqlLearningRepository(session).get_learning_snapshot(student_id=STUDENT_ID)
+    assert snapshot.practice_count == 1
+
+
 def test_repository_snapshot_is_empty_without_records(session: Session) -> None:
     _seed(session)
     repository = SqlLearningRepository(session)

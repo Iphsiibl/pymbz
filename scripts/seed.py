@@ -19,7 +19,7 @@
 3. **演示学员账号**（决策 D-19）：`student` 表里一行 `stu_1001`，
    登录手机号 `13800000000`、口令 `stu123`（库里存 bcrypt 哈希）。
 4. **演示学员的购课记录**（决策 D-20）：`stu_1001` × `course_001` 一行有效购课。
-   此预置只在全量模式下执行，公开课程不添加购课记录。
+   仅在全量模式下补缺，不重置已有账号或退课状态，不为公开课程添加购课记录。
 
 全员联调都用这份数据，不要各自造数据。
 
@@ -58,9 +58,6 @@ from shared.infrastructure.db import SessionLocal, init_db
 from shared.infrastructure.db.models import (
     Chapter,
     Course,
-    PracticeAnswer,
-    PracticeQuestion,
-    PracticeSession,
     Student,
     StudentCoursePurchase,
     StudentVideoProgress,
@@ -298,31 +295,17 @@ def seed_upstream_courses(
     return rows
 
 
-def seed_demo_student(session) -> None:
-    """写入演示学员账号（决策 D-19：学员端正式登录）。
-
-    幂等：已存在就更新手机号 / 口令哈希 / 昵称，**不动**学习与练习数据。
-    口令明文 `stu123` 只在这里转成 bcrypt 哈希，库里永远只有哈希。
-    """
-    row = build_demo_student_row(now=cn_now_naive())
+def seed_demo_student(session: Session) -> None:
+    """仅在首次导入时创建演示学员。保留已有密码、停用状态和个人资料。"""
     existing = session.query(Student).filter(Student.student_id == DEMO_STUDENT_ID).one_or_none()
     if existing is None:
-        session.add(row)
-        return
-    existing.mobile = row.mobile
-    existing.password_hash = row.password_hash
-    existing.role = row.role
-    existing.status = row.status
-    existing.display_name = row.display_name
-    existing.updated_at = row.updated_at
+        session.add(build_demo_student_row(now=cn_now_naive()))
+    elif existing.mobile != DEMO_STUDENT_MOBILE:
+        raise ValueError("演示学员编号已被其他账号占用，请改用 --materials-only")
 
 
-def seed_demo_purchase(session) -> None:
-    """给演示学员预置 `course_001` 的购课记录（决策 D-20）。
-
-    幂等：同一 (student_id, course_id) 只有一行（表上有唯一约束）——
-    没有就插入，退过课的翻回有效，已有效的不动。
-    """
+def seed_demo_purchase(session: Session) -> None:
+    """首次预置演示课；已退课的记录保留原状。"""
     row = (
         session.query(StudentCoursePurchase)
         .filter(
@@ -340,12 +323,6 @@ def seed_demo_purchase(session) -> None:
                 purchased_at=cn_now_naive(),
             )
         )
-        return
-    if row.status != PurchaseStatus.ACTIVE:
-        row.status = PurchaseStatus.ACTIVE
-        row.purchased_at = cn_now_naive()
-        row.cancelled_at = None
-        row.updated_at = cn_now_naive()
 
 
 def seed(*, materials_only: bool = False) -> None:
@@ -358,73 +335,63 @@ def seed(*, materials_only: bool = False) -> None:
             print(f"已检查 {len(upstream_rows)} 门目录课程，新增 {added} 节样例，已有课时保留。")
             return
 
-        # 仅重建隐藏联调课的演示记录
-        videos = build_videos()
-        for model, column in (
-            (PracticeAnswer, PracticeAnswer.practice_id),
-            (PracticeQuestion, PracticeQuestion.practice_id),
-            (PracticeSession, PracticeSession.practice_id),
-        ):
-            session.query(model).filter(column.in_(["pr_seed_001"])).delete(
-                synchronize_session=False
+        # 仅补缺少的演示数据。已有课件和其他学员的进度可能引用相同视频，不能先删后建。
+        if session.get(Course, COURSE_ID) is None:
+            session.add(
+                Course(
+                    course_id=COURSE_ID,
+                    title="机器学习入门",
+                    subject_level1="人工智能",
+                    subject_level2="机器学习",
+                    description="分组项目联调用示例课程",
+                    cover_url="/covers/ai-ml.jpg",
+                    listed=False,
+                )
             )
-        session.query(StudentVideoProgress).filter(
-            StudentVideoProgress.student_id == STUDENT_ID,
-            StudentVideoProgress.video_id.in_([v.video_id for v in videos]),
-        ).delete(synchronize_session=False)
-        session.query(Video).filter(Video.course_id == COURSE_ID).delete(synchronize_session=False)
-        session.query(Chapter).filter(Chapter.course_id == COURSE_ID).delete(
-            synchronize_session=False
-        )
-        session.query(Course).filter(Course.course_id == COURSE_ID).delete(
-            synchronize_session=False
-        )
+            session.flush()
+
+        chapter = session.get(Chapter, CHAPTER_ID)
+        if chapter is None:
+            session.add(
+                Chapter(
+                    chapter_id=CHAPTER_ID,
+                    course_id=COURSE_ID,
+                    document_id="doc_001",
+                    title="第 1 章 机器学习基础",
+                    content_md="# 第 1 章\n\n章节级课件内容（助教 RAG 数据源）。",
+                    sort_order=1,
+                )
+            )
+            session.flush()
+        elif chapter.course_id != COURSE_ID:
+            raise ValueError("演示章节已关联其他课程")
+
+        videos = []
+        for sample in build_videos():
+            existing = session.get(Video, sample.video_id)
+            if existing is None:
+                session.add(sample)
+                videos.append(sample)
+            elif existing.course_id != COURSE_ID or existing.chapter_id != CHAPTER_ID:
+                raise ValueError(f"演示课时 {sample.video_id} 已关联其他章节")
+            else:
+                videos.append(existing)
         session.flush()
 
-        session.add(
-            Course(
-                course_id=COURSE_ID,
-                title="机器学习入门",
-                subject_level1="人工智能",
-                subject_level2="机器学习",
-                description="分组项目联调用示例课程",
-                cover_url="/covers/ai-ml.jpg",
-                # 联调课程：没有上游课时/时长 → 接口沿用章节视频聚合计算；
-                # listed=False → 不出现在主页，只给学情 / 练习演示用。
-                lesson_num=None,
-                duration_seconds=None,
-                listed=False,
-            )
-        )
-        # 按依赖顺序 flush：模型里只声明了 FK、没有 ORM relationship，
-        # SQLAlchemy 不保证插入顺序；SQLite 默认不校验外键看不出来，
-        # MySQL/InnoDB 会直接报 "Cannot add or update a child row"。
-        session.flush()
-        session.add(
-            Chapter(
-                chapter_id=CHAPTER_ID,
-                course_id=COURSE_ID,
-                document_id="doc_001",
-                title="第 1 章 机器学习基础",
-                content_md="# 第 1 章\n\n章节级课件内容（助教 RAG 数据源）。",
-                sort_order=1,
-            )
-        )
-        session.flush()
-        session.add_all(videos)
-        session.flush()
         now = now_cn_naive()
-        session.add_all(
-            [
-                StudentVideoProgress(
-                    student_id=STUDENT_ID,
-                    video_id=video.video_id,
-                    chapter_id=CHAPTER_ID,
-                    completed_at=now,
+        for video in videos:
+            progress = session.query(StudentVideoProgress).filter_by(
+                student_id=STUDENT_ID, video_id=video.video_id
+            ).one_or_none()
+            if progress is None:
+                session.add(
+                    StudentVideoProgress(
+                        student_id=STUDENT_ID,
+                        video_id=video.video_id,
+                        chapter_id=CHAPTER_ID,
+                        completed_at=now,
+                    )
                 )
-                for video in videos
-            ]
-        )
         print(f"新增目录课程样例 {added} 节")
         seed_demo_student(session)
         seed_demo_purchase(session)
@@ -444,7 +411,7 @@ def seed(*, materials_only: bool = False) -> None:
             f"  演示学员 {DEMO_STUDENT_ID} | 登录手机号 {mask_phone(DEMO_STUDENT_MOBILE)}"
             "（口令在库里是 bcrypt 哈希；手机号对外展示一律脱敏）"
         )
-        print(f"  已购课程（决策 D-20）：{DEMO_STUDENT_ID} × {COURSE_ID}（隐藏联调课，幂等预置）")
+        print(f"  已检查演示购课记录 {DEMO_STUDENT_ID} × {COURSE_ID}，保留已有状态")
         for row in upstream_rows:
             duration = row["duration_seconds"]
             duration_text = (
