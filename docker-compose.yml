@@ -41,6 +41,9 @@ services:
       # 容器重建（CI 每次 deploy 都会全量重建）后向量库仍在，否则助教问答直接 500
       # 「向量库尚未构建」。重建命令见 docs/部署手册.md。
       - vector-store:/app/vector_store
+      # 课件原文目录：助教「查看课件原文」按 data/clean/<doc_id>.md 找文件，
+      # 由 python -m scripts.export_materials 从数据库导出（云端无 PDF 原始课件）。
+      - ./data:/app/data
     depends_on:
       mysql:
         condition: service_healthy
