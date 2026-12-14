@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from contexts.platform.domain.models import StudentAccount
+from contexts.platform.infrastructure.membership import has_vip
 from shared.common.util.date_util import cn_now_naive
 from shared.infrastructure.auth.passwords import (
     DUMMY_PASSWORD_HASH,
@@ -24,7 +25,7 @@ from shared.infrastructure.db.models import Student
 __all__ = ["SqlStudentAccountRepository"]
 
 
-def _to_domain(row: Student) -> StudentAccount:
+def _to_domain(row: Student, session: Session) -> StudentAccount:
     """ORM 行 -> 领域对象（不外传 ORM 对象，决策 D-10）。"""
     return StudentAccount(
         student_id=row.student_id,
@@ -34,7 +35,7 @@ def _to_domain(row: Student) -> StudentAccount:
         display_name=row.display_name,
         avatar=row.avatar,
         sign=row.sign,
-        vip_level=row.vip_level,
+        vip_level=int(has_vip(session, row.student_id)),
         class_id=row.class_id,
         school=row.school,
         sid=row.sid,
@@ -64,7 +65,7 @@ class SqlStudentAccountRepository:
             return None
         if not verify_password(password, row.password_hash):
             return None
-        return _to_domain(row)
+        return _to_domain(row, self._session)
 
     def find_by_mobile(self, mobile: str) -> StudentAccount | None:
         """按手机号查账号。"""
@@ -74,7 +75,7 @@ class SqlStudentAccountRepository:
         row = (
             self._session.query(Student).filter(Student.mobile == target).one_or_none()
         )
-        return _to_domain(row) if row is not None else None
+        return _to_domain(row, self._session) if row is not None else None
 
     def find_by_student_id(self, student_id: str) -> StudentAccount | None:
         """按学员 id 查账号。"""
@@ -86,7 +87,7 @@ class SqlStudentAccountRepository:
             .filter(Student.student_id == target)
             .one_or_none()
         )
-        return _to_domain(row) if row is not None else None
+        return _to_domain(row, self._session) if row is not None else None
 
     def record_login(self, student_id: str) -> None:
         """登录成功：次数 +1、最近登录时间更新（中国本地时间）。"""
@@ -135,7 +136,7 @@ class SqlStudentAccountRepository:
             # 并发兜底：撞 mobile / student_id 唯一约束时按「已注册」处理
             self._session.rollback()
             return None
-        return _to_domain(row)
+        return _to_domain(row, self._session)
 
     def _next_student_id(self) -> str:
         """下一个学员 id：现有 `stu_数字` 的最大号 +1（无账号时从 stu_1001 起）。"""

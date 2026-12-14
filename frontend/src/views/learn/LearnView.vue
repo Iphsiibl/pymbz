@@ -1,11 +1,11 @@
 <script setup>
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { loadCatalog, fetchKnowledgePoints } from '@/api/catalog'
-import { fetchPurchaseStatus } from '@/api/me'
+import { loadCatalog } from '@/api/catalog'
+import { fetchStudy } from '@/api/vip'
 import { useAuthStore } from '@/stores/auth'
 import { useRequest } from '@/composables/useRequest'
-import { duration, isActivePurchase } from '@/utils/courses'
+import { duration } from '@/utils/courses'
 import Icon from '@/components/Icon.vue'
 import ChapterList from '@/components/ChapterList.vue'
 import RequestState from '@/components/RequestState.vue'
@@ -16,14 +16,11 @@ const route = useRoute(),
 const id = computed(() => route.params.courseId)
 const storage = computed(() => 'mbz:study:' + auth.studentId + ':' + id.value)
 const { data, loading, error, retry } = useRequest(id, async (courseId) => {
-  const status = await fetchPurchaseStatus(courseId)
-  if (!isActivePurchase(status, courseId)) return null
-  const [course, points] = await Promise.all([
-    loadCatalog(courseId),
-    fetchKnowledgePoints(courseId),
-  ])
+  const { source, lessons } = await fetchStudy(courseId)
+  if (!source) return null
+  const course = await loadCatalog(courseId)
   if (!course) throw new Error('课程不存在')
-  return { course, items: points.items }
+  return { course, items: lessons.items, source }
 })
 const selected = ref('')
 const largeText = ref(false)
@@ -65,7 +62,10 @@ onUnmounted(() => document.removeEventListener('visibilitychange', checkAccess))
       >
     </div>
     <template v-if="data">
-      <h1>{{ data.course.title }}</h1>
+      <div class="line">
+        <h1>{{ data.course.title }}</h1>
+        <RouterLink v-if="data.source === 'vip'" to="/vip" class="text-link">VIP 畅学中</RouterLink>
+      </div>
       <div class="room" :class="{ focused }">
         <div class="stack">
           <article class="panel stack">
@@ -154,7 +154,7 @@ onUnmounted(() => document.removeEventListener('visibilitychange', checkAccess))
       :loading="loading"
       :error="error"
       @retry="retry"
-      empty="当前账号没有这门课程的有效购买记录。"
+      empty="当前账号暂无学习权限，可购买单课或开通 VIP。"
     >
       <RouterLink class="action" :to="{ name: 'course-detail', params: { courseId: id } }"
         >查看课程详情</RouterLink
