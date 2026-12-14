@@ -295,7 +295,6 @@ onUnmounted(() => {
       >
     </div>
     <template v-if="data">
-      <div class="line"><h1>{{ data.course.title }}</h1>
       <div class="line">
         <h1>{{ data.course.title }}</h1>
         <RouterLink v-if="data.source === 'vip'" to="/vip" class="text-link">VIP 畅学中</RouterLink>
