@@ -10,18 +10,19 @@
  * - `GET /me/courses` 课程列表（只列**已购**课程，决策 D-20；空态给「去购课」引导）
  * - `POST /practice/chapter-exam` 出题（出题上下文 = 各视频标题 + 摘要）
  * - `POST /practice/grade` 判分
- * - `GET /me/practice-records?sessionType=chapter_exam` 考试记录
+ * - `GET /practice/history` 和 `GET /practice/{practiceId}` 已提交记录与试卷回顾
  */
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchKnowledgePoints } from '@/api/catalog'
-import { fetchHistory, startChapterExam } from '@/api/practice'
+import { startChapterExam } from '@/api/practice'
 import { fetchMyCourses } from '@/api/me'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import { PAGE_SIZE, useCourseSelection } from '../practice/useCourseSelection.js'
+import PracticeHistory from '../practice/PracticeHistory.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -43,8 +44,6 @@ const {
 const session = ref(null)
 
 const recordsVisible = ref(false)
-const records = ref([])
-const recordsLoading = ref(false)
 
 /** 一门都没购：引导到课程中心购课。 */
 function goBuyCourses() {
@@ -99,24 +98,6 @@ async function startExam() {
 function backToSetup() {
   phase.value = 'setup'
 }
-
-async function openRecords() {
-  recordsVisible.value = true
-  recordsLoading.value = true
-  try {
-    const data = await fetchHistory(studentId.value, 'chapter_exam')
-    records.value = data.sessions || []
-  } catch (error) {
-    if (error?.code == null) ElMessage.error('记录加载失败')
-  } finally {
-    recordsLoading.value = false
-  }
-}
-
-function formatTime(value) {
-  if (!value) return '—'
-  return String(value).replace('T', ' ').slice(0, 16)
-}
 </script>
 
 <template>
@@ -126,7 +107,7 @@ function formatTime(value) {
         <h1 class="exam__title">章节考试</h1>
         <p class="exam__sub">选择课程，一键生成整章考试（20 选择 + 5 论述 + 1 代码 + 1 场景）</p>
       </div>
-      <button class="exam__records" type="button" @click="openRecords">考试记录</button>
+      <button class="exam__records" type="button" @click="recordsVisible = true">考试记录</button>
     </header>
 
     <QuestionSheet
@@ -188,26 +169,23 @@ function formatTime(value) {
         >
           {{ starting ? '出题中…' : '开始考试' }}
         </button>
-        <p class="exam__tip">
-          章节考试每天限 1 次（决策 FR-040），出题上下文取课程下各视频的标题与摘要
-        </p>
+        <div class="exam__notice">
+          <span class="exam__notice__icon" aria-hidden="true">i</span>
+          <div class="exam__notice__body">
+            <p class="exam__notice__main">章节考试每天限 1 次，开始前请确认时间充裕</p>
+            <p class="exam__notice__sub">
+              整章固定出 20 道不定项 + 5 道论述 + 1 道代码 + 1 道场景；出题需调用大模型，请耐心等待
+            </p>
+          </div>
+        </div>
       </div>
     </template>
 
-    <el-drawer v-model="recordsVisible" title="考试记录" size="420px">
-      <p class="drawer__sub">回顾你每次章节考试的成绩与作答</p>
-      <div v-loading="recordsLoading" class="records">
-        <el-empty v-if="!recordsLoading && !records.length" description="还没有考试记录，去开始一次考试吧" />
-        <article v-for="record in records" :key="record.practiceId" class="record">
-          <h3 class="record__title">{{ record.courseTitle || '未命名课程' }}</h3>
-          <p class="record__meta">章节考试 · {{ formatTime(record.submittedAt) }}</p>
-          <p class="record__score">
-            {{ record.totalScore ?? 0 }} / {{ record.fullScore ?? 0 }} 分 · 答对
-            {{ record.correctCount ?? 0 }} 题
-          </p>
-        </article>
-      </div>
-    </el-drawer>
+    <PracticeHistory
+      v-model="recordsVisible"
+      :student-id="studentId"
+      session-type="chapter_exam"
+    />
   </div>
 </template>
 
@@ -339,42 +317,47 @@ function formatTime(value) {
   cursor: not-allowed;
 }
 
-.exam__tip {
-  margin: 0;
-  font-size: 13px;
-  color: var(--mbz-muted);
-  text-align: center;
-}
-
-.drawer__sub {
-  margin: 0 0 18px;
-  font-size: 13px;
-  color: var(--mbz-muted);
-}
-
-.records {
-  min-height: 120px;
-}
-
-.record {
-  border: 1px solid var(--mbz-line);
+.exam__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: min(640px, 100%);
+  box-sizing: border-box;
+  padding: 14px 20px;
+  border: 1px solid #f0d9a8;
   border-radius: var(--mbz-radius-md);
-  padding: 14px 16px;
-  margin-bottom: 12px;
+  background: #fff7e8;
+  text-align: left;
 }
 
-.record__title {
-  margin: 0 0 6px;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--mbz-ink);
-}
-
-.record__meta,
-.record__score {
-  margin: 0;
+.exam__notice__icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border-radius: 50%;
+  background: #e2a23b;
+  color: #fff;
   font-size: 13px;
-  color: var(--mbz-muted);
+  font-weight: 800;
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.exam__notice__main {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #8a5a00;
+}
+
+.exam__notice__sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #a4741c;
 }
 
 @media (max-width: 1100px) {

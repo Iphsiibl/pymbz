@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from contexts.learning_analytics.domain.models import (
     VideoCatalogItem,
     VideoProgressRecord,
 )
+from shared.common.enums import QuestionType
 from shared.infrastructure.db.models import (
     Chapter,
     PracticeAnswer,
@@ -35,6 +37,38 @@ def _extract_stem(content: Any) -> str:
         if isinstance(stem, str):
             return stem
     return ""
+
+
+def _infer_session_max_scores(session_rows: list[Any]) -> dict[str, float | None]:
+    """根据会话总满分与题型组成推导单题满分（供主观题百分制折算）。"""
+    if not session_rows:
+        return {}
+    raw_full = session_rows[0].session_full_score
+    if raw_full is None:
+        return {}
+    full_score = float(raw_full)
+    if full_score <= 0:
+        return {}
+
+    n_total = len(session_rows)
+    if abs(full_score - float(n_total)) < 1e-6:
+        return {row.answer_id: 1.0 for row in session_rows}
+
+    n_essay = sum(1 for row in session_rows if row.question_type is QuestionType.ESSAY)
+    n_scenario = sum(1 for row in session_rows if row.question_type is QuestionType.SCENARIO)
+    n_obj = n_total - n_essay - n_scenario
+    demo_expected = n_obj * 2.0 + n_essay * 10.0 + n_scenario * 15.0
+    if abs(full_score - demo_expected) < 1e-6:
+        mapping: dict[str, float | None] = {}
+        for row in session_rows:
+            if row.question_type is QuestionType.ESSAY:
+                mapping[row.answer_id] = 10.0
+            elif row.question_type is QuestionType.SCENARIO:
+                mapping[row.answer_id] = 15.0
+            else:
+                mapping[row.answer_id] = 2.0
+        return mapping
+    return {}
 
 
 class SqlAlchemyAnalyticsRepository:
@@ -121,6 +155,7 @@ class SqlAlchemyAnalyticsRepository:
         stmt = (
             select(
                 PracticeAnswer.answer_id,
+                PracticeAnswer.practice_id,
                 PracticeAnswer.question_id,
                 PracticeQuestion.question_type,
                 PracticeQuestion.content,
@@ -130,6 +165,8 @@ class SqlAlchemyAnalyticsRepository:
                 PracticeAnswer.answered_at,
                 Video.chapter_id.label("video_chapter_id"),
                 PracticeSession.chapter_id.label("session_chapter_id"),
+                PracticeSession.session_type.label("session_type"),
+                PracticeSession.full_score.label("session_full_score"),
             )
             .join(PracticeQuestion, PracticeQuestion.question_id == PracticeAnswer.question_id)
             .join(PracticeSession, PracticeSession.practice_id == PracticeAnswer.practice_id)
@@ -137,6 +174,12 @@ class SqlAlchemyAnalyticsRepository:
             .where(PracticeAnswer.student_id == student_id)
         )
         rows = self._session.execute(stmt).all()
+        by_session: dict[str, list[Any]] = defaultdict(list)
+        for row in rows:
+            by_session[row.practice_id].append(row)
+        max_score_map: dict[str, float | None] = {}
+        for session_rows in by_session.values():
+            max_score_map.update(_infer_session_max_scores(session_rows))
         return tuple(
             AnswerRecord(
                 answer_id=row.answer_id,
@@ -149,6 +192,8 @@ class SqlAlchemyAnalyticsRepository:
                 session_chapter_id=row.session_chapter_id,
                 question_stem=_extract_stem(row.content),
                 feedback=row.feedback,
+                session_type=row.session_type,
+                max_score=max_score_map.get(row.answer_id),
             )
             for row in rows
         )

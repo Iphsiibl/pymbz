@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from shared.common.enums import QuestionType
+from shared.common.enums import QuestionType, SessionType
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +47,8 @@ class AnswerRecord:
     session_chapter_id: str | None = None
     question_stem: str = ""
     feedback: str | None = None
+    session_type: SessionType | None = None
+    max_score: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,8 @@ class StudentProfile:
     overall_accuracy: float | None
     subjective_avg_score: float | None
     last_active_at: datetime | None
+    practice_accuracy: float | None = None
+    exam_accuracy: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +120,8 @@ class ChapterDiagnosisEvidence:
     unwatched_video_titles: tuple[str, ...] = ()
     trend_direction: str = "insufficient"
     latest_answered_at: datetime | None = None
+    practice_accuracy: float | None = None
+    exam_accuracy: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +135,27 @@ class WeakPoint:
 
 
 @dataclass(frozen=True, slots=True)
+class DimensionStats:
+    """单维度（练习 / 考试 / 综合）的学情统计视图。"""
+
+    answered_count: int
+    correct_count: int
+    accuracy: float | None
+    subjective_avg_score: float | None
+    trend: tuple[TrendPoint, ...] = ()
+    weak_points: tuple[WeakPoint, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AnalyticsBreakdown:
+    """按练习、考试与综合（练习+考试）拆分的学情对比视图。"""
+
+    practice: DimensionStats
+    exam: DimensionStats
+    overall: DimensionStats
+
+
+@dataclass(frozen=True, slots=True)
 class StudentAnalytics:
     """学情看板完整领域视图。"""
 
@@ -136,6 +163,7 @@ class StudentAnalytics:
     profile: StudentProfile
     trend: tuple[TrendPoint, ...]
     weak_points: tuple[WeakPoint, ...]
+    breakdown: AnalyticsBreakdown | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,11 +198,13 @@ class AnalyticsChatReply:
 
 
 __all__ = [
+    "AnalyticsBreakdown",
     "AnalyticsChatContext",
     "AnalyticsChatReply",
     "AnswerRecord",
     "ChapterDiagnosisEvidence",
     "ChatTurn",
+    "DimensionStats",
     "StudentAnalytics",
     "StudentLearningData",
     "StudentProfile",

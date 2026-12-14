@@ -32,6 +32,34 @@ _LEVEL1_ALIASES: dict[str, tuple[str, ...]] = {
     "数据库开发": ("数据库", "MySQL", "SQL", "DBA", "Oracle"),
 }
 
+# 二级分类的口语别名/简称/语义描述。key 是 course.subject_level2 去重后的完整名。
+# 覆盖现有全部二级名；数据新增二级名不在表里时，仍有「反向包含」兜底（见 _level2_candidates）。
+# 别名只用来认二级，不映射一级——一级仍由 _LEVEL1_ALIASES 判定，避免跨方向误判。
+_LEVEL2_ALIASES: dict[str, tuple[str, ...]] = {
+    # 人工智能
+    "机器学习": ("传统机器学习", "经典机器学习", "传统算法"),
+    "大模型算法开发岗": (
+        "算法", "算法开发", "算法岗", "大模型算法", "底层算法", "算法底层",
+        "算法研究", "深入研究", "底层研究", "底层", "搞算法",
+    ),
+    "大模型应用开发岗": (
+        "应用", "应用开发", "应用岗", "大模型应用", "应用落地", "落地",
+        "业务落地", "应用方向", "做应用",
+    ),
+    # 前端开发
+    "JavaScript": ("JS", "js开发", "原生js"),
+    "jquery": ("JQ", "jQuery", "jq开发"),
+    # 后端开发
+    "JavaEE": ("Java EE", "J2EE", "企业级Java", "企业开发"),
+    "Java基础": ("Java SE", "JavaSE", "基础Java", "java基础"),
+    "作业讲解": ("作业", "课后作业"),
+    "实战项目": ("实战", "项目实战", "做项目", "练手项目"),
+    "操作系统与架构设计": ("架构", "操作系统", "系统架构", "底层架构", "系统设计"),
+    "框架技术": ("框架", "Spring", "SpringBoot", "Spring Boot", "SSM", "springboot开发"),
+    # 数据库开发
+    "数据库与JDBC": ("JDBC", "数据库连接", "数据库开发", "jdbc开发"),
+}
+
 # 用户表达"拿不定主意" → 引导找老师（FR-001 :347）
 _UNCERTAIN_WORDS: tuple[str, ...] = (
     "不确定",
@@ -125,18 +153,57 @@ def _match_level1(text: str) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
-def _match_level2(text: str, level1: str | None, tree: CategoryTree) -> tuple[str, str] | None:
-    """返回 (一级, 二级)。长词优先，避免「机器学习」被更短的二级名截断。"""
+def _match_level2(
+    text: str, level1: str | None, tree: CategoryTree
+) -> tuple[str, str] | None:
+    """返回 (一级, 二级)；命中多个不同二级时返回 None 交由上层追问（不瞎猜）。
+
+    匹配分层（先命中即停，保证强信号优先）：
+    1. 完整二级名包含在用户话里——最可靠；
+    2. 语义别名整词命中——覆盖「算法开发」「底层算法研究」这类简称/描述；
+    3. 反向包含：用户话是完整二级名的一段（如「应用」⊂「大模型应用开发岗」）。
+
+    歧义处理（决策 A+B）：
+    - 已定一级：候选收敛到该一级下再匹配（level1 不为空时 candidates 已收敛）；
+    - 仍命中多个**不同**二级 → 返回 None，让状态机追问，不按长度硬猜。
+    """
     candidates = (
         [(level1, option) for option in tree.level2_options(level1)]
         if level1
         else list(tree.all_level2())
     )
-    hits = [(l1, option) for l1, option in candidates if _contains(text, option.casefold())]
-    if not hits:
+
+    # 第 1 层：完整名包含
+    exact = [(l1, option) for l1, option in candidates if _contains(text, option.casefold())]
+    if exact:
+        exact.sort(key=lambda pair: len(pair[1]), reverse=True)
+        # 同一二级被多个一级反查到时保留最长名；不同二级并列则视为歧义
+        if len({option for _, option in exact}) == 1:
+            return exact[0]
         return None
-    hits.sort(key=lambda pair: len(pair[1]), reverse=True)
-    return hits[0]
+
+    # 第 2 层：语义别名整词命中
+    aliased = [
+        (l1, option)
+        for l1, option in candidates
+        if any(_contains(text, alias.casefold()) for alias in _LEVEL2_ALIASES.get(option, ()))
+    ]
+    if aliased:
+        if len({option for _, option in aliased}) == 1:
+            return aliased[0]
+        return None
+
+    # 第 3 层：反向包含（用户话是二级名的一段）。太短的字（如「的」「学」）不算信号。
+    if len(text) < 2:
+        return None
+    reverse = [
+        (l1, option)
+        for l1, option in candidates
+        if _contains(option.casefold(), text) and not _contains(text, option.casefold())
+    ]
+    if len({option for _, option in reverse}) == 1:
+        return reverse[0] if reverse else None
+    return None
 
 
 def _match_faq(text: str) -> IntentKind | None:

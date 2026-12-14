@@ -10,6 +10,11 @@ import { useAuthStore } from '@/stores/auth'
 // 公开页面：首页 / 课程详情 / 对话 / 助教（游客可问）。
 const routes = [
   {
+    path: '/vip',
+    name: 'vip',
+    component: () => import('@/views/vip/VipView.vue'),
+  },
+  {
     path: '/admin/:section(login|courses|questions|leads|conversations)?',
     name: 'admin',
     meta: { layout: 'admin' },
@@ -112,6 +117,7 @@ router.beforeEach((to) => {
 })
 
 const titles = {
+  vip: 'VIP 会员中心',
   admin: '管理控制台',
   home: '首页',
   courses: '课程中心',

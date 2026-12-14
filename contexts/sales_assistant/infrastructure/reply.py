@@ -13,7 +13,9 @@ from __future__ import annotations
 import logging
 import re
 
-from contexts.sales_assistant.domain.ports import ReplyRequest, ReplyResult
+from collections.abc import Iterator
+
+from contexts.sales_assistant.domain.ports import ReplyRequest, ReplyResult, StreamPiece
 from contexts.sales_assistant.domain.value_objects import (
     LEVEL1_CATEGORIES,
     GuidanceAction,
@@ -300,6 +302,46 @@ class LLMReplyComposer:
             logger.warning("话术未通过规则校验，已降级：%s", text[:80])
             return ReplyResult(text=fallback_reply(request), degraded=True)
         return ReplyResult(text=text)
+
+    def compose_stream(self, request: ReplyRequest) -> Iterator[StreamPiece]:
+        """流式话术：逐块推 delta，流结束后跑同一套五道闸门终审。
+
+        设计要点：
+        - 边推边在服务端累积全文；校验必须在全文上做，不能在半句上做；
+        - 校验通过 → 终审块 `final` 等于已推文本，`replaced=False`，前端保持；
+        - 校验不通过 / LLM 中途异常 → `replaced=True` 且 `final` 为兜底文本，
+          前端用兜底替换已显示的违规内容，保证落地文本一定合规（D-11）；
+        - FAQ 场景降级时用命中原文（人工审过）而非通用兜底，与 `compose` 一致。
+        """
+        accumulated: list[str] = []
+        stream_error: LLMUnavailableError | None = None
+        try:
+            # 流式不做多次重试：已推出的 delta 无法撤回，重试会造成文本重复。
+            # 一次调用内失败即整段降级，比拼出一段自相矛盾的话术更安全。
+            for chunk in self._llm.stream(build_prompt(request), system=_SYSTEM_PROMPT):
+                if not chunk:
+                    continue
+                accumulated.append(chunk)
+                yield StreamPiece(delta=chunk)
+        except LLMUnavailableError as exc:
+            stream_error = exc
+
+        text = "".join(accumulated)
+        if stream_error is not None:
+            logger.warning("流式话术生成失败，已降级：%s", stream_error)
+        elif not reply_is_acceptable(text, request):
+            logger.warning("流式话术未通过规则校验，已降级：%s", text[:80])
+        else:
+            yield StreamPiece(final=text)
+            return
+
+        yield StreamPiece(final=self._stream_fallback(request), replaced=True)
+
+    def _stream_fallback(self, request: ReplyRequest) -> str:
+        """流式降级文本：FAQ 用原文，其余用确定性兜底。"""
+        if request.faq_hits:
+            return request.faq_hits[0].answer
+        return fallback_reply(request)
 
     def _generate(self, request: ReplyRequest) -> str:
         """§11.1：`LLMUnavailableError` 重试一次，仍失败则抛给调用方降级。"""

@@ -21,12 +21,14 @@ const otherCovers = new Set([
   2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25, 27, 29, 30, 32,
 ])
 export function cover(course) {
+  // 课程中心接口给 coverUrl，咨询助手 sales 接口给 cover，两者复用同一套封面映射
+  const raw = course.coverUrl || course.cover || ''
   const key = selections.find(([pattern]) => pattern.test(course.title))?.[1]
   if (key) return '/images/' + key + '.webp'
-  const number = course.coverUrl?.match(/^\/covers\/upstream\/c(\d+)-/)?.[1]
+  const number = raw.match(/^\/covers\/upstream\/c(\d+)-/)?.[1]
   if (number && otherCovers.has(Number(number))) return '/images/c' + number + '.webp'
-  if (course.coverUrl === '/covers/ai-ml.jpg') return '/images/ai.webp'
-  return course.coverUrl || '/images/desk.webp'
+  if (raw === '/covers/ai-ml.jpg') return '/images/ai.webp'
+  return raw || '/images/desk.webp'
 }
 export function duration(seconds) {
   if (!seconds) return ''

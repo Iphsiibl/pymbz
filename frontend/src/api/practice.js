@@ -4,17 +4,13 @@
  * 契约见 docs/契约/API契约.md §2.6 ~ §2.11。注意决策 D-03：路径是 generate / grade，
  * 不是规划文档里的 start / submit。
  *
- * 两处**后端尚未实现**的契约接口，用平台上下文（组长维护）的只读接口顶上，
- * 字段已经归一到页面要用的形状：
- * - §2.6 `GET /practice/available-videos` → `GET /catalog/courses/{id}/knowledge-points`
- * - §2.10 `GET /practice/history`         → `GET /me/practice-records`
+ * 可选知识点来自课程目录，历史列表与试卷详情使用练习领域的只读接口。
  *
  * 登录令牌由 `src/api/http.js` 的请求拦截器统一带上（决策 D-19），这里不再自己拼 header。
  */
 import http from './http'
 
 import { fetchKnowledgePoints } from './catalog'
-import { fetchPracticeRecords } from './me'
 
 /** 出题 / 判分要走真实 LLM，比默认 30 秒长，单独放宽超时。 */
 const GENERATE_TIMEOUT = 180000
@@ -65,8 +61,7 @@ export async function startChapterExam(payload) {
  * @returns {Promise<{sessions: Array}>}
  */
 export async function fetchHistory(studentId, sessionType) {
-  const data = await fetchPracticeRecords({ studentId, sessionType })
-  return { sessions: data?.sessions || [] }
+  return http.get('/practice/history', { params: { studentId, sessionType } })
 }
 
 /**
@@ -74,5 +69,5 @@ export async function fetchHistory(studentId, sessionType) {
  * @param {string} practiceId
  */
 export async function fetchPracticeDetail(practiceId) {
-  return http.get(`/practice/${practiceId}`)
+  return http.get(`/practice/${encodeURIComponent(practiceId)}`)
 }

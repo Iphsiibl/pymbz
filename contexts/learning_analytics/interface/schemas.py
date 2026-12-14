@@ -8,7 +8,9 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from contexts.learning_analytics.domain.models import (
+    AnalyticsBreakdown,
     AnalyticsChatReply,
+    DimensionStats,
     StudentAnalytics,
 )
 from shared.common.util.date_util import iso, to_cn
@@ -18,6 +20,8 @@ class StudentProfileResponse(BaseModel):
     purchasedCourseCount: int
     completedVideoCount: int
     totalVideoCount: int
+    practiceAccuracy: float | None = None
+    examAccuracy: float | None = None
     overallAccuracy: float | None
     subjectiveAvgScore: float | None
     lastActiveAt: str | None
@@ -37,11 +41,27 @@ class WeakPointResponse(BaseModel):
     advice: str
 
 
+class DimensionStatsResponse(BaseModel):
+    answeredCount: int
+    correctCount: int
+    accuracy: float | None
+    subjectiveAvgScore: float | None
+    trend: list[TrendPointResponse]
+    weakPoints: list[WeakPointResponse]
+
+
+class AnalyticsBreakdownResponse(BaseModel):
+    practice: DimensionStatsResponse
+    exam: DimensionStatsResponse
+    overall: DimensionStatsResponse
+
+
 class StudentAnalyticsResponse(BaseModel):
     studentId: str
     profile: StudentProfileResponse
     trend: list[TrendPointResponse]
     weakPoints: list[WeakPointResponse]
+    breakdown: AnalyticsBreakdownResponse | None = None
 
 
 class AnalyticsAgentRequest(BaseModel):
@@ -60,8 +80,43 @@ class AnalyticsAgentResponse(BaseModel):
     analytics: StudentAnalyticsResponse | None = None
 
 
+def _to_dimension_stats_response(stats: DimensionStats) -> DimensionStatsResponse:
+    return DimensionStatsResponse(
+        answeredCount=stats.answered_count,
+        correctCount=stats.correct_count,
+        accuracy=stats.accuracy,
+        subjectiveAvgScore=stats.subjective_avg_score,
+        trend=[
+            TrendPointResponse(
+                chapterId=point.chapter_id,
+                chapterTitle=point.chapter_title,
+                date=point.date,
+                accuracy=point.accuracy,
+            )
+            for point in stats.trend
+        ],
+        weakPoints=[
+            WeakPointResponse(
+                chapterId=item.chapter_id,
+                chapterTitle=item.chapter_title,
+                accuracy=item.accuracy,
+                advice=item.advice,
+            )
+            for item in stats.weak_points
+        ],
+    )
+
+
+def _to_breakdown_response(breakdown: AnalyticsBreakdown) -> AnalyticsBreakdownResponse:
+    return AnalyticsBreakdownResponse(
+        practice=_to_dimension_stats_response(breakdown.practice),
+        exam=_to_dimension_stats_response(breakdown.exam),
+        overall=_to_dimension_stats_response(breakdown.overall),
+    )
+
+
 def to_analytics_response(analytics: StudentAnalytics) -> StudentAnalyticsResponse:
-    """将领域对象转换为 API 契约响应体（naive UTC -> 北京时间 +08:00）。"""
+    """将领域对象转换为 API 响应体（时间输出带 +08:00 偏移）。"""
     profile = analytics.profile
     last_active_at = iso(to_cn(profile.last_active_at)) if profile.last_active_at else None
     return StudentAnalyticsResponse(
@@ -70,6 +125,8 @@ def to_analytics_response(analytics: StudentAnalytics) -> StudentAnalyticsRespon
             purchasedCourseCount=profile.purchased_course_count,
             completedVideoCount=profile.completed_video_count,
             totalVideoCount=profile.total_video_count,
+            practiceAccuracy=profile.practice_accuracy,
+            examAccuracy=profile.exam_accuracy,
             overallAccuracy=profile.overall_accuracy,
             subjectiveAvgScore=profile.subjective_avg_score,
             lastActiveAt=last_active_at,
@@ -92,6 +149,11 @@ def to_analytics_response(analytics: StudentAnalytics) -> StudentAnalyticsRespon
             )
             for item in analytics.weak_points
         ],
+        breakdown=(
+            _to_breakdown_response(analytics.breakdown)
+            if analytics.breakdown is not None
+            else None
+        ),
     )
 
 
@@ -112,6 +174,8 @@ def to_agent_reply_response(result: AnalyticsChatReply) -> AnalyticsAgentRespons
 __all__ = [
     "AnalyticsAgentRequest",
     "AnalyticsAgentResponse",
+    "AnalyticsBreakdownResponse",
+    "DimensionStatsResponse",
     "StudentAnalyticsResponse",
     "StudentProfileResponse",
     "TrendPointResponse",

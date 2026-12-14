@@ -54,7 +54,7 @@ function logout() {
       <section class="panel stack">
         <div>
           <h2>{{ data.displayName || '码帮智学员' }}</h2>
-          <p class="muted">{{ data.vipLevel ? 'VIP ' + data.vipLevel : '普通学员' }}</p>
+          <RouterLink class="text-link" to="/vip">{{ data.vipLevel ? 'VIP 会员 · 管理订阅' : '普通学员 · 开通 VIP' }} →</RouterLink>
         </div>
         <dl>
           <template

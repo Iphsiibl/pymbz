@@ -10,7 +10,7 @@
  * - `GET /catalog/courses/{id}/knowledge-points` 该课程的知识点（= 本地 video）
  * - `POST /practice/generate` 出题（后端自己从 video.content_md 读课件）
  * - `POST /practice/grade` 判分
- * - `GET /me/practice-records` 练习记录
+ * - `GET /practice/history` 和 `GET /practice/{practiceId}` 已提交记录与试卷回顾
  *
  * 时长准入按决策 D-01：**前端按 45–120 分钟校验，后端不校验**。
  */
@@ -18,19 +18,23 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
-import { fetchAvailableVideos, fetchHistory, generatePractice } from '@/api/practice'
+import { fetchAvailableVideos, generatePractice } from '@/api/practice'
 import { fetchMyCourses } from '@/api/me'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import { PAGE_SIZE, useCourseSelection, usePracticePoints } from './useCourseSelection.js'
+import PracticeHistory from './PracticeHistory.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
 
-/** 决策 D-01：练习时长准入区间（分钟）。 */
+/** 决策 D-01：练习时长准入区间（分钟），前端校验、后端不校验。 */
 const MIN_MINUTES = 45
 const MAX_MINUTES = 120
+
+/** 时长进度条刻度上限（分钟）：覆盖上限 120 再留余量，保证达标窗口可见。 */
+const BAR_MAX_MINUTES = 180
 
 const auth = useAuthStore()
 
@@ -55,8 +59,6 @@ const {
 const session = ref(null)
 
 const recordsVisible = ref(false)
-const records = ref([])
-const recordsLoading = ref(false)
 
 /** 选中的知识点总时长（分钟）。 */
 const selectedMinutes = computed(() => {
@@ -74,14 +76,41 @@ const durationOk = computed(
   () => selectedMinutes.value >= MIN_MINUTES && selectedMinutes.value <= MAX_MINUTES,
 )
 
-/** 步骤二的提示文案：不足 / 超出时给红色提示，达标后给中性说明。 */
-const durationHint = computed(() => {
-  if (!selectedCount.value) return '请至少选择 1 个知识点'
-  const text = `已选 ${selectedCount.value} 个知识点，总时长约 ${selectedMinutes.value} 分钟`
-  if (selectedMinutes.value < MIN_MINUTES) return `${text}（需 ${MIN_MINUTES}~${MAX_MINUTES} 分钟）`
-  if (selectedMinutes.value > MAX_MINUTES) return `${text}（需 ${MIN_MINUTES}~${MAX_MINUTES} 分钟）`
-  return text
+/**
+ * 知识点标题展示前剥掉自带序号前缀（「1、」「1.1 」「1. 」等），
+ * 避免和列表序号叠成「1、 1、」。仅用于展示；出题上下文仍传原始标题。
+ */
+function displayTitle(title) {
+  return String(title || '').replace(/^\s*\d+\s*(?:[、，,]|\.\d+|\.(?!\d))\s*/, '')
+}
+
+/** 时长状态：empty 未勾选 / low 不足 / ok 达标 / high 超出，驱动提示条配色。 */
+const durationState = computed(() => {
+  if (!selectedCount.value) return 'empty'
+  if (selectedMinutes.value < MIN_MINUTES) return 'low'
+  if (selectedMinutes.value > MAX_MINUTES) return 'high'
+  return 'ok'
 })
+
+/** 步骤二的提示文案：常驻展示已选时长与达标差距，配合右侧固定区间标签。 */
+const durationHint = computed(() => {
+  if (!selectedCount.value) return '尚未勾选知识点，在上方点选要练习的视频'
+  const text = `已选 ${selectedCount.value} 个知识点 · 总时长约 ${selectedMinutes.value} 分钟`
+  if (selectedMinutes.value < MIN_MINUTES) {
+    return `${text}，未达 ${MIN_MINUTES} 分钟，还差 ${MIN_MINUTES - selectedMinutes.value} 分钟`
+  }
+  if (selectedMinutes.value > MAX_MINUTES) {
+    return `${text}，超出 ${MAX_MINUTES} 分钟上限 ${selectedMinutes.value - MAX_MINUTES} 分钟`
+  }
+  return `${text}，已满足出题要求`
+})
+
+/** 进度条几何：填充 = 已选时长，高亮窗口 = 45–120 达标区间。 */
+const durationBar = computed(() => ({
+  fill: (Math.min(selectedMinutes.value, BAR_MAX_MINUTES) / BAR_MAX_MINUTES) * 100,
+  windowLeft: (MIN_MINUTES / BAR_MAX_MINUTES) * 100,
+  windowWidth: ((MAX_MINUTES - MIN_MINUTES) / BAR_MAX_MINUTES) * 100,
+}))
 
 const canGenerate = computed(
   () => Boolean(selectedCourse.value) && selectedCount.value > 0 && durationOk.value && !generating.value,
@@ -136,24 +165,6 @@ async function generate() {
 function backToSetup() {
   phase.value = 'setup'
 }
-
-async function openRecords() {
-  recordsVisible.value = true
-  recordsLoading.value = true
-  try {
-    const data = await fetchHistory(studentId.value, 'practice')
-    records.value = data.sessions || []
-  } catch (error) {
-    if (error?.code == null) ElMessage.error('记录加载失败')
-  } finally {
-    recordsLoading.value = false
-  }
-}
-
-function formatTime(value) {
-  if (!value) return '—'
-  return String(value).replace('T', ' ').slice(0, 16)
-}
 </script>
 
 <template>
@@ -163,7 +174,7 @@ function formatTime(value) {
         <h1 class="practice__title">开始练习</h1>
         <p class="practice__sub">选择课程和知识点，一键生成练习题</p>
       </div>
-      <button class="practice__records" type="button" @click="openRecords">练习记录</button>
+      <button class="practice__records" type="button" @click="recordsVisible = true">练习记录</button>
     </header>
 
     <QuestionSheet
@@ -248,12 +259,22 @@ function formatTime(value) {
               :disabled="generating"
               @click="togglePoint(point)"
             >
-              {{ index + 1 }}、{{ point.title }}
+              {{ index + 1 }}、{{ displayTitle(point.title) }}
             </button>
           </div>
-          <p class="hint" :class="{ 'hint--warn': selectedCount > 0 && !durationOk }">
-            {{ durationHint }}
-          </p>
+          <div class="duration" :class="`duration--${durationState}`">
+            <div class="duration__row">
+              <span class="duration__text">{{ durationHint }}</span>
+              <span class="duration__range">允许区间 {{ MIN_MINUTES }}~{{ MAX_MINUTES }} 分钟</span>
+            </div>
+            <div class="duration__bar">
+              <span
+                class="duration__window"
+                :style="{ left: durationBar.windowLeft + '%', width: durationBar.windowWidth + '%' }"
+              />
+              <span class="duration__fill" :style="{ width: durationBar.fill + '%' }" />
+            </div>
+          </div>
         </template>
       </section>
 
@@ -265,23 +286,11 @@ function formatTime(value) {
     </template>
 
     <!-- 练习记录 -->
-    <el-drawer v-model="recordsVisible" title="练习记录" size="420px">
-      <p class="drawer__sub">回顾你每次练习的成绩与作答</p>
-      <div v-loading="recordsLoading" class="records">
-        <el-empty v-if="!recordsLoading && !records.length" description="还没有练习记录，去开始一次练习吧" />
-        <article v-for="record in records" :key="record.practiceId" class="record">
-          <h3 class="record__title">{{ record.courseTitle || '未命名课程' }}</h3>
-          <p class="record__meta">
-            {{ record.sessionType === 'chapter_exam' ? '章节考试' : '自主练习' }} ·
-            {{ formatTime(record.submittedAt) }}
-          </p>
-          <p class="record__score">
-            {{ record.totalScore ?? 0 }} / {{ record.fullScore ?? 0 }} 分 · 答对
-            {{ record.correctCount ?? 0 }} 题
-          </p>
-        </article>
-      </div>
-    </el-drawer>
+    <PracticeHistory
+      v-model="recordsVisible"
+      :student-id="studentId"
+      session-type="practice"
+    />
   </div>
 </template>
 
@@ -432,9 +441,89 @@ function formatTime(value) {
   color: var(--mbz-muted);
 }
 
-.hint--warn {
-  color: #b34a4a;
+/* ---------------- 时长提示条（决策 D-01：45–120 分钟常驻可见） ---------------- */
+
+.duration {
+  display: grid;
+  gap: 10px;
+  margin: 0 24px 22px;
+  padding: 14px 18px;
+  border: 1px solid transparent;
+  border-radius: var(--mbz-radius-md);
 }
+
+.duration--empty {
+  background: #f5f6fa;
+  color: var(--mbz-muted);
+}
+
+.duration--low {
+  background: #fff7e8;
+  border-color: #f0d9a8;
+  color: #8a5a00;
+}
+
+.duration--ok {
+  background: #e9f7ef;
+  border-color: #bfe4cd;
+  color: #1e7a4f;
+}
+
+.duration--high {
+  background: #fdeeee;
+  border-color: #f0c4c0;
+  color: #a83a31;
+}
+
+.duration__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+
+.duration__text {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.duration__range {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.duration__bar {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(28, 32, 44, 0.08);
+  overflow: hidden;
+}
+
+.duration__window {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: rgba(28, 32, 44, 0.1);
+}
+
+.duration__fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.duration--empty .duration__fill { background: #c9ced9; }
+.duration--low .duration__fill { background: #e2a23b; }
+.duration--ok .duration__fill { background: #2e9e6b; }
+.duration--high .duration__fill { background: #d05a4e; }
 
 .hint--empty {
   padding: 40px 24px;
@@ -466,39 +555,6 @@ function formatTime(value) {
   background: #b9d3d0;
   color: #fff;
   cursor: not-allowed;
-}
-
-/* ---------------- 记录抽屉 ---------------- */
-
-.drawer__sub {
-  margin: 0 0 18px;
-  font-size: 13px;
-  color: var(--mbz-muted);
-}
-
-.records {
-  min-height: 120px;
-}
-
-.record {
-  border: 1px solid var(--mbz-line);
-  border-radius: var(--mbz-radius-md);
-  padding: 14px 16px;
-  margin-bottom: 12px;
-}
-
-.record__title {
-  margin: 0 0 6px;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--mbz-ink);
-}
-
-.record__meta,
-.record__score {
-  margin: 0;
-  font-size: 13px;
-  color: var(--mbz-muted);
 }
 
 @media (max-width: 1100px) {
@@ -533,6 +589,11 @@ function formatTime(value) {
   .hint {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .duration {
+    margin-left: 16px;
+    margin-right: 16px;
   }
 }
 
