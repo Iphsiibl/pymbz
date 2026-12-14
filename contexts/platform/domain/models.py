@@ -491,3 +491,96 @@ class LoginSession:
             "user": self.student.to_api(),
             "expiresIn": self.expires_in,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class VideoProgress:
+    """单个视频的我的观看进度（假视频占位联调，2026-12-14 组长批准）。
+
+    口径与 `student_video_progress` 新三列一致：position = 播放器当前
+    播放位置；total = 累计观看秒数（去重累加）；`completed` 是便捷字段
+    （= `completed_at` 非空，章节考试 / 学情分析同口径）。
+    """
+
+    video_id: str
+    position_seconds: int | None = None
+    total_watch_seconds: int = 0
+    last_watched_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    @property
+    def completed(self) -> bool:
+        return self.completed_at is not None
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "videoId": self.video_id,
+            "positionSeconds": self.position_seconds,
+            "totalWatchSeconds": self.total_watch_seconds,
+            "lastWatchedAt": _iso_cn(self.last_watched_at),
+            "completedAt": _iso_cn(self.completed_at),
+            "completed": self.completed,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CourseVideoItem:
+    """视频目录里的一节课（标题 / 时长 / 摘要来自 `video` 表，进度来自观看记录）。
+
+    `summary` 与知识点列表同源（契约 §2.13）：章节考试用它出题，
+    前端不必再为同一门课发两次请求。
+
+    `watched_percent` / `exam_ready` 是**出题资格口径**（`watch_rules`）：
+    观看不足 80% 的视频不给出题和考试，前端据此给「去观看」引导。
+    """
+
+    video_id: str
+    title: str
+    duration_seconds: int = 0
+    summary: str | None = None
+    watched_percent: int = 0
+    exam_ready: bool = False
+    progress: VideoProgress | None = None
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "videoId": self.video_id,
+            "title": self.title,
+            "durationSeconds": self.duration_seconds,
+            "summary": self.summary,
+            "watchedPercent": self.watched_percent,
+            "examReady": self.exam_ready,
+            "progress": self.progress.to_api() if self.progress else None,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CourseVideoChapter:
+    """视频目录的一个章节（标题即课程章节名，前端假视频标题与它一致）。"""
+
+    chapter_id: str
+    chapter_title: str
+    videos: tuple[CourseVideoItem, ...] = ()
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "chapterId": self.chapter_id,
+            "chapterTitle": self.chapter_title,
+            "videos": [video.to_api() for video in self.videos],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CourseVideoOutline:
+    """一门课的视频目录 + 我的观看进度（**仅已购学员可见**，路由层鉴权）。"""
+
+    course_id: str
+    course_title: str
+    chapters: tuple[CourseVideoChapter, ...] = ()
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "courseId": self.course_id,
+            "courseTitle": self.course_title,
+            "chapters": [chapter.to_api() for chapter in self.chapters],
+        }

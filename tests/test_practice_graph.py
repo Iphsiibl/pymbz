@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
-from contexts.self_practice.application.graph import PracticeGraph, _lock_for
+from contexts.self_practice.application.graph import PracticeGraph, _daily_limit, _lock_for
 from contexts.self_practice.domain.ports import GradeResult, Question
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
@@ -58,17 +58,21 @@ def repo(session: Session) -> PracticeRepository:
 
 
 def _graph(
-    repo: PracticeRepository, *, questions: list[dict[str, Any]], grader: Any | None = None
-) -> tuple[PracticeGraph, Any]:
+    repo: PracticeRepository,
+    *,
+    questions: list[dict[str, Any]],
+    grader: Any | None = None,
+    sanitizer: Any | None = None,
+) -> PracticeGraph:
     generator = LLMQuestionGenerator(llm=FakeLLMAdapter(default_json={"questions": questions}))
     actual_grader = grader or LLMAnswerGrader(llm=FakeLLMAdapter())
-    graph = PracticeGraph(
+    return PracticeGraph(
         repository=repo,
         generator=generator,
         grader=actual_grader,
         checkpointer=SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False)),
+        sanitizer=sanitizer,
     )
-    return graph
 
 
 def _indefinite_item() -> dict[str, Any]:
@@ -337,6 +341,65 @@ def test_save_answers_is_idempotent(repo: PracticeRepository, session: Session) 
         .where(PracticeAnswer.practice_id == "pr_idem")
     )
     assert count == 1
+
+
+def test_sanitizer_is_used_before_generation(repo: PracticeRepository) -> None:
+    """挂了改写器时，出题 Prompt 里应该是改写后的课件。"""
+
+    class _RewritingSanitizer:
+        def sanitize(self, *, text: str) -> str:
+            return text + "\n\n【已校对：过拟合指训练集好测试集差】"
+
+    graph = _graph(repo, questions=[_indefinite_item()], sanitizer=_RewritingSanitizer())
+    graph.invoke_generate(
+        {
+            "student_id": "stu_1",
+            "session_type": SessionType.PRACTICE,
+            "video_ids": ["v1"],
+        },
+        thread_id="pr_sanitize",
+    )
+    prompt = graph._generator._llm.calls[0].prompt  # noqa: SLF001 验证改写内容进入 Prompt
+    assert "已校对" in prompt
+
+
+def test_sanitizer_is_optional(repo: PracticeRepository) -> None:
+    """不传改写器时流程照常（默认关闭也能出题）。"""
+    graph = _graph(repo, questions=[_indefinite_item()])
+    out = graph.invoke_generate(
+        {
+            "student_id": "stu_1",
+            "session_type": SessionType.PRACTICE,
+            "video_ids": ["v1"],
+        },
+        thread_id="pr_no_sanitize",
+    )
+    assert out["__interrupt__"][0].value["questions"]
+
+
+def test_daily_limit_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未配置时保持 FR-040 口径：练习 2 次 / 考试 1 次。"""
+    monkeypatch.delenv("PRACTICE_DAILY_LIMIT", raising=False)
+    monkeypatch.delenv("EXAM_DAILY_LIMIT", raising=False)
+    assert _daily_limit(SessionType.PRACTICE) == 2
+    assert _daily_limit(SessionType.CHAPTER_EXAM) == 1
+
+
+def test_daily_limit_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """联调期可用环境变量放宽限额。"""
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", "5")
+    monkeypatch.setenv("EXAM_DAILY_LIMIT", "3")
+    assert _daily_limit(SessionType.PRACTICE) == 5
+    assert _daily_limit(SessionType.CHAPTER_EXAM) == 3
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-1", " "])
+def test_daily_limit_falls_back_on_invalid(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """非法或非正数回退默认值，避免误配把练习彻底禁用。"""
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", raw)
+    assert _daily_limit(SessionType.PRACTICE) == 2
 
 
 def test_grade_rejected_while_grading(repo: PracticeRepository) -> None:

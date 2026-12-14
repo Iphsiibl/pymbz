@@ -227,3 +227,59 @@ def test_chat_degrades_to_fallback_when_llm_output_is_unusable(api: Api) -> None
     assert "机器学习入门" in data["reply"]
     assert "课时" not in data["reply"]
     assert "价格" not in data["reply"]
+
+
+# ---------------------------------------------------------------- 流式对话 SSE 路由
+STREAM_URL = "/api/v1/sales/chat/stream"
+
+
+def _parse_sse(text: str) -> list[tuple[str, dict]]:
+    """把 SSE 响应文本解析成 (event, data) 列表。"""
+    events = []
+    for frame in text.strip().split("\n\n"):
+        name, data = "", ""
+        for line in frame.splitlines():
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:"):
+                import json as _json
+
+                data = _json.loads(line[5:].strip())
+        if name:
+            events.append((name, data))
+    return events
+
+
+def test_chat_stream_emits_delta_and_done(api: Api) -> None:
+    """SSE 路由：逐块 delta + 末尾 done，事件帧格式正确。"""
+    text = "人工智能方向的机器学习有《机器学习入门》，讲监督学习与模型评估，可以留个联系方式详聊。"
+    api.app.dependency_overrides[get_composer] = lambda: LLMReplyComposer(
+        FakeLLMAdapter(responses=[text])
+    )
+    resp = api.client.post(
+        STREAM_URL, json={"conversationId": "conv_stream_1", "message": "机器学习"}
+    )
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse(resp.text)
+    names = [name for name, _ in events]
+    assert "delta" in names and names[-1] == "done"
+    streamed = "".join(data["text"] for name, data in events if name == "delta")
+    assert streamed == text
+    assert events[-1][1]["reply"] == text
+    assert "courses" in events[-1][1]
+
+
+def test_chat_stream_replace_when_llm_unusable(api: Api) -> None:
+    """LLM 不可用（默认返回 '{}'）→ replace 事件覆盖，done.reply 为合规兜底。"""
+    resp = api.client.post(
+        STREAM_URL, json={"conversationId": "conv_stream_2", "message": "机器学习"}
+    )
+
+    events = _parse_sse(resp.text)
+    names = [name for name, _ in events]
+    assert "replace" in names and names[-1] == "done"
+    done = events[-1][1]
+    assert "课时" not in done["reply"]
+    assert "机器学习入门" in done["reply"]

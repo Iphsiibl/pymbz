@@ -3,7 +3,9 @@
 - 课程列表：分类（一级 / 二级）+ 关键词搜索 + 分页；
 - 分类导航：给首页的分类胶囊；
 - 学员登录：手机号 + 口令（bcrypt 校验）并签发 JWT（决策 D-19）；
-- 我的课程 / 个人中心：按当前登录学员读本地学习数据（只读本地表）。
+- 我的课程 / 个人中心：按当前登录学员读本地学习数据（只读本地表）；
+- 假视频观看进度（2026-12-14 组长批准）：视频目录 + 进度上报，
+  写 `student_video_progress`，学情分析 / 章节考试 / 我的课程读取即联动。
 
 用例只做编排与边界归一（页码 / 每页条数 / 关键词空白），
 真正的查询在 infrastructure 的端口实现里。
@@ -12,6 +14,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contexts.platform.domain.membership import study_source
 
 from contexts.platform.domain.models import (
     DEMO_STUDENT_DISPLAY_NAME,
@@ -21,11 +24,15 @@ from contexts.platform.domain.models import (
     CourseKnowledge,
     CoursePage,
     CoursePurchase,
+    CourseVideoChapter,
+    CourseVideoItem,
+    CourseVideoOutline,
     DemoAccountHint,
     LoginSession,
     MyCoursePage,
     PracticeRecord,
     ProfileSummary,
+    VideoProgress,
 )
 from contexts.platform.domain.ports import (
     AuthTokenPort,
@@ -34,6 +41,7 @@ from contexts.platform.domain.ports import (
     LearningRepositoryPort,
     StudentAccountPort,
 )
+from contexts.platform.domain.watch_rules import is_exam_ready, watched_percent
 from shared.common.exception.codes import ErrorCode
 from shared.common.exception.exceptions import (
     AuthAccountDisabledError,
@@ -371,3 +379,111 @@ class GetMyProfileUseCase:
             updated_at=account.updated_at,
             snapshot=snapshot,
         )
+
+class ListCourseVideosUseCase:
+    """某门课的视频目录 + 我的观看进度（单课或有效 VIP）。
+
+    - 无学习权限 → `NotFoundError`（404 / `70007 PURCHASE_NOT_FOUND`），
+      与退课接口同一错误码，前端按"无权限看这门课"处理；
+    - 章节结构与标题直接复用课程目录（`CourseCatalogPort.list_knowledge_points`），
+      保证假视频的章节标题与课程完全一致；
+    - 每节课带我的观看进度（没有记录就是 `None`，前端按"从未观看"渲染）。
+    """
+
+    def __init__(
+        self,
+        catalog: CourseCatalogPort,
+        learning: LearningRepositoryPort,
+        purchases: CoursePurchasePort,
+    ) -> None:
+        self._catalog = catalog
+        self._learning = learning
+        self._purchases = purchases
+
+    def execute(self, *, student_id: str, course_id: str) -> CourseVideoOutline:
+        cleaned_course_id = (course_id or "").strip()
+        if not study_source(self._purchases, student_id, cleaned_course_id):
+            raise NotFoundError(
+                "该课程没有有效的学习权限", code=ErrorCode.PURCHASE_NOT_FOUND
+            )
+
+        knowledge = self._catalog.list_knowledge_points(course_id=cleaned_course_id)
+        progress_map = self._learning.list_video_progress(
+            student_id=student_id, course_id=cleaned_course_id
+        )
+
+        chapters: dict[str, list[CourseVideoItem]] = {}
+        titles: dict[str, str] = {}
+        for point in knowledge.items:
+            key = point.chapter_id or ""
+            titles.setdefault(key, point.chapter_title or "课程内容")
+            progress = progress_map.get(point.video_id)
+            chapters.setdefault(key, []).append(
+                CourseVideoItem(
+                    video_id=point.video_id,
+                    title=point.title,
+                    duration_seconds=point.duration_seconds,
+                    summary=point.summary,
+                    watched_percent=watched_percent(progress, point.duration_seconds),
+                    exam_ready=is_exam_ready(progress, point.duration_seconds),
+                    progress=progress,
+                )
+            )
+        return CourseVideoOutline(
+            course_id=knowledge.course_id,
+            course_title=knowledge.course_title,
+            chapters=tuple(
+                CourseVideoChapter(key, titles[key], tuple(items))
+                for key, items in chapters.items()
+            ),
+        )
+
+
+class SaveVideoProgressUseCase:
+    """上报一次观看进度（**写 `student_video_progress`**，三方联动）。
+
+    - 视频不存在 → `NotFoundError`（404 / `70009 VIDEO_NOT_FOUND`）；
+    - 无学习权限 → `NotFoundError`（404 / `70007 PURCHASE_NOT_FOUND`）；
+    - 参数边界在仓储里收敛（position 截到时长、delta 不为负）；
+    - 学员 id 由路由层从令牌传入（决策 D-19），请求里传什么都不算数。
+    """
+
+    MAX_WATCH_DELTA_SECONDS = 6 * 3600  # 单次上报的累计增量上限，防脏数据
+
+    def __init__(
+        self,
+        learning: LearningRepositoryPort,
+        purchases: CoursePurchasePort,
+    ) -> None:
+        self._learning = learning
+        self._purchases = purchases
+
+    def execute(
+        self,
+        *,
+        student_id: str,
+        video_id: str,
+        position_seconds: int,
+        watched_delta_seconds: int = 0,
+        completed: bool = False,
+    ) -> VideoProgress:
+        cleaned_video_id = (video_id or "").strip()
+        # 先校验归属与学习权限，再落进度行。
+        course_id = self._learning.course_id_of_video(cleaned_video_id)
+        if course_id is None:
+            raise NotFoundError("视频不存在", code=ErrorCode.VIDEO_NOT_FOUND)
+        if not study_source(self._purchases, student_id, course_id):
+            raise NotFoundError(
+                "该课程没有有效的学习权限", code=ErrorCode.PURCHASE_NOT_FOUND
+            )
+        outcome = self._learning.save_video_progress(
+            student_id=student_id,
+            video_id=cleaned_video_id,
+            position_seconds=position_seconds,
+            watched_delta_seconds=max(0, watched_delta_seconds),
+            completed=completed,
+        )
+        if outcome is None:
+            # 并发兜底：校验时视频还在，写入时没了
+            raise NotFoundError("视频不存在", code=ErrorCode.VIDEO_NOT_FOUND)
+        return outcome

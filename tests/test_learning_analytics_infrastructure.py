@@ -208,8 +208,10 @@ def test_repository_reads_all_three_chapter_cases_and_course_videos(session: Ses
     answers_by_id = {a.answer_id: a for a in data.answer_records}
     assert answers_by_id["a_vid"].video_chapter_id == "chap_001"
     assert answers_by_id["a_vid"].question_stem == "题1"
+    assert answers_by_id["a_vid"].session_type == SessionType.PRACTICE
     assert answers_by_id["a_exam"].session_chapter_id == "chap_002"
     assert answers_by_id["a_exam"].feedback == "缺少正则化对比"
+    assert answers_by_id["a_exam"].session_type == SessionType.CHAPTER_EXAM
     assert answers_by_id["a_orphan"].question_stem == ""
     assert data.chapter_titles == {
         "chap_001": "第 1 章 机器学习基础",
@@ -431,12 +433,17 @@ def test_shared_memory_adapter_appends_and_slices_history() -> None:
     assert isinstance(adapter, ConversationMemoryPort)
     assert adapter.get_history("conv_1") == []
 
-    for i in range(4):
+    for i in range(6):
         adapter.append_turn("conv_1", user_message=f"问{i}", assistant_reply=f"答{i}")
 
+    default_window = adapter.get_history("conv_1")
+    assert len(default_window) == 10
+    assert (default_window[0].role, default_window[0].content) == ("user", "问1")
+    assert (default_window[-1].role, default_window[-1].content) == ("assistant", "答5")
+
     recent = adapter.get_history("conv_1", limit=2)
-    assert [(t.role, t.content) for t in recent] == [("user", "问3"), ("assistant", "答3")]
-    assert len(adapter.get_history("conv_1", limit=0)) == 8
+    assert [(t.role, t.content) for t in recent] == [("user", "问5"), ("assistant", "答5")]
+    assert len(adapter.get_history("conv_1", limit=0)) == 12
 
 
 def test_chat_agent_tool_call_cache_and_multi_turn_history() -> None:

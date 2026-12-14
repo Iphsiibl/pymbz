@@ -4,10 +4,13 @@ import { useRouter } from 'vue-router'
 import { fetchMyProfile, fetchStudentAnalytics } from '@/api/me'
 import { useRequest } from '@/composables/useRequest'
 import { useAuthStore } from '@/stores/auth'
+import { useAvatarStore } from '@/stores/avatar'
+import AvatarPicker from './AvatarPicker.vue'
 import StudyLinks from '@/components/StudyLinks.vue'
 import RequestState from '@/components/RequestState.vue'
 const router = useRouter(),
   auth = useAuthStore()
+const badge = useAvatarStore()
 const { data, loading, error, retry } = useRequest(
   () => auth.studentId,
   () => fetchMyProfile(),
@@ -30,6 +33,7 @@ async function verify() {
   try {
     const profile = await fetchMyProfile()
     data.value = profile
+    badge.refresh()
     message.value = '登录状态正常'
     refreshStats()
   } catch {
@@ -52,10 +56,10 @@ function logout() {
     <StudyLinks />
     <div v-if="data" class="profile">
       <section class="panel stack">
-        <div>
+        <AvatarPicker :key="auth.studentId">
           <h2>{{ data.displayName || '码帮智学员' }}</h2>
-          <p class="muted">{{ data.vipLevel ? 'VIP ' + data.vipLevel : '普通学员' }}</p>
-        </div>
+          <RouterLink class="text-link" to="/vip">{{ badge.isVip ? 'VIP 会员 · 管理订阅' : '普通学员 · 开通 VIP' }} →</RouterLink>
+        </AvatarPicker>
         <dl>
           <template
             v-for="[label, value] in [
@@ -67,7 +71,7 @@ function logout() {
               ['累计登录', data.loginTimes],
               ['上次登录', data.lastLoginAt?.slice(0, 10)],
               ['最近学习', data.learning?.lastActiveAt?.slice(0, 10)],
-              ['资料更新', data.updatedAt?.slice(0, 10)],
+              ['资料更新', (badge.updatedAt || data.updatedAt)?.slice(0, 10)],
             ]"
             :key="label"
           >

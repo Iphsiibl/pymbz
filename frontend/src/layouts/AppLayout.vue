@@ -20,6 +20,7 @@ const nav = [
   ['/courses', '课程中心', ['courses', 'course-detail']],
   ['/my-courses', '学习中心', ['my-courses', 'learn', 'profile', 'practice', 'exam', 'analytics']],
   ['/teaching', 'AI 助教', ['chat', 'teaching']],
+  ['/vip', 'VIP 会员', ['vip']],
 ]
 function logout() {
   auth.logout()
@@ -39,7 +40,9 @@ function logout() {
           :class="{ current: names.includes(route.name) }"
           @click="expanded = false"
         >
-          {{ label }}
+          <svg v-if="path === '/vip'" class="crown" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="m2 6 5.7 4L12 3l4.3 7L22 6l-2.5 11h-15zM5 19h14v2H5z" />
+          </svg>{{ label }}
         </RouterLink>
         <SearchBox class="mobile-search" @submit="expanded = false" />
       </nav>
@@ -208,12 +211,13 @@ footer.with-sales {
 footer .line .line {
   gap: 24px;
 }
-@media (max-width: 1060px) {
+.crown { width: 20px; margin-right: 5px; color: #c87712; }
+@media (max-width: 1220px) {
   .desktop-search {
     display: none;
   }
 }
-@media (max-width: 820px) {
+@media (max-width: 925px) {
   .bar {
     height: 64px;
     gap: 12px;

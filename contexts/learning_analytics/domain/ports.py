@@ -52,7 +52,7 @@ class AnalyticsChatPort(Protocol):
 class ConversationMemoryPort(Protocol):
     """学情对话多轮上下文记忆端口（由 infrastructure 层包装 shared.infrastructure.memory 实现）。"""
 
-    def get_history(self, conversation_id: str, *, limit: int = 6) -> list[ChatTurn]:
+    def get_history(self, conversation_id: str, *, limit: int = 10) -> list[ChatTurn]:
         """获取指定会话最近若干条消息。"""
         ...
 

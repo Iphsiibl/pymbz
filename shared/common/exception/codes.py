@@ -26,10 +26,13 @@ class ErrorCode(IntEnum):
     PRACTICE_VIDEO_CONTENT_MISSING = 20004
     PRACTICE_NO_EXAMABLE_CONTENT = 20005
     PRACTICE_QUESTION_NOT_FOUND = 20006
+    PRACTICE_GENERATION_EMPTY = 20008
 
     # ---- LLM ----
     LLM_UNAVAILABLE = 30001
     LLM_INVALID_JSON = 30002
+    LLM_TIMEOUT = 30003
+    LLM_RATE_LIMITED = 30004
 
     # ---- 学情分析 ----
     STUDENT_NOT_FOUND = 40001
@@ -54,3 +57,5 @@ class ErrorCode(IntEnum):
 
     # ---- 平台门户（学员自助注册，决策 D-21）----
     AUTH_MOBILE_REGISTERED = 70008
+    # ---- 平台门户（假视频观看进度，2026-12-14 组长批准）----
+    VIDEO_NOT_FOUND = 70009

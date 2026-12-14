@@ -58,10 +58,48 @@ class RegisterRequest(BaseModel):
         return _validate_mobile(value)
 
 
+class VideoProgressRequest(BaseModel):
+    """`POST /api/v1/me/videos/{video_id}/progress` 请求体（假视频观看进度上报）。
+
+    - `positionSeconds`：播放器当前播放位置（秒），服务端会截到 `[0, 视频时长]`；
+    - `watchedDeltaSeconds`：自上次上报新增的观看秒数（服务端强制非负后累加）；
+    - `completed`：业务侧显式标记看完；position 达到视频时长时服务端也自动标记。
+    """
+
+    position_seconds: int = Field(
+        ge=0,
+        le=86400 * 7,  # 一周的秒数是宽松上限，防脏数据
+        alias="positionSeconds",
+        description="播放器当前播放位置（秒）",
+    )
+    watched_delta_seconds: int = Field(
+        default=0,
+        ge=0,
+        le=3600 * 6,
+        alias="watchedDeltaSeconds",
+        description="自上次上报新增的观看秒数",
+    )
+    completed: bool = Field(default=False, description="是否看完本节视频")
+
+    model_config = {"populate_by_name": True}
+
+    @field_validator("position_seconds", "watched_delta_seconds", mode="before")
+    @classmethod
+    def _round_seconds(cls, value: object) -> object:
+        """播放器给的是小数秒（如 11.37），先取整再校验，避免整条上报被 422 拒掉。
+
+        库里记的是整秒，取整不丢信息；前端也已经取整，这里只是兜住别的客户端。
+        """
+        if isinstance(value, float):
+            return int(round(value))
+        return value
+
+
 __all__ = [
     "MOBILE_PATTERN",
     "PASSWORD_MAX_LENGTH",
     "PASSWORD_MIN_LENGTH",
     "LoginRequest",
     "RegisterRequest",
+    "VideoProgressRequest",
 ]

@@ -22,6 +22,7 @@ from contexts.sales_assistant.domain.ports import (
     LeadRecord,
     ReplyRequest,
     ReplyResult,
+    StreamPiece,
 )
 from contexts.sales_assistant.domain.value_objects import (
     Course,
@@ -126,10 +127,25 @@ class FakeComposer:
     text: str = "人工智能方向下有《机器学习入门》等课程。"
     degraded: bool = False
     requests: list[ReplyRequest] = field(default_factory=list)
+    stream_chunks: list[str] | None = None  # 非空时按块流式输出，否则走协议默认实现
+    stream_final: str | None = None
+    stream_replaced: bool = False
 
     def compose(self, request: ReplyRequest) -> ReplyResult:
         self.requests.append(request)
         return ReplyResult(text=self.text, degraded=self.degraded)
+
+    def compose_stream(self, request: ReplyRequest):
+        self.requests.append(request)
+        if self.stream_chunks is None:
+            # 模拟协议默认实现：一次性 delta + final
+            yield StreamPiece(delta=self.text)
+            yield StreamPiece(final=self.text)
+            return
+        for chunk in self.stream_chunks:
+            yield StreamPiece(delta=chunk)
+        final = self.stream_final if self.stream_final is not None else "".join(self.stream_chunks)
+        yield StreamPiece(final=final, replaced=self.stream_replaced)
 
 
 class FakeFaq:
@@ -493,3 +509,52 @@ def test_follow_up_faq_uses_rewritten_query_and_only_close_candidates() -> None:
     assert faq.raws[-1] == "那服务多久"
     assert [hit.faq_id for hit in fakes.composer.requests[-1].faq_hits] == ["faq_018", "faq_030"]
     assert outcome.reply == "改写后的回答"
+
+
+# ---------------------------------------------------------------- 流式对话（SSE）
+def test_execute_stream_emits_deltas_then_done() -> None:
+    """流式输出逐块 delta，最后 done 带完整契约 data。"""
+    composer = FakeComposer(stream_chunks=["人工", "智能", "方向"])
+    fakes = build_fakes(composer=composer)
+
+    events = list(fakes.use_case.execute_stream(ChatCommand("conv_s1", "人工智能")))
+
+    kinds = [e.kind for e in events]
+    assert kinds == ["delta", "delta", "delta", "done"]
+    assert "".join(e.payload["text"] for e in events if e.kind == "delta") == "人工智能方向"
+    done = events[-1].payload
+    assert done["reply"] == "人工智能方向"
+    assert done["conversationId"] == "conv_s1"
+    assert "courses" in done and "needLead" in done
+
+
+def test_execute_stream_replace_overrides_rejected_text() -> None:
+    """终审不通过时发 replace，done.reply 用合规文本，落库也用合规文本。"""
+    composer = FakeComposer(
+        stream_chunks=["学费", "12800元"],
+        stream_final="合规兜底话术",
+        stream_replaced=True,
+    )
+    fakes = build_fakes(composer=composer)
+
+    events = list(fakes.use_case.execute_stream(ChatCommand("conv_s2", "学费")))
+
+    assert any(e.kind == "replace" and e.payload["text"] == "合规兜底话术" for e in events)
+    done = events[-1].payload
+    assert done["reply"] == "合规兜底话术"
+    # 落库用的是终审文本，不是中途 delta
+    assert fakes.conversations.pairs[0]["assistant_message"] == "合规兜底话术"
+
+
+def test_execute_stream_records_memory_with_final_text() -> None:
+    """运行期记忆也写终审文本，保证多轮上下文一致。"""
+    composer = FakeComposer(
+        stream_chunks=["半句违规"],
+        stream_final="最终合规回答",
+        stream_replaced=True,
+    )
+    fakes = build_fakes(composer=composer)
+
+    list(fakes.use_case.execute_stream(ChatCommand("conv_s3", "学费")))
+
+    assert fakes.memory.history("conv_s3")[-1].content == "最终合规回答"

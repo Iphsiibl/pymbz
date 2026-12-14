@@ -11,9 +11,11 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
 from contexts.learning_analytics.domain.models import (
+    AnalyticsBreakdown,
     AnalyticsChatContext,
     AnalyticsChatReply,
     ChapterDiagnosisEvidence,
+    DimensionStats,
     StudentAnalytics,
     StudentLearningData,
     StudentProfile,
@@ -31,12 +33,15 @@ from contexts.learning_analytics.domain.rules import (
     DEFAULT_QUICK_QUESTIONS,
     aggregate_mastery_trend,
     build_chapter_diagnosis_evidence,
+    build_dimension_stats,
     build_fallback_advice,
     build_fallback_chat_reply,
     build_student_profile,
     collect_unwatched_videos,
+    filter_answers_by_session_type,
     select_weak_points,
 )
+from shared.common.enums import SessionType
 
 logger = logging.getLogger(__name__)
 
@@ -135,11 +140,38 @@ class LearningAnalyticsService:
         profile = build_student_profile(data)
         trend = tuple(aggregate_mastery_trend(data.answer_records, data.chapter_titles))
         weak_points = tuple(self._build_weak_points(data, trend))
+        advice_map = {wp.chapter_id: wp.advice for wp in weak_points}
+
+        practice_answers = filter_answers_by_session_type(
+            data.answer_records, SessionType.PRACTICE
+        )
+        exam_answers = filter_answers_by_session_type(
+            data.answer_records, SessionType.CHAPTER_EXAM
+        )
+        overall_graded = [a for a in data.answer_records if a.is_correct is not None]
+        overall_stats = DimensionStats(
+            answered_count=len(overall_graded),
+            correct_count=sum(1 for a in overall_graded if a.is_correct),
+            accuracy=profile.overall_accuracy,
+            subjective_avg_score=profile.subjective_avg_score,
+            trend=trend,
+            weak_points=weak_points,
+        )
+        breakdown = AnalyticsBreakdown(
+            practice=build_dimension_stats(
+                practice_answers, data.chapter_titles, advice_map=advice_map
+            ),
+            exam=build_dimension_stats(
+                exam_answers, data.chapter_titles, advice_map=advice_map
+            ),
+            overall=overall_stats,
+        )
         return StudentAnalytics(
             student_id=data.student_id,
             profile=profile,
             trend=trend,
             weak_points=weak_points,
+            breakdown=breakdown,
         )
 
     def _build_weak_points(

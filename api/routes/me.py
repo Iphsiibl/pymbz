@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from contexts.platform.interface.avatar import router as avatar_router
+from contexts.platform.interface.membership import me as vip_me
 from contexts.platform.interface.routes import me_router as platform_me_router
 
 router = APIRouter()
 router.include_router(platform_me_router)
+router.include_router(vip_me)
+router.include_router(avatar_router)

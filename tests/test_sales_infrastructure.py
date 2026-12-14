@@ -127,6 +127,22 @@ def test_list_courses_pushes_level1_filter_into_sql(session: Session) -> None:
     assert all(course.subject_level1 == "人工智能" for course in courses)
 
 
+def test_list_courses_maps_cover_url_to_api(session: Session) -> None:
+    """课程封面来自 course.cover_url，需透传到 courses[].cover 供卡片展示。"""
+    _seed(session)
+    course = session.execute(
+        select(CourseModel).where(CourseModel.course_id == "course_001")
+    ).scalar_one()
+    course.cover_url = "/covers/upstream/c1-transformer.jpg"
+    session.commit()
+    catalog = SqlCourseCatalog(session, cache=CategoryTreeCache())
+
+    ml = catalog.list_courses("人工智能")[0]
+
+    assert ml.cover == "/covers/upstream/c1-transformer.jpg"
+    assert ml.to_api()["cover"] == "/covers/upstream/c1-transformer.jpg"
+
+
 def test_list_courses_on_empty_table_returns_empty_list(session: Session) -> None:
     catalog = SqlCourseCatalog(session, cache=CategoryTreeCache())
 

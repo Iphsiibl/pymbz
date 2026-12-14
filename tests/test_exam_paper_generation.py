@@ -166,6 +166,53 @@ def test_blank_code_raises_when_not_enough_candidates() -> None:
         blank_code(code=_CODE_WITH_COMMENT, blanks=2)
 
 
+def test_blank_code_skips_literal_initialization_first() -> None:
+    """优先挖带运算的赋值，不挖 `result = 0` 这类字面量初始化。
+
+    回归：曾出现「乘以 17」的题参考答案变成 `0`，因为挖到了初始化的 `result = 0`。
+    """
+    code = "def multiply(value):\n    result = 0\n    result = value * 17\n    return result\n"
+    blanked, answers = blank_code(code=code, blanks=1)
+    assert answers == ["value * 17"]
+    assert "    result = ___(1)___" in blanked
+    assert "result = 0" in blanked
+
+
+def test_blank_code_prefers_last_meaningful_assignment() -> None:
+    """递增命名的示例代码（step_0..step_17）应挖最后的计算行。
+
+    回归：曾出现「乘以 17」的题挖了 `step_0 = value * 0`，答案变成 `value * 0`。
+    """
+    lines = "\n".join(f"    step_{i} = value * {i}" for i in range(18))
+    code = f"def demo(value):\n{lines}\n    return step_17\n"
+    _blanked, answers = blank_code(code=code, blanks=1)
+    assert answers == ["value * 17"]
+
+
+def test_blank_code_multiple_blanks_take_last_ones() -> None:
+    """多个空时也优先取靠后的计算行，且编号按行号从前往后。"""
+    code = "a = value * 1\nb = value * 2\nc = value * 3\n"
+    blanked, answers = blank_code(code=code, blanks=2)
+    assert answers == ["value * 2", "value * 3"]
+    assert "a = value * 1" in blanked
+    assert "b = ___(1)___" in blanked
+    assert "c = ___(2)___" in blanked
+
+
+def test_blank_code_falls_back_to_literal_when_needed() -> None:
+    """全代码只有字面量赋值时，仍能挖出空，不至于直接丢弃该题。"""
+    code = "a = 1\nb = 2\n"
+    _blanked, answers = blank_code(code=code, blanks=2)
+    assert answers == ["1", "2"]
+
+
+def test_blank_code_mixed_prefers_meaningful_without_reordering() -> None:
+    """有价值的优先，数量够时不碰字面量；答案顺序按挖空顺序。"""
+    code = "n = 0\nm = len(arr)\nk = n + m\n"
+    _blanked, answers = blank_code(code=code, blanks=2)
+    assert answers == ["len(arr)", "n + m"]
+
+
 # ------------------------------------------------------------------ 题量比例分配
 
 #: 平台实测 8 个视频的课件字数（2026-12-10 抓取）
@@ -261,19 +308,46 @@ def _video_of(prompt: str) -> str:
     return match.group(1) if match else ""
 
 
+def _video_index(video_id: str) -> int:
+    """从 `vid_xx` 里取编号，用于给不同视频分配不同考点（去重友好）。"""
+    digits = "".join(char for char in video_id if char.isdigit())
+    return int(digits) if digits else 0
+
+
+#: 可考的示例代码：>=15 行、非凑行堆砌、有明确计算
+_TEACHABLE_CODE = """\
+def normalize_scores(raw_scores):
+    if not raw_scores:
+        return []
+    highest = max(raw_scores)
+    lowest = min(raw_scores)
+    span = highest - lowest
+    if span == 0:
+        return [0.0 for _ in raw_scores]
+    normalized = []
+    for score in raw_scores:
+        ratio = (score - lowest) / span
+        piece = round(ratio, 4)
+        normalized.append(piece)
+    average = sum(normalized) / len(normalized)
+    spread = max(normalized) - min(normalized)
+    return normalized
+"""
+
+
 def _video(video_id: str, *, with_code: bool = False) -> VideoContent:
-    """构造带 video_id 标记的课件；`with_code` 时附带 >=15 行代码块。"""
+    """构造带 video_id 标记的课件；`with_code` 时附带 >=15 行可考代码块。"""
     body = f"[{video_id}] " + "机器学习是让程序从数据中学习规律的方法。" * 20
     if with_code:
-        lines = "\n".join(f"    step_{i} = value * {i}" for i in range(18))
-        body += f"\n\n```python\ndef demo(value):\n{lines}\n    return step_17\n```"
+        body += f"\n\n```python\n{_TEACHABLE_CODE}```"
     return VideoContent(video_id=video_id, content=body)
 
 
-def _indefinite_item() -> dict[str, Any]:
+def _indefinite_item(stem: str = "下列哪些属于监督学习？") -> dict[str, Any]:
+    """构造不定项题；`stem` 可变，用于生成**不同**考点（去重会保留先出现的）。"""
     return {
         "type": "indefinite",
-        "stem": "下列哪些属于监督学习？",
+        "stem": stem,
         "options": [
             {"label": "A", "text": "分类"},
             {"label": "B", "text": "聚类"},
@@ -285,8 +359,25 @@ def _indefinite_item() -> dict[str, Any]:
     }
 
 
-def _essay_item() -> dict[str, Any]:
-    return {"type": "essay", "stem": "简述过拟合的成因", "points": ["容量过大", "数据不足"]}
+#: 符合「同一份课件出多道不同考点」的题干，避免被去重合并
+_DISTINCT_STEMS = (
+    "下列哪些属于监督学习？",
+    "下列哪些属于无监督学习？",
+    "训练集的主要作用是什么？",
+    "下列哪些属于缓解过拟合的常见手段？",
+    "欠拟合的典型表现是什么？",
+)
+
+
+def _distinct_items(count: int) -> list[dict[str, Any]]:
+    """生成 `count` 道不同考点的题，供多题场景使用。"""
+    if count > len(_DISTINCT_STEMS):
+        raise ValueError("题干池不足")
+    return [_indefinite_item(stem) for stem in _DISTINCT_STEMS[:count]]
+
+
+def _essay_item(stem: str = "简述过拟合的成因") -> dict[str, Any]:
+    return {"type": "essay", "stem": stem, "points": ["容量过大", "数据不足"]}
 
 
 def _code_item() -> dict[str, Any]:
@@ -327,7 +418,8 @@ class _StubLLM:
         fail_on_call: dict[str, frozenset[int]] | None = None,
     ) -> None:
         self._fail = set(fail_videos)
-        self._items = [_indefinite_item()] if items is None else items
+        # None 表示「按视频 / 调用自动给不同考点」，避免题干相同被去重合并
+        self._items = items
         self._payload_by_video = payload_by_video or {}
         self._slow = set(slow_videos)
         self._slow_seconds = slow_seconds
@@ -360,6 +452,10 @@ class _StubLLM:
             sequence = self._items_by_call[video_id]
             items = sequence[min(call_index, len(sequence) - 1)]
             return {"questions": list(items)}
+        if self._items is None:
+            # 按「视频编号 + 调用序号」轮换不同考点，避免同类题干被去重合并
+            index = (_video_index(video_id) + call_index) % len(_DISTINCT_STEMS)
+            return {"questions": [_indefinite_item(_DISTINCT_STEMS[index])]}
         return {"questions": list(self._items)}
 
 
@@ -564,7 +660,7 @@ def test_question_ids_are_unique(monkeypatch: pytest.MonkeyPatch) -> None:
 
     ids = iter([uuid.UUID(int=1), uuid.UUID(int=2)])
     monkeypatch.setattr(uuid, "uuid4", lambda: next(ids))
-    llm = _StubLLM(items=[_indefinite_item(), _indefinite_item()])
+    llm = _StubLLM(items=_distinct_items(2))
     questions = _generator(llm).generate_by_video(
         video_contents=[_video("vid_01")],
         plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
@@ -617,11 +713,10 @@ def test_generate_chapter_exam_raises_on_all_empty_summaries() -> None:
 
 
 def _video_sized(video_id: str, units: int, *, with_code: bool = False) -> VideoContent:
-    """构造指定相对字数的视频；`with_code` 附带 >=15 行代码块。"""
+    """构造指定相对字数的视频；`with_code` 附带 >=15 行可考代码块。"""
     body = f"[{video_id}] " + "机器学习讲解内容。" * units
     if with_code:
-        lines = "\n".join(f"    step_{i} = value * {i}" for i in range(18))
-        body += f"\n\n```python\ndef demo(value):\n{lines}\n    return step_17\n```"
+        body += f"\n\n```python\n{_TEACHABLE_CODE}```"
     return VideoContent(video_id=video_id, content=body)
 
 
@@ -633,7 +728,12 @@ def test_failed_video_shortfall_is_backfilled() -> None:
     """失败视频的缺额从其他视频补上，且补题仍标注来源视频。"""
     llm = _StubLLM(
         fail_videos=frozenset({"vid_02"}),
-        items_by_call={"vid_01": [[_indefinite_item()], [_indefinite_item()]]},
+        items_by_call={
+            "vid_01": [
+                [_indefinite_item(_DISTINCT_STEMS[0])],
+                [_indefinite_item(_DISTINCT_STEMS[1])],
+            ]
+        },
     )
     questions = _generator(llm).generate_by_video(
         video_contents=[_video("vid_01"), _video("vid_02")],
@@ -648,9 +748,7 @@ def test_backfill_asks_only_for_missing_type() -> None:
     """补题 Prompt 只要求缺的题型，不重复生成已满足的题型。"""
     llm = _StubLLM(
         fail_videos=frozenset({"vid_long"}),
-        items_by_call={
-            "vid_short": [[_indefinite_item(), _indefinite_item()], [_essay_item()]]
-        },
+        items_by_call={"vid_short": [_distinct_items(2), [_essay_item()]]},
     )
     contents = [_video_sized("vid_short", 20), _video_sized("vid_long", 30)]
     questions = _generator(llm).generate_by_video(
@@ -716,8 +814,8 @@ def test_code_shortfall_uses_healthy_code_video() -> None:
     code_questions = [q for q in questions if q.question_type is QuestionType.CODE]
     assert len(code_questions) == 1
     assert code_questions[0].video_id == "vid_short"
-    backup_prompt = _prompts_of(llm.prompts, "vid_short")[-1]
-    assert "代码填空 1 道" in backup_prompt
+    # 补题可能多轮，只要有某一轮把代码填空缺额交给含码视频即可
+    assert any("代码填空 1 道" in prompt for prompt in _prompts_of(llm.prompts, "vid_short"))
 
 
 def test_code_shortfall_is_dropped_without_healthy_code_video() -> None:
@@ -783,3 +881,163 @@ def test_non_json_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
             plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
         )
     assert "非 JSON" in caplog.text
+
+
+def test_strict_quota_returns_fewer_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """严格模式：题量不足时不回填重复题，如实返回少题并记录缺口。"""
+    monkeypatch.setenv("MBZ_STRICT_QUOTA", "1")
+    llm = _StubLLM(items=[_indefinite_item()] * 3)  # 每次 3 道同一考点
+    generator = _generator(llm)
+    questions = generator.generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=6, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) < 6  # 不回填
+    assert generator.last_shortfall == 6 - len(questions)
+    assert generator.last_shortfall > 0
+
+
+def test_default_quota_backfills_and_records_zero_shortfall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """默认模式：回填到契约题量，缺口归零（保持现有验收口径）。"""
+    monkeypatch.delenv("MBZ_STRICT_QUOTA", raising=False)
+    llm = _StubLLM(items=[_indefinite_item()] * 3)
+    generator = _generator(llm)
+    questions = generator.generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=6, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 6
+    assert generator.last_shortfall == 0
+
+
+def test_strict_quota_logs_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """严格模式必须记 WARNING，让题量缺口成为可见信号。"""
+    monkeypatch.setenv("MBZ_STRICT_QUOTA", "1")
+    llm = _StubLLM(items=[_indefinite_item()] * 3)
+    with caplog.at_level(
+        logging.WARNING, logger="contexts.exam_paper_generation.infrastructure.generator"
+    ):
+        _generator(llm).generate_by_video(
+            video_contents=[_video_sized("vid_01", 10)],
+            plan=QuestionPlan(indefinite=6, essay=0, code=0, scenario=0),
+        )
+    assert "题量不足" in caplog.text
+
+
+def test_shortfall_is_reset_between_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """每次出题重置缺口，避免上一次的结果串到下一次。"""
+    monkeypatch.setenv("MBZ_STRICT_QUOTA", "1")
+    generator = _generator(_StubLLM(items=[_indefinite_item()] * 3))
+    generator.generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=6, essay=0, code=0, scenario=0),
+    )
+    assert generator.last_shortfall > 0
+    generator.generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert generator.last_shortfall == 0
+
+
+def test_failures_are_collected_for_empty_paper() -> None:
+    """失败原因汇总到 last_failures，供上层空卷时给出可读提示。"""
+    llm = _StubLLM(fail_videos=frozenset({"vid_01", "vid_02"}))
+    generator = _generator(llm)
+    questions = generator.generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert questions == []
+    assert sorted(reason for _, reason in generator.last_failures) == ["服务异常", "服务异常"]
+
+
+def test_non_json_failure_reason_is_recorded() -> None:
+    llm = _StubLLM(invalid_json_videos=frozenset({"vid_01", "vid_02"}))
+    generator = _generator(llm)
+    generator.generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert {reason for _, reason in generator.last_failures} == {"输出异常"}
+
+
+def test_timeout_failure_reason_is_recorded() -> None:
+    llm = _StubLLM(slow_videos=frozenset({"vid_01"}), slow_seconds=0.3)
+    generator = _generator(llm, timeout=0.05)
+    generator.generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert [reason for _, reason in generator.last_failures] == ["超时"]
+
+
+def test_backfill_rounds_are_capped_at_three() -> None:
+    """补题最多 3 轮：模型持续给新考点时，也不会无限调用 LLM。"""
+    llm = _StubLLM()  # 默认按视频 / 调用轮换不同考点，补题能持续产出新题
+    _generator(llm).generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=5, essay=0, code=0, scenario=0),
+    )
+    # 1 次首轮 + 最多 3 次补题
+    assert len(llm.prompts) <= 4
+
+
+def test_backfill_prompt_lists_existing_stems() -> None:
+    """补题 Prompt 必须列出已考过的题干，让模型换维度。"""
+    llm = _StubLLM()
+    _generator(llm).generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert len(llm.prompts) >= 2
+    assert "已经考过" in llm.prompts[-1]
+
+
+def test_quota_is_met_when_llm_keeps_returning_same_stem() -> None:
+    """模型反复只给同一道题时，用补题 + 回填把题量补足（宁可略重复，不能少题）。"""
+    llm = _StubLLM(items=[_indefinite_item()] * 3)  # 每次给 3 道同一考点
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=6, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 6  # 首轮 3 道去重剩 1 道，补题后再回填到 6 道
+    assert all(question.question_type is QuestionType.INDEFINITE for question in questions)
+
+
+def test_quota_is_met_for_mixed_types_when_duplicates_exist() -> None:
+    """按题型回填：缺什么补什么，最终四种题型数量与 plan 一致。"""
+    llm = _StubLLM(items=[_indefinite_item(), _essay_item()])
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video_sized("vid_01", 10)],
+        plan=QuestionPlan(indefinite=2, essay=1, code=0, scenario=0),
+    )
+    assert Counter(question.question_type for question in questions) == Counter(
+        {QuestionType.INDEFINITE: 2, QuestionType.ESSAY: 1}
+    )
+
+
+def test_duplicate_stems_are_backfilled_to_quota() -> None:
+    """去重后若题量不足，会补题或回填，最终必须满足契约题量（FR-014）。"""
+    llm = _StubLLM(items=[_indefinite_item(), _indefinite_item()])
+    questions = _generator(llm).generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert len(questions) == 2  # 题量必须等于契约目标，不能被去重削掉
+    # 补题失败时从被判定重复的题里回填，因此题干仍可能相同
+    assert all(question.question_type is QuestionType.INDEFINITE for question in questions)
+
+
+def test_last_failures_reset_between_calls() -> None:
+    """每次出题重置失败记录，避免上一次的原因串到下一次。"""
+    generator = _generator(_StubLLM(fail_videos=frozenset({"vid_01"})))
+    plan = QuestionPlan(indefinite=1, essay=0, code=0, scenario=0)
+    generator.generate_by_video(video_contents=[_video("vid_01")], plan=plan)
+    assert generator.last_failures
+    generator.generate_by_video(video_contents=[_video("vid_02")], plan=plan)
+    assert generator.last_failures == []

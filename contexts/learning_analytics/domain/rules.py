@@ -18,15 +18,17 @@ from contexts.learning_analytics.domain.models import (
     AnalyticsChatContext,
     AnswerRecord,
     ChapterDiagnosisEvidence,
+    DimensionStats,
     StudentLearningData,
     StudentProfile,
     TrendPoint,
     VideoCatalogItem,
     VideoProgressRecord,
+    WeakPoint,
     WeakPointCandidate,
     WrongAnswerEvidence,
 )
-from shared.common.enums import QuestionType
+from shared.common.enums import QuestionType, SessionType
 from shared.common.util.date_util import to_cn
 
 #: 主观题题型（FR-022：仅统计论述/场景题已评分项）
@@ -53,6 +55,87 @@ DEFAULT_QUICK_QUESTIONS: tuple[str, ...] = (
     "帮我安排本周复习优先级",
 )
 
+#: 学习情绪/受挫倾诉关键词（先安慰共情，再结合学情轻度分析）
+_EMOTION_SUPPORT_KEYWORDS: tuple[str, ...] = (
+    "学不下去",
+    "不想学",
+    "很难学",
+    "太难",
+    "好难",
+    "累了",
+    "好累",
+    "坚持不住",
+    "想放弃",
+    "放弃",
+    "焦虑",
+    "压力大",
+    "崩溃",
+    "没动力",
+    "学不动",
+)
+
+#: 礼貌寒暄/轻微闲聊关键词（礼貌回应并拉回学情分析）
+_SMALL_TALK_KEYWORDS: tuple[str, ...] = (
+    "你好",
+    "您好",
+    "在吗",
+    "哈喽",
+    "hello",
+    "hi",
+    "谢谢",
+    "感谢",
+    "你是谁",
+    "你能干嘛",
+    "你能做什么",
+    "早安",
+    "晚安",
+)
+
+#: 学情分析主题关键词（用于识别无关话题并礼貌拒答）
+_ANALYTICS_TOPIC_KEYWORDS: tuple[str, ...] = (
+    "薄弱",
+    "补强",
+    "错题",
+    "优先",
+    "计划",
+    "本周",
+    "安排",
+    "复习",
+    "总结",
+    "整体",
+    "掌握",
+    "情况",
+    "学情",
+    "进度",
+    "视频",
+    "正确率",
+    "练习",
+    "考试",
+    "分数",
+    "均分",
+    "成绩",
+    "章节",
+    "课程",
+    "学习",
+    "建议",
+    "诊断",
+    "分析",
+    "学得怎么样",
+    "最近怎么样",
+    "怎么学",
+    "题",
+    "看哪个",
+    "第",
+)
+
+
+def filter_answers_by_session_type(
+    answers: Sequence[AnswerRecord],
+    session_type: SessionType,
+) -> list[AnswerRecord]:
+    """按会话类型筛选作答记录（自主练习 PRACTICE / 章节考试 CHAPTER_EXAM）。"""
+    return [answer for answer in answers if answer.session_type == session_type]
+
 
 def calculate_overall_accuracy(answers: Sequence[AnswerRecord]) -> float | None:
     """LA-01：整体正确率 = 已判分作答中答对数 / 已判分作答数。分母为 0 时返回 None。"""
@@ -63,10 +146,41 @@ def calculate_overall_accuracy(answers: Sequence[AnswerRecord]) -> float | None:
     return round(correct_count / len(graded), 4)
 
 
+def normalize_subjective_score_to_100(
+    score: float,
+    *,
+    question_type: QuestionType,
+    max_score: float | None = None,
+) -> float:
+    """将单道主观题得分折算为百分制（每题满分 100 分）。
+
+    - 已知单题满分 `max_score > 0` 时按 `score / max_score * 100` 精确折算
+      （涵盖真实批改 1 分制、演示数据 10/15 分制等）；
+    - 未提供 `max_score` 时按常见分制自动识别（1/5/10/15/100 分制）。
+    """
+    if max_score is not None and max_score > 0:
+        normalized = (score / max_score) * 100.0
+    elif score <= 1.0:
+        normalized = score * 100.0
+    elif score <= 5.0:
+        normalized = (score / 5.0) * 100.0
+    elif score <= 10.0:
+        normalized = (score / 10.0) * 100.0
+    elif score <= 15.0 and question_type is QuestionType.SCENARIO:
+        normalized = (score / 15.0) * 100.0
+    else:
+        normalized = score
+    return max(0.0, min(100.0, normalized))
+
+
 def calculate_subjective_avg_score(answers: Sequence[AnswerRecord]) -> float | None:
-    """LA-01：主观题平均分，仅统计论述/场景题已评分项。无有效评分时返回 None。"""
+    """LA-01：主观题百分制平均分，仅统计论述/场景题已评分项。无有效评分时返回 None。"""
     scores = [
-        float(a.score)
+        normalize_subjective_score_to_100(
+            float(a.score),
+            question_type=a.question_type,
+            max_score=a.max_score,
+        )
         for a in answers
         if a.question_type in SUBJECTIVE_QUESTION_TYPES and a.score is not None
     ]
@@ -90,16 +204,51 @@ def calculate_last_active_at(
 
 
 def build_student_profile(data: StudentLearningData) -> StudentProfile:
-    """构造学生学习画像（FR-022）。"""
+    """构造学生学习画像（FR-022，含练习/考试/综合正确率）。"""
     purchased_course_count = len({p.course_id for p in data.progress_records})
     completed_video_count = sum(1 for p in data.progress_records if p.completed_at is not None)
+    practice_answers = filter_answers_by_session_type(data.answer_records, SessionType.PRACTICE)
+    exam_answers = filter_answers_by_session_type(data.answer_records, SessionType.CHAPTER_EXAM)
     return StudentProfile(
         purchased_course_count=purchased_course_count,
         completed_video_count=completed_video_count,
         total_video_count=data.purchased_course_total_videos,
         overall_accuracy=calculate_overall_accuracy(data.answer_records),
+        practice_accuracy=calculate_overall_accuracy(practice_answers),
+        exam_accuracy=calculate_overall_accuracy(exam_answers),
         subjective_avg_score=calculate_subjective_avg_score(data.answer_records),
         last_active_at=calculate_last_active_at(data.progress_records, data.answer_records),
+    )
+
+
+def build_dimension_stats(
+    answers: Sequence[AnswerRecord],
+    chapter_titles: Mapping[str, str],
+    *,
+    advice_map: Mapping[str, str] | None = None,
+) -> DimensionStats:
+    """按单维度作答集合计算作答数、正确率、主观均分、掌握度趋势与薄弱点。"""
+    graded = [a for a in answers if a.is_correct is not None]
+    correct_count = sum(1 for a in graded if a.is_correct)
+    trend = tuple(aggregate_mastery_trend(answers, chapter_titles))
+    candidates = select_weak_points(answers, chapter_titles)
+    lookup = advice_map or {}
+    weak_points = tuple(
+        WeakPoint(
+            chapter_id=c.chapter_id,
+            chapter_title=c.chapter_title,
+            accuracy=c.accuracy,
+            advice=lookup.get(c.chapter_id) or build_fallback_advice(c.chapter_title, c.accuracy),
+        )
+        for c in candidates
+    )
+    return DimensionStats(
+        answered_count=len(graded),
+        correct_count=correct_count,
+        accuracy=calculate_overall_accuracy(answers),
+        subjective_avg_score=calculate_subjective_avg_score(answers),
+        trend=trend,
+        weak_points=weak_points,
     )
 
 
@@ -271,6 +420,8 @@ def build_chapter_diagnosis_evidence(
         if video.chapter_id == candidate.chapter_id
     )
     chapter_points = [p for p in trend if p.chapter_id == candidate.chapter_id]
+    chapter_practice = filter_answers_by_session_type(chapter_answers, SessionType.PRACTICE)
+    chapter_exam = filter_answers_by_session_type(chapter_answers, SessionType.CHAPTER_EXAM)
 
     return ChapterDiagnosisEvidence(
         student_id=data.student_id,
@@ -280,7 +431,40 @@ def build_chapter_diagnosis_evidence(
         unwatched_video_titles=unwatched_titles,
         trend_direction=infer_trend_direction(chapter_points),
         latest_answered_at=latest_answered_at,
+        practice_accuracy=calculate_overall_accuracy(chapter_practice),
+        exam_accuracy=calculate_overall_accuracy(chapter_exam),
     )
+
+
+def _build_emotion_support_reply(context: AnalyticsChatContext) -> str:
+    """学习受挫/焦虑时的兜底回复：先安慰共情，再结合真实学情给出低门槛建议。"""
+    profile = context.analytics.profile
+    weak_points = context.analytics.weak_points
+    unwatched = context.unwatched_videos
+
+    comfort = "学习遇到瓶颈、觉得难是很正常的，先别给自己太大压力，休息片刻调整一下状态。"
+    facts: list[str] = []
+    if profile.total_video_count > 0:
+        facts.append(f"视频已完成 {profile.completed_video_count}/{profile.total_video_count}")
+    if profile.practice_accuracy is not None:
+        facts.append(f"练习正确率 {format_accuracy_percent(profile.practice_accuracy)}")
+    if profile.exam_accuracy is not None:
+        facts.append(f"考试正确率 {format_accuracy_percent(profile.exam_accuracy)}")
+    if profile.overall_accuracy is not None:
+        facts.append(f"综合正确率 {format_accuracy_percent(profile.overall_accuracy)}")
+
+    fact_text = f"从目前记录看，你已经推进到{'、'.join(facts)}。" if facts else ""
+    if weak_points:
+        top = weak_points[0]
+        step = (
+            f"接下来不用一口气啃完所有内容，先花 15 分钟回看「{top.chapter_title}」"
+            "的核心片段再做几道基础练习找回手感就好。"
+        )
+    elif unwatched:
+        step = f"接下来可以先轻松看一节「{unwatched[0].title}」，慢慢找回节奏。"
+    else:
+        step = "等状态恢复后，从最熟悉的一章挑几道练习题热热身就行。"
+    return f"{comfort}{fact_text}{step}"
 
 
 def build_fallback_chat_reply(context: AnalyticsChatContext) -> str:
@@ -289,6 +473,24 @@ def build_fallback_chat_reply(context: AnalyticsChatContext) -> str:
     weak_points = context.analytics.weak_points
     unwatched = context.unwatched_videos
     question = (context.message or "").strip()
+    lowered = question.lower()
+
+    if question:
+        if any(kw in question for kw in _EMOTION_SUPPORT_KEYWORDS):
+            return _build_emotion_support_reply(context)
+
+        is_analytics_topic = any(kw in question for kw in _ANALYTICS_TOPIC_KEYWORDS)
+        if not is_analytics_topic:
+            if any(kw in lowered for kw in _SMALL_TALK_KEYWORDS):
+                return (
+                    "你好！我是你的学习分析助手，可以帮你查看视频进度、练习与考试正确率对比、"
+                    "薄弱章节诊断以及本周复习安排——你想先了解哪一部分的学习情况？"
+                )
+            return (
+                "抱歉，这个问题超出了我的职责范围，我暂时无法回答。"
+                "我只能基于你的课程视频进度、练习与考试作答记录提供个人学情分析与复习建议，"
+                "需要我帮你总结当前掌握情况或排查薄弱章节吗？"
+            )
 
     if profile.purchased_course_count == 0 and profile.overall_accuracy is None:
         return (
@@ -325,8 +527,12 @@ def build_fallback_chat_reply(context: AnalyticsChatContext) -> str:
             f"你已购 {profile.purchased_course_count} 门课程，"
             f"视频完成进度 {profile.completed_video_count}/{profile.total_video_count}"
         )
+    if profile.practice_accuracy is not None:
+        parts.append(f"练习正确率 {format_accuracy_percent(profile.practice_accuracy)}")
+    if profile.exam_accuracy is not None:
+        parts.append(f"考试正确率 {format_accuracy_percent(profile.exam_accuracy)}")
     if profile.overall_accuracy is not None:
-        parts.append(f"整体正确率 {format_accuracy_percent(profile.overall_accuracy)}")
+        parts.append(f"综合正确率 {format_accuracy_percent(profile.overall_accuracy)}")
     else:
         parts.append("暂未产生已判分作答")
     if profile.subjective_avg_score is not None:
@@ -354,6 +560,7 @@ __all__ = [
     "WEAK_POINT_MAX_COUNT",
     "aggregate_mastery_trend",
     "build_chapter_diagnosis_evidence",
+    "build_dimension_stats",
     "build_fallback_advice",
     "build_fallback_chat_reply",
     "build_student_profile",
@@ -361,8 +568,10 @@ __all__ = [
     "calculate_overall_accuracy",
     "calculate_subjective_avg_score",
     "collect_unwatched_videos",
+    "filter_answers_by_session_type",
     "format_accuracy_percent",
     "infer_trend_direction",
+    "normalize_subjective_score_to_100",
     "resolve_chapter_id",
     "select_weak_points",
     "truncate_text",

@@ -13,12 +13,14 @@ from contexts.platform.application.service import (
     GetMyProfileUseCase,
     GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
+    ListCourseVideosUseCase,
     ListCoursesUseCase,
     ListDemoAccountsUseCase,
     ListKnowledgePointsUseCase,
     ListMyCoursesUseCase,
     ListPracticeRecordsUseCase,
     PurchaseCourseUseCase,
+    SaveVideoProgressUseCase,
     StudentLoginUseCase,
     StudentRegisterUseCase,
 )
@@ -132,6 +134,21 @@ def get_get_my_profile_use_case(
     return GetMyProfileUseCase(learning=learning, accounts=accounts)
 
 
+def get_list_course_videos_use_case(
+    catalog: CourseCatalogPort = Depends(get_catalog),
+    learning: LearningRepositoryPort = Depends(get_learning),
+    purchases: CoursePurchasePort = Depends(get_purchases),
+) -> ListCourseVideosUseCase:
+    return ListCourseVideosUseCase(catalog=catalog, learning=learning, purchases=purchases)
+
+
+def get_save_video_progress_use_case(
+    learning: LearningRepositoryPort = Depends(get_learning),
+    purchases: CoursePurchasePort = Depends(get_purchases),
+) -> SaveVideoProgressUseCase:
+    return SaveVideoProgressUseCase(learning=learning, purchases=purchases)
+
+
 __all__ = [
     "get_accounts",
     "get_cancel_purchase_use_case",
@@ -140,6 +157,7 @@ __all__ = [
     "get_get_my_profile_use_case",
     "get_learning",
     "get_list_categories_use_case",
+    "get_list_course_videos_use_case",
     "get_list_courses_use_case",
     "get_list_knowledge_points_use_case",
     "get_list_my_courses_use_case",
@@ -149,5 +167,6 @@ __all__ = [
     "get_purchase_status_use_case",
     "get_purchases",
     "get_register_use_case",
+    "get_save_video_progress_use_case",
     "get_tokens",
 ]

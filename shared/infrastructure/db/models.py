@@ -21,14 +21,17 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    Connection,
     DateTime,
     ForeignKey,
     Index,
     Integer,
     Numeric,
     String,
+    Table,
     Text,
     UniqueConstraint,
+    event,
 )
 from sqlalchemy import (
     Enum as SAEnum,
@@ -47,6 +50,7 @@ from shared.common.enums import (
 )
 from shared.common.util.date_util import cn_now_naive, now_cn_naive
 from shared.infrastructure.db.base import Base
+from shared.infrastructure.db.vip_defaults import VIP_PLANS_V1
 
 
 def _enum(enum_cls: type) -> SAEnum:
@@ -137,6 +141,14 @@ class StudentVideoProgress(Base):
     video_id: Mapped[str] = mapped_column(String(64), ForeignKey("video.video_id"), nullable=False)
     chapter_id: Mapped[str] = mapped_column(String(64), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # [补充] 观看进度三件套（2026-12-14 组长批准，假视频占位联调）：
+    # 播放器当前位置 / 累计观看秒数（去重累加）/ 最近一次上报时间。
+    # 可空：历史数据没有观看行为，不编造 0。
+    last_position_seconds: Mapped[int | None] = mapped_column(Integer)
+    total_watch_seconds: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False, server_default="0"
+    )
+    last_watched_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 # ---------------------------------------------------------------- 练习 / 考试
@@ -338,6 +350,43 @@ class StudentCoursePurchase(Base):
     )
 
 
+class VipPlan(Base):
+    __tablename__ = "vip_plan"
+
+    code: Mapped[str] = mapped_column(String(24), primary_key=True)
+    name: Mapped[str] = mapped_column(String(40))
+    months: Mapped[int] = mapped_column(Integer)
+    price_fen: Mapped[int] = mapped_column(Integer)
+    recurring: Mapped[bool] = mapped_column(Boolean)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    position: Mapped[int] = mapped_column(Integer)
+
+
+@event.listens_for(VipPlan.__table__, "after_create")
+def _seed_vip_plans(target: Table, connection: Connection, **kwargs: Any) -> None:
+    connection.execute(target.insert(), VIP_PLANS_V1)
+
+
+class VipSubscription(Base):
+    """测试权益记录。保存开通时的方案快照，不代表支付流水。"""
+
+    __tablename__ = "vip_subscription"
+    __table_args__ = (UniqueConstraint("student_id", "current_slot", name="uq_vip_current"),)
+
+    subscription_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    student_id: Mapped[str] = mapped_column(ForeignKey("student.student_id"))
+    plan_code: Mapped[str] = mapped_column(ForeignKey("vip_plan.code"))
+    plan_name: Mapped[str] = mapped_column(String(40))
+    price_fen: Mapped[int] = mapped_column(Integer)
+    months: Mapped[int] = mapped_column(Integer)
+    started_at: Mapped[datetime] = mapped_column(DateTime)
+    # 连续方案未取消前无最终到期时间，按开通日推算当前周期。
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 每人仅一条当前记录占用 1，历史记录置 NULL。
+    current_slot: Mapped[int | None] = mapped_column(Integer)
+
+
 class AdminUser(Base):
     """独立管理端账号（FR-025），不与学员身份互换。"""
 
@@ -363,4 +412,6 @@ __all__ = [
     "StudentCoursePurchase",
     "StudentVideoProgress",
     "Video",
+    "VipPlan",
+    "VipSubscription",
 ]
