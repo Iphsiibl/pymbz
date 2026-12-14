@@ -15,6 +15,8 @@
 - `GET  /api/v1/me/courses/{course_id}/purchase` 某门课的购课状态
 - `POST /api/v1/me/courses/{course_id}/purchase` 购课（自助，点一下就算买）
 - `DELETE /api/v1/me/courses/{course_id}/purchase` 退课（软删除）
+- `GET  /api/v1/me/courses/{course_id}/videos` 某门课的视频目录 + 我的观看进度（仅已购）
+- `POST /api/v1/me/videos/{video_id}/progress` 上报观看进度（写 `student_video_progress`）
 - `GET  /api/v1/me/profile`         个人中心（账号信息 + 本地学习事实）
 - `GET  /api/v1/me/practice-records` 练习 / 考试记录（只列已提交的）
 
@@ -37,6 +39,7 @@ from contexts.platform.application.service import (
     GetMyProfileUseCase,
     GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
+    ListCourseVideosUseCase,
     ListCoursesUseCase,
     ListDemoAccountsUseCase,
     ListKnowledgePointsUseCase,
@@ -45,6 +48,7 @@ from contexts.platform.application.service import (
     LoginCommand,
     PurchaseCourseUseCase,
     RegisterCommand,
+    SaveVideoProgressUseCase,
     StudentLoginUseCase,
     StudentRegisterUseCase,
 )
@@ -53,6 +57,7 @@ from contexts.platform.interface.dependencies import (
     get_demo_accounts_use_case,
     get_get_my_profile_use_case,
     get_list_categories_use_case,
+    get_list_course_videos_use_case,
     get_list_courses_use_case,
     get_list_knowledge_points_use_case,
     get_list_my_courses_use_case,
@@ -61,8 +66,13 @@ from contexts.platform.interface.dependencies import (
     get_purchase_course_use_case,
     get_purchase_status_use_case,
     get_register_use_case,
+    get_save_video_progress_use_case,
 )
-from contexts.platform.interface.schemas import LoginRequest, RegisterRequest
+from contexts.platform.interface.schemas import (
+    LoginRequest,
+    RegisterRequest,
+    VideoProgressRequest,
+)
 from shared.infrastructure.auth.dependencies import require_student
 from shared.infrastructure.auth.tokens import AuthClaims
 from shared.infrastructure.web.response import ok
@@ -280,6 +290,46 @@ def my_profile(
     **不编造**。
     """
     return ok(use_case.execute(claims.student_id).to_api())
+
+
+@me_router.get("/courses/{course_id}/videos")
+def course_videos(
+    course_id: str,
+    claims: AuthClaims = Depends(require_student),
+    use_case: ListCourseVideosUseCase = Depends(get_list_course_videos_use_case),
+) -> dict[str, Any]:
+    """某门课的视频目录 + 我的观看进度（**仅已购学员**，2026-12-14 组长批准）。
+
+    章节标题直接来自课程目录（与课程详情 / 学习中心一致）；
+    未购课 / 退课 → 404 + `70007 PURCHASE_NOT_FOUND`，课程不存在同码。
+    播放页据此渲染假视频（标题与课程相符）并恢复续播位置。
+    """
+    outcome = use_case.execute(student_id=claims.student_id, course_id=course_id)
+    return ok(outcome.to_api())
+
+
+@me_router.post("/videos/{video_id}/progress")
+def save_video_progress(
+    video_id: str,
+    payload: VideoProgressRequest,
+    claims: AuthClaims = Depends(require_student),
+    use_case: SaveVideoProgressUseCase = Depends(get_save_video_progress_use_case),
+) -> dict[str, Any]:
+    """上报一次观看进度（**写 `student_video_progress`**，三方联动）。
+
+    - position 达到视频时长（或 `completed=true`）→ 落 `completed_at`，
+      学情分析「已完成视频」与章节考试「可选视频」随之更新；
+    - 视频不存在 → 404 + `70009 VIDEO_NOT_FOUND`；
+    - 未购课 → 404 + `70007 PURCHASE_NOT_FOUND`。
+    """
+    outcome = use_case.execute(
+        student_id=claims.student_id,
+        video_id=video_id,
+        position_seconds=payload.position_seconds,
+        watched_delta_seconds=payload.watched_delta_seconds,
+        completed=payload.completed,
+    )
+    return ok(outcome.to_api())
 
 
 __all__ = ["auth_router", "catalog_router", "me_router"]

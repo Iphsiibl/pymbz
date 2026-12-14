@@ -123,9 +123,11 @@ def test_configure_logging_is_idempotent() -> None:
 # ------------------------------------------------------------------ 数据库
 
 
-def test_metadata_has_twelve_tables() -> None:
-    """决策 D-10、D-19、D-20：表模型集中在 models.py，含独立管理账号共 12 张表。"""
+def test_metadata_has_expected_tables() -> None:
+    """表模型集中在 models.py，包含独立的 VIP 套餐和订阅记录。"""
     assert set(Base.metadata.tables) == {
+        "vip_plan",
+        "vip_subscription",
         "course",
         "chapter",
         "video",

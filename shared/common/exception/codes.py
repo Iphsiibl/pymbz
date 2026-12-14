@@ -57,3 +57,5 @@ class ErrorCode(IntEnum):
 
     # ---- 平台门户（学员自助注册，决策 D-21）----
     AUTH_MOBILE_REGISTERED = 70008
+    # ---- 平台门户（假视频观看进度，2026-12-14 组长批准）----
+    VIDEO_NOT_FOUND = 70009

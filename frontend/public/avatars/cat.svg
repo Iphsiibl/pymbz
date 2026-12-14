@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="sky" x2=".6" y2="1"><stop stop-color="#f5e7ff"/><stop offset="1" stop-color="#b799ff"/></linearGradient>
+    <linearGradient id="fur" x2=".3" y2="1"><stop stop-color="#fff5e6"/><stop offset=".58" stop-color="#fffef8"/><stop offset="1" stop-color="#edccdf"/></linearGradient>
+    <linearGradient id="ink" x2=".5" y2="1"><stop stop-color="#675198"/><stop offset="1" stop-color="#2c234b"/></linearGradient>
+    <g id="eye">
+      <circle cx="43" cy="65" r="18" fill="#ffeecd" fill-opacity=".5" stroke="#39274f" stroke-width="4.5"/>
+      <path d="M39 64Q43 59 47 64" fill="none" stroke="#35234c" stroke-width="4" stroke-linecap="round"/>
+      <path d="M37 72h6" stroke="#f6a092" stroke-width="5" stroke-linecap="round"/>
+      <path d="M31 61q2-7 9-8" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/>
+    </g>
+  </defs>
+  <circle cx="64" cy="64" r="64" fill="url(#sky)"/>
+  <path d="M22 128Q26 92 64 92T106 128" fill="url(#ink)"/>
+  <path d="M42 97 64 120 86 97" fill="#ffb452"/>
+  <g transform="rotate(5 64 62)">
+    <path d="M19 53Q14 27 23 13Q27 7 49 29Q65 26 79 29Q98 9 104 14Q113 23 109 54Q126 102 64 103T19 53" fill="url(#fur)"/>
+    <path d="M18 56Q13 29 23 13Q27 7 49 29L63 27Q62 45 44 50Z" fill="url(#ink)"/>
+    <path d="M79 29Q98 9 104 14Q113 23 109 54L90 50Z" fill="#ff9034"/>
+    <path d="M25 44Q23 35 27 23L40 35ZM89 35l12-12q4 9 2 20Z" fill="#ffada8"/>
+    <path d="M10 61l16 2m34 0q4-4 8 0m34 0 16-2" fill="none" stroke="#39274f" stroke-width="5" stroke-linecap="round"/>
+    <use href="#eye"/><use href="#eye" x="42"/>
+    <path d="M60 74Q64 71 68 74L64 79Z" fill="#cf705e"/>
+    <path d="M57 81q4 5 7-2 3 7 7 2" fill="none" stroke="#502d44" stroke-width="2.6" stroke-linecap="round"/>
+    <path d="M10 76l11 1m-8 9 10-4m95-6-11 1m8 9-10-4" stroke="#673f74" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+  <path fill="white" d="m69 6 3 8 8 3-8 3-3 8-3-8-8-3 8-3zM15 40l2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/>
+</svg>

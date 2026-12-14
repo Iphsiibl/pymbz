@@ -1,0 +1,273 @@
+.end-test {
+  border: 1px solid #ffcc9960;
+  background: transparent;
+  color: #ffdbad;
+  padding: 9px 14px;
+  border-radius: 10px;
+}
+.end-test:hover { background: #ffdaac17 }
+.test-note { width:100%; color: #c4bac2 }
+.vip {
+  color: #fff9f4;
+  background:
+    radial-gradient(ellipse 42% 330px at 77% 11%, #63422f80, transparent),
+    radial-gradient(ellipse 55% 540px at 0 6%, #34304860, transparent), #101119;
+  padding: 12px 0 84px;
+  overflow: hidden;
+}
+.vip :is(h1, h2, p) {
+  margin: 0;
+}
+.intro {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 300px;
+}
+.intro::before {
+  content: '';
+  position: absolute;
+  inset: -30px -12vw 0 33%;
+  background: radial-gradient(#ffdead44 0.8px, transparent 1px) 0 0 / 19px 19px;
+  mask-image: radial-gradient(ellipse, black, transparent 70%);
+}
+.eyebrow,
+.features,
+.features span,
+.gold {
+  display: flex;
+  align-items: center;
+}
+.eyebrow {
+  gap: 13px;
+  color: #ffd09b;
+  letter-spacing: 0.18em;
+  font-weight: 600;
+  font-size: 13px;
+}
+.eyebrow span {
+  width: 33px;
+  height: 2px;
+  background: #ffba77;
+}
+i {
+  opacity: 0.5;
+}
+.intro h1 {
+  font-size: clamp(34px, 4vw, 56px);
+  line-height: 1.3;
+  letter-spacing: -0.035em;
+  margin: 16px 0 12px;
+}
+em {
+  font-style: normal;
+  background: linear-gradient(105deg, #fff0ca, #ffb471);
+  background-clip: text;
+  color: transparent;
+}
+.intro p {
+  color: #c1c0cd;
+  font-size: 17px;
+}
+.features {
+  margin-top: 28px;
+  gap: 26px;
+  font-weight: 500;
+}
+.features span {
+  gap: 8px;
+}
+.features svg {
+  color: #ffca8c;
+}
+.heading {
+  margin: 14px 0 22px;
+}
+h2 {
+  font-size: 23px;
+}
+.trial,
+.footnote,
+.state,
+.record {
+  color: #b6b6c6;
+  font-size: 14px;
+}
+.trial::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  background: #ffc485;
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  margin-right: 9px;
+}
+.plans {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+}
+.footnote {
+  text-align: center;
+  margin-top: 24px;
+}
+.state {
+  padding: 100px 20px;
+  text-align: center;
+}
+.membership,
+.history {
+  border: 1px solid #ffcb9140;
+  border-radius: 16px;
+  background: #ffcb910a;
+  padding: 20px 26px;
+  margin: 10px 0 32px;
+}
+.membership strong {
+  font-size: 19px;
+  color: #ffd39b;
+}
+.membership p {
+  margin-top: 4px;
+  color: #d9cabb;
+  font-size: 14px;
+}
+.gold {
+  padding: 10px 20px;
+  border-radius: 10px;
+  background: #ffcf97;
+  color: #32201b;
+  gap: 12px;
+  font-weight: 600;
+}
+.link {
+  border: 0;
+  background: none;
+  color: #ffdbad;
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.history {
+  margin: 34px 0 0;
+}
+.faq {
+  margin-top: 56px;
+}
+.faq h2 {
+  margin-bottom: 10px;
+}
+.faq details,
+.record {
+  border-bottom: 1px solid #ffffff20;
+  padding: 20px 0;
+}
+.record:last-child {
+  border: 0;
+  padding-bottom: 0;
+}
+summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  font-size: 16px;
+}
+summary::after {
+  content: '+';
+  color: #ffcf97;
+  font-size: 21px;
+  line-height: 1;
+}
+details[open] > summary::after {
+  content: '−';
+}
+.faq p {
+  color: #c1c0cd;
+  margin-top: 14px;
+  max-width: 850px;
+  line-height: 1.9;
+}
+@media (max-width: 1040px) {
+  .plans {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .features {
+    gap: 14px;
+    font-size: 14px;
+  }
+  .intro p {
+    font-size: 15px;
+  }
+  .intro {
+    min-height: 250px;
+  }
+}
+@media (max-width: 780px) {
+  .intro {
+    min-height: 0;
+    display: block;
+    padding: 36px 0 30px;
+  }
+  .intro h1 {
+    font-size: clamp(27px, 6.7vw, 38px);
+  }
+  .intro .art {
+    display: none;
+  }
+  .features {
+    gap: 18px;
+    margin-top: 20px;
+  }
+  .features span {
+    gap: 4px;
+  }
+}
+@media (max-width: 560px) {
+  .intro {
+    display: flex;
+    flex-direction: column;
+    text-align: center;
+    padding: 22px 0 0;
+  }
+  .intro .art {
+    display: block;
+    width: 80%;
+    margin: 6px auto;
+  }
+  .eyebrow,
+  .features {
+    justify-content: center;
+  }
+  .eyebrow span {
+    display: none;
+  }
+  .intro p {
+    font-size: 13px;
+  }
+  .features {
+    gap: 12px;
+    font-size: 12px;
+    flex-wrap: wrap;
+    margin-top: 16px;
+  }
+  .plans {
+    grid-template-columns: 1fr;
+  }
+  h2 {
+    font-size: 19px;
+  }
+  .heading {
+    margin: 6px 0 17px;
+  }
+  .trial {
+    font-size: 12px;
+  }
+  .footnote {
+    font-size: 13px;
+  }
+  .membership {
+    padding: 16px;
+  }
+}

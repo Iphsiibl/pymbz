@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>假视频引擎演示 · 一个引擎 × N 份课程配置（仅供测试）</title>
+<style>
+  body { margin:0; padding:40px 20px 64px; color:#1f2a24; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; background:#f6f8f6; display:grid; justify-items:center; }
+  .wrap { width:min(860px,100%); }
+  h1 { margin:0 0 6px; font-size:24px; }
+  h2 { margin:26px 0 10px; font-size:17px; color:#51605a; }
+  p.desc { margin:0 0 18px; color:#7a857f; font-size:14px; line-height:1.7; }
+  .slot { margin-bottom:14px; }
+  #addBtn { border:1px dashed #b9c4bd; background:#fff; color:#51605a; border-radius:10px; padding:12px 18px; font:inherit; font-size:14px; cursor:pointer; width:100%; }
+  #addBtn:hover { border-color:#f26f20; color:#f26f20; }
+  .hint { margin-top:14px; color:#7a857f; font-size:13px; line-height:1.8; }
+  .hint kbd { border:1px solid #e2e8e3; background:#fff; border-radius:5px; padding:1px 7px; font-size:12px; font-family:Consolas,monospace; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>假视频引擎演示（仅供测试）</h1>
+  <p class="desc">
+    页面里没有任何视频，也没有任何播放器代码——<code>fake-video-engine.js</code> 是引擎，
+    每门课只是一份配置。下面两个实例共用同一个引擎，时长 / 章节数 / 章节名 / 配色全由配置决定。
+  </p>
+
+  <h2>课程 A：机器学习入门 · 90 秒 / 6 章（默认渲染器）</h2>
+  <div id="slot-a" class="slot"></div>
+
+  <h2>课程 B：Vue 3 组件化实战 · 60 秒 / 4 章（自定义配色）</h2>
+  <div id="slot-b" class="slot"></div>
+
+  <h2>运行时动态挂载（模拟"30 门课"按需创建）</h2>
+  <div id="more"></div>
+  <button id="addBtn" type="button">＋ 再挂载一门课（每次 +5KB 都不需要：配置即可）</button>
+
+  <p class="hint">
+    交互：每个实例独立播放/seek。<kbd>空格</kbd> 播放暂停 · <kbd>←</kbd>/<kbd>→</kbd> ±5 秒 ·
+    <kbd>Home</kbd>/<kbd>End</kbd> · 点击画面切换播放 · 拖进度条 scrub。
+  </p>
+</div>
+
+<script src="./fake-video-engine.js"></script>
+<script>
+  'use strict'
+  const engines = []
+
+  // 课程 A：默认渲染器，6 章自动配色
+  engines.push(
+    new FakeVideoEngine('#slot-a', {
+      title: '机器学习入门 · 第 1 讲',
+      duration: 90,
+      sceneCount: 6,
+      chapters: ['机器学习概述', '过拟合与正则化', '模型评估指标', '神经网络基础', 'Transformer', '课程小结'],
+    }),
+  )
+
+  // 课程 B：自定义配色 + 自定义时长
+  engines.push(
+    new FakeVideoEngine('#slot-b', {
+      title: 'Vue 3 组件化实战 · 第 2 讲',
+      duration: 60,
+      sceneCount: 4,
+      chapters: ['组合式 API', '组件通信', '状态管理', '性能优化'],
+      palette: [
+        { c1: '#14532d', c2: '#15803d' },
+        { c1: '#1e3a8a', c2: '#2563eb' },
+        { c1: '#7c2d12', c2: '#ea580c' },
+        { c1: '#4c1d95', c2: '#7c3aed' },
+      ],
+    }),
+  )
+
+  // 动态挂载：证明"30 门课"只是 30 份配置，随用随建
+  let extra = 0
+  document.getElementById('addBtn').addEventListener('click', () => {
+    extra += 1
+    const slot = document.createElement('div')
+    slot.className = 'slot'
+    document.getElementById('more').appendChild(slot)
+    engines.push(
+      new FakeVideoEngine(slot, {
+        title: `动态挂载的课程 №${extra}`,
+        duration: 45,
+        sceneCount: 3,
+      }),
+    )
+  })
+</script>
+</body>
+</html>

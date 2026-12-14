@@ -5,10 +5,13 @@ import SalesAssistant from '@/components/SalesAssistant.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import SearchBox from '@/components/SearchBox.vue'
 import Icon from '@/components/Icon.vue'
+import StudentAvatar from '@/components/StudentAvatar.vue'
+import { useAvatarStore } from '@/stores/avatar'
 import { useAuthStore } from '@/stores/auth'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const badge = useAvatarStore()
 const expanded = ref(false)
 const showSales = computed(() => ['home', 'courses', 'course-detail'].includes(route.name))
 watch(
@@ -20,6 +23,7 @@ const nav = [
   ['/courses', '课程中心', ['courses', 'course-detail']],
   ['/my-courses', '学习中心', ['my-courses', 'learn', 'profile', 'practice', 'exam', 'analytics']],
   ['/teaching', 'AI 助教', ['chat', 'teaching']],
+  ['/vip', 'VIP 会员', ['vip']],
 ]
 function logout() {
   auth.logout()
@@ -39,16 +43,19 @@ function logout() {
           :class="{ current: names.includes(route.name) }"
           @click="expanded = false"
         >
-          {{ label }}
+          <svg v-if="path === '/vip'" class="crown" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="m2 6 5.7 4L12 3l4.3 7L22 6l-2.5 11h-15zM5 19h14v2H5z" />
+          </svg>{{ label }}
         </RouterLink>
         <SearchBox class="mobile-search" @submit="expanded = false" />
       </nav>
       <div class="account">
         <SearchBox v-if="route.name !== 'courses'" class="desktop-search" />
         <template v-if="auth.isLoggedIn">
-          <RouterLink class="person" to="/profile" aria-label="个人中心"
-            ><Icon name="user" />{{ auth.user?.displayName || '个人中心' }}</RouterLink
-          >
+          <RouterLink class="person" to="/profile" :aria-label="badge.isVip ? '个人中心，VIP 会员' : '个人中心'">
+            <StudentAvatar />
+            <span class="person-name">{{ auth.user?.displayName || '个人中心' }}</span>
+          </RouterLink>
           <button class="text-link" @click="logout">退出</button>
         </template>
         <template v-else>
@@ -171,8 +178,12 @@ nav a {
   font-weight: 500;
 }
 .person {
-  gap: 6px;
-  max-width: 124px;
+  gap: 10px;
+  min-height: 46px;
+}
+.person-name {
+  max-width: 8em;
+  text-overflow: ellipsis;
   overflow: hidden;
 }
 .account .action {
@@ -208,12 +219,13 @@ footer.with-sales {
 footer .line .line {
   gap: 24px;
 }
-@media (max-width: 1060px) {
+.crown { width: 20px; margin-right: 5px; color: #c87712; }
+@media (max-width: 1290px) {
   .desktop-search {
     display: none;
   }
 }
-@media (max-width: 820px) {
+@media (max-width: 925px) {
   .bar {
     height: 64px;
     gap: 12px;
@@ -265,14 +277,16 @@ footer .line .line {
     padding: 14px 10px;
   }
 }
+@media (min-width: 926px) and (max-width: 1060px), (min-width: 1291px) and (max-width: 1360px) {
+  .bar, nav { gap: 20px; }
+  .account { gap: 14px; }
+}
+@media (max-width: 440px), (min-width: 926px) and (max-width: 980px) {
+  .person-name { display: none; }
+}
 @media (max-width: 380px) {
   .account {
     gap: 9px;
-  }
-  .person {
-    font-size: 0;
-    gap: 0;
-    padding: 6px;
   }
 }
 </style>

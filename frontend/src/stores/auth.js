@@ -58,5 +58,13 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem(USER_KEY)
   }
 
-  return { token, user, studentId, isLoggedIn, login, register, logout }
+  function syncAvatar(avatar) {
+    if (!user.value || user.value.avatar === avatar) return
+    user.value = { ...user.value, avatar }
+    if (localStorage.getItem(TOKEN_KEY) === token.value) {
+      localStorage.setItem(USER_KEY, JSON.stringify(user.value))
+    }
+  }
+
+  return { token, user, studentId, isLoggedIn, login, register, logout, syncAvatar }
 })

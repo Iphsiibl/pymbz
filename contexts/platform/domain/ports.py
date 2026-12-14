@@ -13,10 +13,12 @@ from contexts.platform.domain.models import (
     CourseKnowledge,
     CoursePage,
     CoursePurchase,
+    CourseVideoOutline,
     LearningSnapshot,
     MyCoursePage,
     PracticeRecord,
     StudentAccount,
+    VideoProgress,
 )
 
 
@@ -136,8 +138,8 @@ class CoursePurchasePort(Protocol):
 
 @runtime_checkable
 class LearningRepositoryPort(Protocol):
-    """本地学习数据（只读 `student_video_progress` / `video` / `course` /
-    `practice_session` / `practice_answer`）。
+    """本地学习数据（读 `student_video_progress` / `video` / `course` /
+    `practice_session` / `practice_answer`；2026-12-14 起增加观看进度写入）。
 
     「我的课程」与「个人中心」的全部数字都从这里来。「我的课程」的口径是
     **该学员已购的课程**（决策 D-20：读 `student_course_purchase` 的有效记录）；
@@ -171,4 +173,39 @@ class LearningRepositoryPort(Protocol):
         `session_type` 传 `practice` / `chapter_exam` 时只给该类记录；
         缺省给全部。没有记录时返回空元组，不抛异常。
         """
+        ...
+
+    def list_video_progress(
+        self, *, student_id: str, course_id: str
+    ) -> dict[str, VideoProgress]:
+        """某学员在某门课下所有视频的观看进度，按 `video_id` 索引。
+
+        没有观看记录的视频不出现在字典里（调用方按缺省"从未观看"处理），
+        课程不存在 / 无记录时返回空字典，不抛异常。
+        """
+        ...
+
+    def save_video_progress(
+        self,
+        *,
+        student_id: str,
+        video_id: str,
+        position_seconds: int,
+        watched_delta_seconds: int = 0,
+        completed: bool = False,
+    ) -> VideoProgress | None:
+        """上报一次观看进度（**写 `student_video_progress`**，2026-12-14 组长批准）。
+
+        - 视频不存在 → 返回 `None`（不抛异常，应用层转 404）；
+        - 幂等 upsert：无记录则建行（completed_at 按需落），有记录则更新；
+        - `position_seconds` 截到 `[0, 视频时长]`；`watched_delta_seconds`
+          非 negative 即累加进 `total_watch_seconds`；
+        - `completed=True` **或** position ≥ 视频时长 → 补 `completed_at`
+          （只在首次补，已看完的完成时间不回退）；
+        - `last_watched_at` 每次上报都刷新（中国本地时间 naive）。
+        """
+        ...
+
+    def course_id_of_video(self, video_id: str) -> str | None:
+        """视频归属的课程 id（购课校验用）；视频不存在返回 `None`，不抛异常。"""
         ...
