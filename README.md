@@ -112,6 +112,8 @@ $env:TA_VECTOR_DIR = "data/ta-local"
 .\.venv\Scripts\python.exe -m scripts.admin_user operator --role admin
 ```
 
+在 [管理端登录页](http://localhost:5173/admin/login) 输入 **`operator`** 和刚设置的密码。示例中的 `--role admin` 用于授予管理员权限。如果创建时将 `operator` 换成了其他用户名，请用实际指定的用户名登录。
+
 | 角色 | 可用功能 |
 | --- | --- |
 | `admin` 管理员 | 课程、题目、销售线索、售前与教学会话抽检 |
