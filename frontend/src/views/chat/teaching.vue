@@ -159,6 +159,13 @@ function closeSourceDialog() {
   sourceDialog.value = false
 }
 
+/** 后端返回 ISO 时间串（如 2026-12-14T20:50:26+08:00），列表里显示成可读格式。 */
+function formatLastTime(value) {
+  if (!value) return ''
+  const m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/)
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : String(value)
+}
+
 onMounted(loadConversations)
 </script>
 
@@ -190,7 +197,7 @@ onMounted(loadConversations)
           @click="openConversation(c.conversationId)"
         >
           <span class="ta-hi-title">{{ c.title }}</span>
-          <span class="ta-hi-meta">{{ c.messageCount }} 条 · {{ c.lastTime }}</span>
+          <span class="ta-hi-meta">{{ c.messageCount }} 条 · {{ formatLastTime(c.lastTime) }}</span>
         </button>
       </aside>
 
