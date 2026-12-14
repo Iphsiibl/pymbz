@@ -69,13 +69,44 @@ jobs:
           cd frontend
           npm ci
           npm run build
+          # public 随 Git 一起传，只省略与构建产物完全相同的文件。
+          (cd dist && find . -type f -print0 | xargs -0 sha256sum) > dist.sha256
+          while IFS= read -r -d '' file; do
+            output="dist/${file#public/}"
+            if cmp -s "$file" "$output"; then rm "$output"; fi
+          done < <(git ls-files -z 'public/*.jpg' 'public/*.webp')
+
+      - name: 读取服务器版本并恢复旧流程遗留的失效挂载
+        id: deployed
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          fingerprint: ${{ vars.SSH_FINGERPRINT }}
+          capture_stdout: true
+          script: |
+            set -e
+            cd /opt/mbz
+            if test -s frontend/dist/index.html && ! curl -fsS --max-time 5 http://127.0.0.1:8081/ >/dev/null; then
+              docker compose up -d --no-deps --force-recreate nginx >&2
+            fi
+            git rev-parse HEAD
 
       - name: 把代码打成 git bundle
+        env:
+          DEPLOYED_SHA: ${{ steps.deployed.outputs.stdout }}
         run: |
           # 服务器在国内，直连 GitHub 的 HTTPS 常被中途截断（git 报
           # GnuTLS recv error (-110)），所以代码改由 runner 走 SSH 传过去，
           # 服务器不再需要自己连 GitHub。
-          git bundle create deploy.bundle HEAD
+          if [[ "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOYED_SHA" != "$GITHUB_SHA" ]] &&
+             git merge-base --is-ancestor "$DEPLOYED_SHA" HEAD; then
+            git bundle create deploy.bundle HEAD "^$DEPLOYED_SHA"
+          else
+            git bundle create deploy.bundle HEAD
+          fi
           git bundle verify deploy.bundle
           ls -lh deploy.bundle
 
@@ -88,7 +119,8 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           fingerprint: ${{ vars.SSH_FINGERPRINT }}
-          source: "frontend/dist,deploy.bundle"
+          command_timeout: 45m
+          source: "frontend/dist,frontend/dist.sha256,deploy.bundle"
           target: /opt/mbz/.deploy-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: 服务器更新代码并重建容器
@@ -118,6 +150,8 @@ jobs:
             # 同步 origin/main 指针，免得 git status 一直显示落后
             git update-ref refs/remotes/origin/main FETCH_HEAD
             echo "代码已更新到 $(git rev-parse --short HEAD)"
+            git archive HEAD:frontend/public '*.jpg' '*.webp' | tar -x -C "$stage/frontend/dist" --skip-old-files
+            (cd "$stage/frontend/dist" && sha256sum --quiet -c ../dist.sha256)
             docker compose up -d --build backend
             bash scripts/deploy_frontend.sh "$stage/frontend/dist" frontend/dist
             rm -rf -- "$stage"
