@@ -222,7 +222,7 @@ class LearningAnalyticsChatAgent:
         unwatched_titles = [v.title for v in context.unwatched_videos[:6]]
 
         subjective_text = (
-            f"{profile.subjective_avg_score}"
+            f"{profile.subjective_avg_score}/100"
             if profile.subjective_avg_score is not None
             else "暂无数据"
         )

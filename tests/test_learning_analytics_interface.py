@@ -306,7 +306,7 @@ def test_get_student_analytics_full_end_to_end_contract(
         "practiceAccuracy": round(5 / 9, 4),
         "examAccuracy": 0.5,
         "overallAccuracy": round(6 / 11, 4),
-        "subjectiveAvgScore": 3.4,
+        "subjectiveAvgScore": 68.0,
         "lastActiveAt": "2026-12-09T10:00:00+08:00",
     }
     assert data["trend"] == [

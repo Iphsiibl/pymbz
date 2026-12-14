@@ -16,7 +16,7 @@ class SharedMemoryAdapter:
     def __init__(self, memory: MemoryPort) -> None:
         self._memory = memory
 
-    def get_history(self, conversation_id: str, *, limit: int = 6) -> list[ChatTurn]:
+    def get_history(self, conversation_id: str, *, limit: int = 10) -> list[ChatTurn]:
         messages = self._memory.history(conversation_id)
         if limit > 0:
             messages = messages[-limit:]
