@@ -8,9 +8,12 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 
 from contexts.sales_assistant.application.admin import (
     GetConversationUseCase,
@@ -56,6 +59,40 @@ def sales_chat(
         )
     )
     return ok(outcome.to_api())
+
+
+def _sse_frame(event: Any) -> str:
+    """把一个 StreamEvent 序列化成标准 SSE 帧（event + data 两行）。"""
+    data = json.dumps(event.payload, ensure_ascii=False)
+    return f"event: {event.kind}\ndata: {data}\n\n"
+
+
+@router.post("/chat/stream")
+def sales_chat_stream(
+    payload: SalesChatRequest,
+    use_case: SalesChatUseCase = Depends(get_chat_use_case),
+) -> StreamingResponse:
+    """逐字流式对话（SSE）：delta 增量 → 可选 replace → done 带完整契约 data。
+
+    `media_type=text/event-stream` 禁缓存，前端用 fetch + ReadableStream 读取。
+    业务逻辑与 `/chat` 完全一致，仅输出方式不同；终审不通过时以 replace 覆盖。
+    """
+
+    def generate() -> Iterator[str]:
+        for event in use_case.execute_stream(
+            ChatCommand(
+                conversation_id=payload.conversationId,
+                message=payload.message,
+                user_id=payload.userId,
+            )
+        ):
+            yield _sse_frame(event)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/leads")

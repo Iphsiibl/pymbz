@@ -25,6 +25,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -179,6 +181,74 @@ class OpenAICompatAdapter:
                 usage.get("total_tokens"),
             )
         return content
+
+    def stream(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> Iterator[str]:
+        """流式补全：POST `stream=true`，逐块 yield `choices[0].delta.content`。
+
+        异常语义与 `complete` 一致（超时/连接/HTTP/限流都转成对应异常类）；
+        `data: [DONE]` 结束。骨架行（只有 role 没有 content）跳过，
+        网络中断在生成器内抛出，由上层话术层降级兜底。
+        """
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+        }
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if self.extra_body:
+            payload.update(self.extra_body)
+        self.calls.append(
+            LLMCall(prompt=prompt, system=system, schema=None,
+                    temperature=temperature, max_tokens=max_tokens)
+        )
+        try:
+            with self._client.stream("POST", "/chat/completions", json=payload) as resp:
+                if resp.status_code == 429:
+                    raise LLMRateLimitedError(
+                        f"LLM 服务限流（HTTP 429，{self.base_url}/chat/completions，model={self.model}）"
+                    )
+                if resp.status_code < 200 or resp.status_code >= 300:
+                    raise LLMUnavailableError(
+                        f"LLM 服务返回 HTTP {resp.status_code}"
+                        f"（{self.base_url}/chat/completions，model={self.model}）"
+                    )
+                for line in resp.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(raw)
+                        choices = chunk.get("choices") or []
+                        delta = choices[0].get("delta", {}) if choices else {}
+                        content = delta.get("content")
+                    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                        continue  # 单块解析失败跳过，不中断整条流
+                    if content:
+                        yield content
+        except httpx.TimeoutException as exc:
+            raise LLMTimeoutError(
+                f"LLM 流式响应超时（{self.base_url}/chat/completions，model={self.model}）：{exc}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise LLMUnavailableError(
+                f"无法连接 LLM 服务（{self.base_url}/chat/completions）：{exc}"
+            ) from exc
 
     def complete_json(
         self,
