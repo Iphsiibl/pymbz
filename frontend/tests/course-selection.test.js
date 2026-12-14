@@ -44,6 +44,25 @@ test('练习切换 A → B → A，旧请求的成功或失败都不影响当前
   assert.equal(state.pointsError.value, null)
 })
 
+test('切换权益筛选时回到第一页并清除原课程，缺资料和锁定课程不可选', async (t) => {
+  const state = await setup(t)
+  state.changePage(2)
+  await flush()
+  state.chooseCourse(state.coursePage.value.items[0])
+  assert.equal(state.selectedCourse.value.courseId, 'C')
+  state.changeScope('vip')
+  await flush()
+  assert.equal(state.page.value, 1)
+  assert.equal(state.scope.value, 'vip')
+  assert.equal(state.selectedCourse.value, null)
+  const [a,b] = state.coursePage.value.items
+  a.hasMaterial = false
+  b.access = 'locked'
+  state.chooseCourse(a)
+  state.chooseCourse(b)
+  assert.equal(state.selectedCourse.value, null)
+})
+
 test('出题时锁定课程、分页和知识点，解锁后翻页清空所选内容', async (t) => {
   const state = await setup(t)
   const [a, b] = state.items

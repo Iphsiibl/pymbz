@@ -7,7 +7,7 @@
  * 「继续未完成会话」的接口，页面里不编造这条提示（详见回报里的缺口说明）。
  *
  * 数据全部来自本系统后端：
- * - `GET /me/courses` 课程列表（只列**已购**课程，决策 D-20；空态给「去购课」引导）
+ * - `GET /me/learning-courses` 有学习权限的课程（单课优先）
  * - `POST /practice/chapter-exam` 出题（出题上下文 = 各视频标题 + 摘要）
  * - `POST /practice/grade` 判分
  * - `GET /practice/history` 和 `GET /practice/{practiceId}` 已提交记录与试卷回顾
@@ -18,7 +18,8 @@ import { ElMessage } from 'element-plus'
 
 import { fetchKnowledgePoints } from '@/api/catalog'
 import { startChapterExam } from '@/api/practice'
-import { fetchMyCourses } from '@/api/me'
+import { fetchLearningCourses } from '@/api/vip'
+import CourseAccessFilters from '@/components/CourseAccessFilters.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import { PAGE_SIZE, useCourseSelection } from '../practice/useCourseSelection.js'
@@ -39,13 +40,13 @@ const phase = ref('setup') // setup | answer
 const starting = ref(false)
 const {
   page, coursePage, loadingCourses, courseError, retryCourses,
-  selectedCourse, changePage, chooseCourse,
-} = useCourseSelection(fetchMyCourses, starting)
+  selectedCourse, changePage, chooseCourse, scope, changeScope,
+} = useCourseSelection(fetchLearningCourses, starting, 'exam')
 const session = ref(null)
 
 const recordsVisible = ref(false)
 
-/** 一门都没购：引导到课程中心购课。 */
+/** 前往课程中心选课。 */
 function goBuyCourses() {
   router.push('/courses')
 }
@@ -64,11 +65,17 @@ async function startExam() {
   starting.value = true
   try {
     const points = await fetchKnowledgePoints(course.courseId)
+    const videos = (points?.items || []).filter((item) => item.summary?.trim())
+    if (!videos.length) {
+      ElMessage.warning('该课程暂无可用考试摘要')
+      retryCourses()
+      return
+    }
     const data = await startChapterExam({
       studentId: studentId.value,
       courseId: course.courseId,
       courseTitle: course.title,
-      videos: (points?.items || []).map((item) => ({
+      videos: videos.map((item) => ({
         videoId: item.videoId,
         title: item.title,
         summary: item.summary,
@@ -88,6 +95,7 @@ async function startExam() {
     }
     phase.value = 'answer'
   } catch (error) {
+    if (error?.code === 70007) retryCourses()
     // http 拦截器已展示接口错误，避免重复弹窗。
     if (error?.code == null) ElMessage.error('出题失败，请稍后重试')
   } finally {
@@ -124,16 +132,17 @@ function backToSetup() {
         <header class="card__head">
           <span class="card__step">1</span>
           <h2 class="card__title">选择课程</h2>
-          <span v-if="coursePage" class="card__meta">已购 {{ coursePage.total }} 门课程</span>
+          <span v-if="coursePage" class="card__meta">共 {{ coursePage.total }} 门课程</span>
         </header>
 
+        <CourseAccessFilters class="access-tabs" :scope="scope" :disabled="starting" @change="changeScope" />
         <div v-loading="loadingCourses" class="courses">
           <CourseCard
             v-for="course in coursePage?.items"
             :key="course.courseId"
             :course="course"
             selectable
-            :disabled="starting"
+            :disabled="starting || !course.hasMaterial"
             :selected="selectedCourse?.courseId === course.courseId"
             @click="chooseCourse(course)"
           />
@@ -142,9 +151,10 @@ function backToSetup() {
         <RequestState v-if="courseError" :error="courseError" @retry="retryCourses" />
         <el-empty
           v-else-if="!loadingCourses && !coursePage?.items?.length"
-          description="还没有已购课程——去课程中心挑一门，购买后再来考试"
+          :description="scope === 'purchase' ? '还没有单独购买的课程' : scope === 'vip' && coursePage?.vip.active ? '暂无额外的 VIP 课程' : '暂无可用课程，请购买单课或开通 VIP'"
         >
-          <button class="exam__records" type="button" @click="goBuyCourses">去购课</button>
+          <button class="exam__records" type="button" @click="goBuyCourses">去选课</button>
+          <RouterLink v-if="!coursePage?.vip.active" to="/vip" class="text-link vip-link">开通或续订 VIP</RouterLink>
         </el-empty>
 
         <div v-if="coursePage?.totalPages > 1" class="pagination">
@@ -277,6 +287,11 @@ function backToSetup() {
   white-space: nowrap;
 }
 
+.access-tabs { margin: 18px 24px 0; }
+.vip-link { margin-left: 14px; }
+@media (max-width: 900px) {
+  .access-tabs { margin-inline: 16px; }
+}
 .courses {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

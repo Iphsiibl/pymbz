@@ -5,7 +5,8 @@ import { ElMessage } from 'element-plus'
 import Icon from '@/components/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRequest } from '@/composables/useRequest'
-import { fetchPlans, fetchVip, subscribe, stopRenewal } from '@/api/vip'
+import { notifyAccessChanged, useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
+import { fetchPlans, fetchVip, subscribe, stopRenewal, cancelTestMembership } from '@/api/vip'
 import VipPass from './VipPass.vue'
 import PlanCard from './PlanCard.vue'
 
@@ -23,6 +24,15 @@ const { data, loading, error, retry } = useRequest(
   },
 )
 const current = computed(() => data.value?.membership?.current)
+const lastPlan = computed(() => data.value?.membership?.history[0])
+useEntitlementExpiry(() => current.value && {
+  active: true,
+  expiresAt: current.value.periodEnd,
+  serverTime: data.value.membership.serverTime,
+}, () => {
+  confirmCancel.value = false
+  retry()
+})
 const monthly = computed(() => data.value?.plans.find((p) => p.code === 'month')?.priceFen)
 const when = (value) => value?.slice(0, 16).replace('T', ' ')
 watch(
@@ -31,18 +41,20 @@ watch(
     confirmCancel.value = false
   },
 )
-async function change(plan) {
+async function change(plan, endNow = false) {
   if (pending.value) return
   if (!auth.isLoggedIn) {
     return router.push({ path: '/login', query: { redirect: '/vip?plan=' + plan.code } })
   }
   const snapshot = data.value
-  pending.value = plan?.code || 'cancel'
+  pending.value = plan?.code || (endNow ? 'end' : 'cancel')
   try {
-    const result = plan ? await subscribe(plan.code) : await stopRenewal(current.value.id)
+    const result = plan ? await subscribe(plan.code) : endNow
+      ? await cancelTestMembership(current.value.id) : await stopRenewal(current.value.id)
     if (snapshot !== data.value) return
     snapshot.membership = result
-    ElMessage.success(plan ? '测试 VIP 已开通，未扣款' : '已取消连续订阅，当期权益保留至到期')
+    notifyAccessChanged()
+    ElMessage.success(plan ? '测试 VIP 已开通，未扣款' : endNow ? '已取消测试会员，可重新开通' : '已取消连续订阅，当期权益保留至到期')
   } catch {
     retry()
   } finally {
@@ -83,12 +95,19 @@ async function change(plan) {
           </p>
         </div>
         <div class="line">
-          <button v-if="current.autoRenew" class="link" @click="confirmCancel = true">
+          <button v-if="current.autoRenew" :disabled="!!pending" class="link" @click="confirmCancel = true">
             取消续订
+          </button>
+          <button class="end-test" :disabled="!!pending" @click="change(null, true)">
+            {{ pending === 'end' ? '正在取消…' : '立即取消会员（测试）' }}
           </button>
           <RouterLink class="gold" to="/courses">去选课 <Icon name="arrow" /></RouterLink>
         </div>
+        <small class="test-note">立即取消会结束当前 VIP 权益，单独购买的课程和学习记录将保留。</small>
       </section>
+      <div v-if="!current && lastPlan && lastPlan.cancelledAt === lastPlan.periodEnd" class="footnote" role="status">
+        测试会员已取消，可重新选择任一方案开通。
+      </div>
       <div class="heading line spread">
         <h2>选择会员方案</h2>
         <span class="trial">测试订阅 · 开通不扣款</span>
@@ -119,7 +138,7 @@ async function change(plan) {
         <div v-for="item in data.membership.history" :key="item.id" class="line spread record">
           <span>{{ item.planName }} · 测试开通</span>
           <span>{{ when(item.startedAt) }} 至 {{ when(item.periodEnd) }}</span>
-          <span>{{ item.active ? (item.autoRenew ? '连续订阅中' : '生效中') : '已到期' }}</span>
+          <span>{{ item.active ? (item.autoRenew ? '连续订阅中' : '生效中') : item.cancelledAt === item.periodEnd ? '已取消' : '已到期' }}</span>
         </div>
       </details>
       <section class="faq">
@@ -127,7 +146,7 @@ async function change(plan) {
         <details>
           <summary>VIP 能观看哪些内容？</summary>
           <p>
-            有效期内可从课程中心进入所有已发布课程，无需逐门购买。可用课时和资料以课程页面为准，演示播放器不含正式视频。练习和考试仍按单课购买记录及原有次数规则开放。
+            有效期内可学习所有已发布课程，并使用有出题资料的课程进行练习和考试。每日次数限制不变。会员到期后，已购课程、学习进度与历史作答仍会保留。演示播放器不含正式视频。
           </p>
         </details>
         <details>

@@ -6,7 +6,7 @@
  * 头部显示「已选 N 个 · 约 X 分钟」）→ 「出 题」按钮 → 答题页。
  *
  * 数据全部来自本系统后端，不调上游接口：
- * - `GET /me/courses` 课程列表（只列**已购**课程，决策 D-20；空态给「去购课」引导）
+ * - `GET /me/learning-courses` 有学习权限的课程（单课优先）
  * - `GET /catalog/courses/{id}/knowledge-points` 该课程的知识点（= 本地 video）
  * - `POST /practice/generate` 出题（后端自己从 video.content_md 读课件）
  * - `POST /practice/grade` 判分
@@ -19,7 +19,8 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchAvailableVideos, generatePractice } from '@/api/practice'
-import { fetchMyCourses } from '@/api/me'
+import { fetchLearningCourses } from '@/api/vip'
+import CourseAccessFilters from '@/components/CourseAccessFilters.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import { PAGE_SIZE, useCourseSelection, usePracticePoints } from './useCourseSelection.js'
@@ -47,8 +48,8 @@ const phase = ref('setup') // setup | answer
 const generating = ref(false)
 const {
   page, coursePage, loadingCourses, courseError, retryCourses,
-  selectedCourse, changePage, chooseCourse,
-} = useCourseSelection(fetchMyCourses, generating)
+  selectedCourse, changePage, chooseCourse, scope, changeScope,
+} = useCourseSelection(fetchLearningCourses, generating, 'practice')
 const {
   knowledgePoints, loadingPoints, pointsError, retryPoints, selectedPoints, togglePoint,
 } = usePracticePoints(
@@ -116,7 +117,7 @@ const canGenerate = computed(
   () => Boolean(selectedCourse.value) && selectedCount.value > 0 && durationOk.value && !generating.value,
 )
 
-/** 一门都没购：引导到课程中心购课。 */
+/** 前往课程中心选课。 */
 function goBuyCourses() {
   router.push('/courses')
 }
@@ -155,6 +156,7 @@ async function generate() {
     }
     phase.value = 'answer'
   } catch (error) {
+    if (error?.code === 70007) retryCourses()
     // http 拦截器已展示接口错误，避免重复弹窗。
     if (error?.code == null) ElMessage.error('出题失败，请稍后重试')
   } finally {
@@ -192,16 +194,17 @@ function backToSetup() {
         <header class="card__head">
           <span class="card__step">1</span>
           <h2 class="card__title">选择课程</h2>
-          <span v-if="coursePage" class="card__meta">已购 {{ coursePage.total }} 门课程</span>
+          <span v-if="coursePage" class="card__meta">共 {{ coursePage.total }} 门课程</span>
         </header>
 
+        <CourseAccessFilters class="access-tabs" :scope="scope" :disabled="generating" @change="changeScope" />
         <div v-loading="loadingCourses" class="courses">
           <CourseCard
             v-for="course in coursePage?.items"
             :key="course.courseId"
             :course="course"
             selectable
-            :disabled="generating"
+            :disabled="generating || !course.hasMaterial"
             :selected="selectedCourse?.courseId === course.courseId"
             @click="chooseCourse(course)"
           />
@@ -210,9 +213,10 @@ function backToSetup() {
         <RequestState v-if="courseError" :error="courseError" @retry="retryCourses" />
         <el-empty
           v-else-if="!loadingCourses && !coursePage?.items?.length"
-          description="还没有已购课程——去课程中心挑一门，购买后再来练习"
+          :description="scope === 'purchase' ? '还没有单独购买的课程' : scope === 'vip' && coursePage?.vip.active ? '暂无额外的 VIP 课程' : '暂无可用课程，请购买单课或开通 VIP'"
         >
-          <button class="practice__records" type="button" @click="goBuyCourses">去购课</button>
+          <button class="practice__records" type="button" @click="goBuyCourses">去选课</button>
+          <RouterLink v-if="!coursePage?.vip.active" to="/vip" class="text-link vip-link">开通或续订 VIP</RouterLink>
         </el-empty>
 
         <div v-if="coursePage?.totalPages > 1" class="pagination">
@@ -256,10 +260,10 @@ function backToSetup() {
               class="point"
               :class="{ 'point--active': selectedPoints.some((item) => item.videoId === point.videoId) }"
               type="button"
-              :disabled="generating"
+              :disabled="generating || !point.hasContent"
               @click="togglePoint(point)"
             >
-              {{ index + 1 }}、{{ displayTitle(point.title) }}
+              {{ index + 1 }}、{{ displayTitle(point.title) }}{{ point.hasContent ? '' : '（暂无课件）' }}
             </button>
           </div>
           <div class="duration" :class="`duration--${durationState}`">
@@ -386,6 +390,11 @@ function backToSetup() {
 
 /* ---------------- 课程卡片 ---------------- */
 
+.access-tabs { margin: 18px 24px 0; }
+.vip-link { margin-left: 14px; }
+@media (max-width: 900px) {
+  .access-tabs { margin-inline: 16px; }
+}
 .courses {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

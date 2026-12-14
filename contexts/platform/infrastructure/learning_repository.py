@@ -101,15 +101,21 @@ class SqlLearningRepository:
             .all()
         )
 
+        items = self.course_cards(student_id, rows)
+        return MyCoursePage(items=items, total=total, page=page, page_size=page_size)
+
+    def course_cards(
+        self, student_id: str, rows: list[CourseModel]
+    ) -> tuple[MyCourseCard, ...]:
+        """复用整页聚合，购课与会员列表使用相同的进度、时长和章节口径。"""
         page_ids = [row.course_id for row in rows]
         progress = self._progress_by_course(student_id, page_ids)
         chapter_counts = self._chapter_counts(page_ids)
         # 快照课程缺时长时保留未知。仅本地课程按课时汇总，整页共用一次查询。
         durations = self._video_totals([row.course_id for row in rows if row.lesson_num is None])
-        items = tuple(
+        return tuple(
             self._build_card(row, progress, chapter_counts, durations) for row in rows
         )
-        return MyCoursePage(items=items, total=total, page=page, page_size=page_size)
 
     def _purchased_course_ids(self, student_id: str) -> list[str]:
         """该学员**已购**的课程 id（`status = active`，去重、排序）——决策 D-20 口径。"""

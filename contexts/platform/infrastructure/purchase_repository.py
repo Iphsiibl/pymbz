@@ -41,8 +41,9 @@ class SqlCoursePurchaseRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def has_vip(self, student_id: str) -> bool:
-        return membership.has_vip(self._session, student_id)
+    def vip_covers(self, student_id: str, course_id: str) -> bool:
+        course = self._session.get(CourseModel, course_id)
+        return bool(course and course.listed and membership.has_vip(self._session, student_id))
 
     def _find_row(self, *, student_id: str, course_id: str) -> PurchaseModel | None:
         return (

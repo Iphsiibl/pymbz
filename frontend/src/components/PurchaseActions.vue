@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { fetchVip } from '@/api/vip'
+import { notifyAccessChanged, useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
 import { fetchPurchaseStatus, purchaseCourse, cancelPurchase } from '@/api/me'
 import { isActivePurchase } from '@/utils/courses'
 import { useRequest } from '@/composables/useRequest'
@@ -35,6 +36,14 @@ const { data: vip, retry: refreshVip } = useRequest(
   () => auth.token,
   token => token ? fetchVip() : null,
 )
+useEntitlementExpiry(() => vip.value?.current && {
+  active: true,
+  expiresAt: vip.value.current.periodEnd,
+  serverTime: vip.value.serverTime,
+}, () => {
+  refreshVip()
+  retry()
+})
 function confirm() {
   if (!auth.isLoggedIn) return router.push({ path: '/login', query: { redirect: route.fullPath } })
   show.value = true
@@ -50,6 +59,7 @@ async function submit() {
       : isActivePurchase(result, id)
     if (valid) {
       data.value = result
+      notifyAccessChanged()
       refreshVip()
       ElMessage.success(cancelling ? '已退课，原学习记录保留' : '已加入我的课程')
     } else {

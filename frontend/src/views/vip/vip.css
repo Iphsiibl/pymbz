@@ -1,3 +1,12 @@
+.end-test {
+  border: 1px solid #ffcc9960;
+  background: transparent;
+  color: #ffdbad;
+  padding: 9px 14px;
+  border-radius: 10px;
+}
+.end-test:hover { background: #ffdaac17 }
+.test-note { width:100%; color: #c4bac2 }
 .vip {
   color: #fff9f4;
   background:
