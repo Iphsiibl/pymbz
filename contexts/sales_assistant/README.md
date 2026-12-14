@@ -72,6 +72,7 @@ contexts/sales_assistant/
 
 1. **不编造**：`courses` 只来自 `course` 表；无匹配返回 `[]`，`reply` 如实告知并引导留资。
 2. **话术不得出现课时与价格**（D-11）：`courses[].durationSeconds` 照常返回，但 `reply` 文本里不能提；`reply.py` 有禁词校验，兜底话术也受同一约束。
+   校验不通过时**先按句修剪**（只删违规句与承接它的转折句，保留模型措辞），修不动（单句/删完结构不达标）才整段降级——整段换模板一眼假。
 3. **手机号展示必须脱敏**：招生侧（话术、日志、留资响应）统一用 `LeadDraft.masked_contact`（内部走 `string_util.mask_phone`）；
    **唯一例外**：管理端线索列表/详情返回明文（演示期业务要求，对 §12.3 的显式豁免，`LeadView.phone/wechat`）。
 4. **多轮记忆与落库分离**：`MemoryPort` 只放运行期上下文，`conversation_message` 只用于落库/查询，不要互相顶替。

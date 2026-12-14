@@ -112,10 +112,17 @@ class ReplyRequest:
 
 @dataclass(frozen=True, slots=True)
 class ReplyResult:
-    """话术结果。degraded=True 表示 LLM 重试后仍失败，已降级为确定性兜底话术。"""
+    """话术结果。
+
+    - `degraded=True`：LLM 重试后仍失败或整段不合规，已换成确定性兜底话术；
+    - `repaired=True`：模型输出里有违规句，已按句删掉违规部分，其余措辞保留。
+
+    两者互斥：能修剪就不整段降级——模板话术一眼假，修剪版还是模型写的。
+    """
 
     text: str
     degraded: bool = False
+    repaired: bool = False
 
 
 @dataclass(frozen=True, slots=True)
