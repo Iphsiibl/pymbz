@@ -291,3 +291,4 @@ docs/接口清单.xlsx
 
 # 部署时从 CI runner 传下来的代码包（用完即删）
 deploy.bundle
+/.deploy-*/
