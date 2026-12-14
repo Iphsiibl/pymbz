@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,6 +44,19 @@ class FakeLLMAdapter:
                     temperature=temperature, max_tokens=max_tokens)
         )
         return self._next_raw()
+
+    def stream(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> Iterator[str]:
+        """流式版 complete：按字符切块 yield，模拟真实服务的增量返回。"""
+        raw = self.complete(prompt, system=system, temperature=temperature, max_tokens=max_tokens)
+        for char in raw:
+            yield char
 
     def complete_json(
         self,

@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +27,7 @@ from contexts.sales_assistant.domain.ports import (
     FaqIndexPort,
     ReplyComposerPort,
     ReplyRequest,
+    StreamEvent,
 )
 from contexts.sales_assistant.domain.value_objects import (
     CategoryTree,
@@ -141,6 +142,84 @@ class SalesChatUseCase:
             need_lead=need_lead_for(intent),
             recorded=recorded,
         )
+
+    def execute_stream(self, command: ChatCommand) -> Iterator[StreamEvent]:
+        """`execute` 的流式版：意图/FAQ/查课/落库完全一致，仅话术生成逐块输出。
+
+        事件序列：
+        - 若干 `delta`（逐字增量）
+        - 至多一个 `replace`（终审不通过时，用合规文本覆盖已推出的 delta）
+        - 一个 `done`（带契约 §2.2 的完整 data + 终审后的 reply）
+
+        落库与记忆写入放在流结束后，用**终审文本**（而非中途 delta 拼接），
+        保证库里存的、前端显示的、规则校验过的是同一份合规文本。
+        """
+        history = list(self._memory.history(command.conversation_id))
+        tree = self._catalog.get_tree(conversation_id=command.conversation_id)
+
+        hits = self._collect_faq_hits(command, history)
+        if hits:
+            intent, courses, request = self._faq_stream_request(command, hits, tree, history)
+        else:
+            previous = detect_intent_from_history(
+                [turn.content for turn in history if turn.role == "user"],
+                tree=tree,
+            )
+            intent = detect_intent(command.message, previous=previous, tree=tree)
+            courses = self._resolve_courses(intent)
+            request = ReplyRequest(intent=intent, courses=courses, tree=tree, history=history)
+
+        final_text = ""
+        for piece in self._composer.compose_stream(request):
+            if piece.delta:
+                yield StreamEvent(kind="delta", payload={"text": piece.delta})
+            if piece.final is not None:
+                final_text = piece.final
+                if piece.replaced:
+                    yield StreamEvent(kind="replace", payload={"text": piece.final})
+
+        if not final_text:
+            # 极端兜底：流式一次 delta 都没产出（如空响应），用非流式结果补上
+            fallback = self._composer.compose(request)
+            final_text = fallback.text
+            yield StreamEvent(kind="delta", payload={"text": final_text})
+
+        self._memory.append(command.conversation_id, "user", command.message)
+        self._memory.append(command.conversation_id, "assistant", final_text)
+        recorded = self._record(command, final_text)
+        outcome = ChatOutcome(
+            conversation_id=command.conversation_id,
+            reply=final_text,
+            intent=intent,
+            courses=courses,
+            need_lead=need_lead_for(intent),
+            recorded=recorded,
+        )
+        yield StreamEvent(kind="done", payload=outcome.to_api())
+
+    def _faq_stream_request(
+        self,
+        command: ChatCommand,
+        hits: Sequence[FaqHit],
+        tree: CategoryTree,
+        history: Sequence[DialogueTurn],
+    ) -> tuple[Intent, Sequence[Course], ReplyRequest]:
+        """FAQ 命中的流式请求：intent/courses 与 `_answer_faq` 保持一致。"""
+        best = hits[0]
+        intent = Intent(
+            level1=None,
+            level2=None,
+            kind=IntentKind.ENROLLMENT if best.category == "enrollment" else IntentKind.STUDY,
+            action=GuidanceAction.ANSWER_FAQ,
+        )
+        request = ReplyRequest(
+            intent=intent,
+            courses=(),
+            tree=tree,
+            history=history,
+            faq_hits=tuple(hits),
+        )
+        return intent, (), request
 
     def _collect_faq_hits(
         self,

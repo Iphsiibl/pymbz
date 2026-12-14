@@ -6,10 +6,10 @@ application 层只依赖本文件的 Protocol，具体实现放 infrastructure�
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from contexts.sales_assistant.domain.lead import LeadDraft
 from contexts.sales_assistant.domain.value_objects import CategoryTree, Course, Intent
@@ -118,6 +118,29 @@ class ReplyResult:
     degraded: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class StreamPiece:
+    """流式话术的一块输出。
+
+    - `delta` 非空：一段增量文本，直接推给前端逐字显示；
+    - `delta` 为空且 `final` 不为 None：生成结束的终审结果。
+      `final` 是过完规则闸门的最终文本（可能是合规原文，也可能是兜底），
+      `replaced` 为 True 表示与前面推出的 delta 不同、前端需要替换已显示内容。
+    """
+
+    delta: str = ""
+    final: str | None = None
+    replaced: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StreamEvent:
+    """应用层流式事件：SSE 路由直接序列化这三类事件。"""
+
+    kind: str  # "delta" | "done" | "replace"
+    payload: dict[str, Any]
+
+
 @runtime_checkable
 class CourseCatalogPort(Protocol):
     """课程目录（决策 D-14：v1.0 用本地 course 表，后续换外部系统只换适配器）。"""
@@ -206,6 +229,16 @@ class ReplyComposerPort(Protocol):
 
     def compose(self, request: ReplyRequest) -> ReplyResult:
         ...
+
+    def compose_stream(self, request: ReplyRequest) -> Iterator[StreamPiece]:
+        """流式话术：逐块 yield `delta`，最后 yield 一块带 `final` 的终审结果。
+
+        默认实现退化为一次性 `compose`，保证只实现 `compose` 的替身仍满足协议；
+        真实实现（LLMReplyComposer）覆盖它做逐字流式。终审仍要过规则闸门。
+        """
+        result = self.compose(request)
+        yield StreamPiece(delta=result.text)
+        yield StreamPiece(final=result.text)
 
 
 @runtime_checkable

@@ -13,6 +13,92 @@ export async function sendSalesChat(payload) {
   return http.post('/sales/chat', payload)
 }
 
+/**
+ * 逐字流式对话（SSE）——与 sendSalesChat 业务逻辑一致，仅输出方式不同。
+ *
+ * 不用 axios：它要等完整响应，无法逐块读流。这里用原生 fetch + ReadableStream，
+ * 解析标准 SSE 帧（event / data 双行），按事件类型回调：
+ * - onDelta(text)：增量文本，前端逐字 append
+ * - onReplace(text)：终审不通过，用合规文本覆盖已显示的 delta
+ * - onDone(data)：完整契约 data（courses/intent/needLead）
+ *
+ * @returns {Promise<void>} 流正常结束时 resolve；HTTP 错误或流中断 reject。
+ */
+export async function streamSalesChat(payload, { onDelta, onReplace, onDone, signal } = {}) {
+  const token = localStorage.getItem('mbz_token') || ''
+  const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  const response = await fetch('/api/v1/sales/chat/stream', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  })
+  if (!response.ok) {
+    let message = `流式请求失败（${response.status}）`
+    try {
+      const body = await response.json()
+      if (body?.message) message = body.message
+    } catch {
+      /* 非 JSON 错误体，用默认提示 */
+    }
+    const error = new Error(message)
+    error.status = response.status
+    throw error
+  }
+  if (!response.body) throw new Error('浏览器不支持流式响应')
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  // 单帧事件：event 行 + data 行；按空行分帧
+  let eventName = ''
+  let dataLines = []
+
+  const dispatch = () => {
+    if (!eventName || !dataLines.length) return
+    const raw = dataLines.join('\n')
+    let data
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      eventName = ''
+      dataLines = []
+      return
+    }
+    if (eventName === 'delta') onDelta?.(data.text)
+    else if (eventName === 'replace') onReplace?.(data.text)
+    else if (eventName === 'done') onDone?.(data)
+    eventName = ''
+    dataLines = []
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    // SSE 以空行分隔帧；兼容 \n\n 与 \r\n\r\n
+    const frames = buffer.split(/\r?\n\r?\n/)
+    buffer = frames.pop() ?? ''
+    for (const frame of frames) {
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim()
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+      }
+      dispatch()
+    }
+  }
+  // 处理末尾无空行的残留帧
+  if (buffer.trim()) {
+    for (const line of buffer.split(/\r?\n/)) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+    }
+    dispatch()
+  }
+}
+
 export async function submitSalesLead(payload) {
   return http.post('/sales/leads', payload)
 }

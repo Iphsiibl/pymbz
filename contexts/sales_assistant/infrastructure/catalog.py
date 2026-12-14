@@ -115,6 +115,7 @@ class SqlCourseCatalog:
                 else fallback_duration
             ),
             description=row.description,
+            cover=row.cover_url,
             subject_level1=row.subject_level1,
             subject_level2=row.subject_level2,
         )

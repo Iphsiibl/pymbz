@@ -151,6 +151,86 @@ def test_intent_api_shape_matches_contract() -> None:
     assert payload == {"level1": "人工智能", "level2": "机器学习", "clarified": True}
 
 
+# ------------------------------------------------------- 二级别名 / 简称 / 歧义（SA-01）
+
+
+REAL_TREE = CategoryTree(
+    levels={
+        "人工智能": ("机器学习", "大模型算法开发岗", "大模型应用开发岗"),
+        "前端开发": ("JavaScript", "jquery"),
+        "后端开发": (
+            "JavaEE", "Java基础", "作业讲解", "实战项目", "操作系统与架构设计", "框架技术"
+        ),
+        "数据库开发": ("数据库与JDBC",),
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("算法开发", "大模型算法开发岗"),
+        ("算法", "大模型算法开发岗"),
+        ("底层算法研究", "大模型算法开发岗"),
+        ("大模型算法", "大模型算法开发岗"),
+        ("应用开发岗", "大模型应用开发岗"),
+        ("应用落地", "大模型应用开发岗"),
+        ("做应用", "大模型应用开发岗"),
+    ],
+)
+def test_level2_alias_reaches_recommendation(message: str, expected: str) -> None:
+    # AI 方向的简称/语义描述应直接定位二级，不再复读细分列表
+    previous = Intent(level1="人工智能", action=GuidanceAction.ASK_LEVEL2)
+
+    intent = detect_intent(message, previous=previous, tree=REAL_TREE)
+
+    assert intent.level1 == "人工智能"
+    assert intent.level2 == expected
+    assert intent.action == GuidanceAction.RECOMMEND
+    assert intent.clarified is True
+
+
+@pytest.mark.parametrize(
+    ("message", "level1", "level2"),
+    [
+        ("框架", "后端开发", "框架技术"),
+        ("操作系统", "后端开发", "操作系统与架构设计"),
+        ("实战", "后端开发", "实战项目"),
+        ("作业", "后端开发", "作业讲解"),
+        ("jquery", "前端开发", "jquery"),
+        ("jdbc", "数据库开发", "数据库与JDBC"),
+    ],
+)
+def test_level2_short_name_or_reverse_contains(message: str, level1: str, level2: str) -> None:
+    # 未给一级时，简称/反向包含也能反查到一级和二级
+    intent = detect_intent(message, tree=REAL_TREE)
+
+    assert (intent.level1, intent.level2) == (level1, level2)
+    assert intent.action == GuidanceAction.RECOMMEND
+
+
+def test_ambiguous_level2_asks_instead_of_guessing() -> None:
+    # A+B：已选一级下命中多个不同二级 → 追问，不按长度硬猜
+    previous = Intent(level1="人工智能", action=GuidanceAction.ASK_LEVEL2)
+
+    intent = detect_intent("算法和应用都想了解", previous=previous, tree=REAL_TREE)
+
+    assert intent.level1 == "人工智能"
+    assert intent.level2 is None
+    assert intent.action == GuidanceAction.ASK_LEVEL2
+
+
+def test_full_dialogue_replays_to_recommendation() -> None:
+    # 复现线上对话：人工智能 → 算法 → 底层算法研究，应走到推荐而非复读
+    state = detect_intent_from_history(
+        ["人工智能", "算法", "底层算法研究"], tree=REAL_TREE
+    )
+
+    assert state.level1 == "人工智能"
+    assert state.level2 == "大模型算法开发岗"
+    assert state.action == GuidanceAction.RECOMMEND
+
+
 # ---------------------------------------------------------------- SA-03 课程匹配
 
 
