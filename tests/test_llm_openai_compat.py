@@ -277,3 +277,59 @@ def test_factory_wires_response_format_switch(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.delenv("LLM_RESPONSE_FORMAT", raising=False)
     assert get_llm().response_format_json is False
+
+
+# ------------------------------------------------------------------ 厂商扩展参数（R6）
+
+
+def test_complete_sends_extra_body() -> None:
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.read())
+        return _ok("ok")
+
+    adapter = OpenAICompatAdapter(
+        base_url=_BASE,
+        api_key="sk-test",
+        model="test-model",
+        transport=httpx.MockTransport(handler),
+        extra_body={"enable_thinking": False},
+    )
+    assert adapter.complete("问题") == "ok"
+    assert seen["body"]["enable_thinking"] is False
+    assert seen["body"]["model"] == "test-model"
+
+
+def test_complete_without_extra_body_leaves_payload_untouched() -> None:
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.read())
+        return _ok("ok")
+
+    adapter = _make(handler)
+    adapter.complete("问题")
+    assert "enable_thinking" not in seen["body"]
+
+
+def test_factory_reads_extra_body_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "real")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.deepseek.com")
+    monkeypatch.setenv("LLM_API_KEY", "sk-x")
+    monkeypatch.setenv("LLM_MODEL", "deepseek-chat")
+    monkeypatch.setenv("LLM_EXTRA_BODY", '{"enable_thinking": false}')
+    llm = get_llm()
+    assert isinstance(llm, OpenAICompatAdapter)
+    assert llm.extra_body == {"enable_thinking": False}
+
+
+def test_factory_ignores_invalid_extra_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "real")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.deepseek.com")
+    monkeypatch.setenv("LLM_API_KEY", "sk-x")
+    monkeypatch.setenv("LLM_MODEL", "deepseek-chat")
+    monkeypatch.setenv("LLM_EXTRA_BODY", "不是 JSON")
+    llm = get_llm()
+    assert isinstance(llm, OpenAICompatAdapter)
+    assert llm.extra_body == {}

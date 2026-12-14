@@ -83,12 +83,16 @@ class OpenAICompatAdapter:
         timeout: float = 60.0,
         transport: httpx.BaseTransport | None = None,
         response_format_json: bool = False,
+        extra_body: dict[str, Any] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
         self.response_format_json = response_format_json  # R3 开关，默认关
+        # R6：厂商私有扩展参数（如千问的 enable_thinking=false），
+        # 透传到请求体顶层；空字典表示不改请求体
+        self.extra_body = dict(extra_body or {})
         # R2：构造期建好（工厂在单线程里完成），不做 if None 懒加载
         self._client = httpx.Client(
             base_url=self.base_url,
@@ -125,6 +129,8 @@ class OpenAICompatAdapter:
             payload["max_tokens"] = max_tokens
         if response_format is not None:
             payload["response_format"] = response_format
+        if self.extra_body:  # R6：厂商扩展参数（如 enable_thinking）
+            payload.update(self.extra_body)
         self.calls.append(
             LLMCall(prompt=prompt, system=system, schema=None,
                     temperature=temperature, max_tokens=max_tokens)
