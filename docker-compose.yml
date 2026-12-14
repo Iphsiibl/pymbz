@@ -17,6 +17,21 @@ services:
       timeout: 5s
       retries: 20
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # 会话上下文之用：开 AOF 让容器重建后多轮上下文仍在；
+    # allkeys-lru + 48mb 封顶，防止历史会话把内存吃满。
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "48mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis-data:/data
+    mem_limit: 80m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   backend:
     build: .
     restart: unless-stopped
@@ -33,6 +48,9 @@ services:
       # 则优先使用；不设置时容器入口 scripts/docker-entrypoint.sh 首次启动自动生成，
       # 持久化到下方 auth-secret 卷，容器重建 / CI 全量重建沿用同一把，登录态不丢。
       AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
+      # 会话记忆：多 worker / 容器重建后多轮上下文仍然在（TTL 2 小时自动过期）。
+      # 显式覆盖 .env 里的同名项，避免本地把 REDIS_URL 指到 127.0.0.1 后容器内连不上。
+      REDIS_URL: redis://redis:6379/0
     volumes:
       # 密钥持久化目录：镜像内没有 /app/.auth，命名卷不会遮住任何已有内容。
       # 不要执行 docker compose down -v：会把密钥与数据库数据一起清空。
@@ -46,6 +64,8 @@ services:
       - ./data:/app/data
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     mem_limit: 384m
 
@@ -68,3 +88,4 @@ volumes:
   mysql-data:
   auth-secret:
   vector-store:
+  redis-data:

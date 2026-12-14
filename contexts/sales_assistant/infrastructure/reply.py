@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import logging
 import re
-
 from collections.abc import Iterator
 
 from contexts.sales_assistant.domain.ports import ReplyRequest, ReplyResult, StreamPiece
@@ -27,6 +26,8 @@ from shared.infrastructure.llm.port import LLMPort
 logger = logging.getLogger(__name__)
 
 # 课时与价格相关表达（FR-002 :357、决策 D-11）
+# 注意：不收裸「元」——「元素」「单元」这类正常词会被误杀，金额由 _AMOUNT_PATTERN
+# （数字 + 元/块/万）单独兜住，覆盖面不变、误伤更少。
 FORBIDDEN_TERMS: tuple[str, ...] = (
     "课时",
     "学时",
@@ -36,7 +37,6 @@ FORBIDDEN_TERMS: tuple[str, ...] = (
     "优惠",
     "折扣",
     "人民币",
-    "元",
     "¥",
     "￥",
     "分钟",
@@ -220,6 +220,76 @@ def reply_is_acceptable(text: str, request: ReplyRequest) -> bool:
     return True
 
 
+_SENTENCE_BREAK = re.compile(r"(?<=[。！？!?；;\n])")
+
+# 承接句开头：前一句被删后，这些句子会变成「但可以分期。」这种没头没尾的话
+_DANGLING_PREFIXES: tuple[str, ...] = (
+    "但",
+    "但是",
+    "不过",
+    "可是",
+    "然而",
+    "而且",
+    "所以",
+    "因此",
+    "另外",
+    "此外",
+    "同时",
+)
+
+
+def _sentences(text: str) -> list[str]:
+    """按句末标点切句并保留标点；英文句点不切，避免切开小数与缩写。"""
+    return [part for part in _SENTENCE_BREAK.split(text) if part.strip()]
+
+
+def _sentence_is_clean(sentence: str, request: ReplyRequest) -> bool:
+    """单句是否干净：只查硬禁词/承诺/金额，结构约束留给整体闸门。"""
+    source = "".join(f"{hit.question}{hit.answer}" for hit in request.faq_hits)
+    if any(term in sentence and term not in source for term in FORBIDDEN_TERMS):
+        return False
+    if any(term in sentence and term not in source for term in COMMITMENT_TERMS):
+        return False
+    return not _AMOUNT_PATTERN.search(sentence)
+
+
+def repair_reply(text: str, request: ReplyRequest) -> str | None:
+    """按句修剪：删掉违规句，再用同一套闸门复验。
+
+    为什么不是整段降级：违规往往只是一句（"学费大概八千"这类），删掉这一句
+    剩下的仍是模型写的自然话术；整段换模板反而一眼假，用户能看出来。
+
+    删句还会连带删掉紧跟其后的转折/承接句（"但可以分期"）——它指向的正是
+    被删掉的那句，留着只会让用户读到一句没头没尾的话。
+
+    Returns:
+        修剪后仍合规的文本；无法修（只有一句 / 没删掉任何句 / 删完结构不达标）返回 None。
+    """
+    sentences = _sentences(text)
+    if len(sentences) <= 1:
+        return None
+
+    kept: list[str] = []
+    dropped = 0
+    previous_dropped = False
+    for sentence in sentences:
+        if not _sentence_is_clean(sentence, request):
+            dropped += 1
+            previous_dropped = True
+            continue
+        if previous_dropped and sentence.lstrip().startswith(_DANGLING_PREFIXES):
+            dropped += 1
+            previous_dropped = False
+            continue
+        previous_dropped = False
+        kept.append(sentence)
+
+    if not kept or dropped == 0:
+        return None
+    candidate = "".join(kept).strip()
+    return candidate if candidate and reply_is_acceptable(candidate, request) else None
+
+
 def _no_course_reply(request: ReplyRequest) -> str:
     direction = "·".join(
         part for part in (request.intent.level1, request.intent.level2) if part
@@ -299,6 +369,10 @@ class LLMReplyComposer:
             return ReplyResult(text=fallback_reply(request), degraded=True)
 
         if not reply_is_acceptable(text, request):
+            repaired = repair_reply(text, request)
+            if repaired is not None:
+                logger.info("话术含违规句，已按句修剪（保留模型措辞）：%s", text[:80])
+                return ReplyResult(text=repaired, repaired=True)
             logger.warning("话术未通过规则校验，已降级：%s", text[:80])
             return ReplyResult(text=fallback_reply(request), degraded=True)
         return ReplyResult(text=text)
@@ -328,12 +402,18 @@ class LLMReplyComposer:
 
         text = "".join(accumulated)
         if stream_error is not None:
+            # 中途断流时文本可能不完整，修剪没有意义，直接整段降级
             logger.warning("流式话术生成失败，已降级：%s", stream_error)
-        elif not reply_is_acceptable(text, request):
-            logger.warning("流式话术未通过规则校验，已降级：%s", text[:80])
-        else:
+        elif reply_is_acceptable(text, request):
             yield StreamPiece(final=text)
             return
+        else:
+            repaired = repair_reply(text, request)
+            if repaired is not None:
+                logger.info("流式话术含违规句，已按句修剪（保留模型措辞）：%s", text[:80])
+                yield StreamPiece(final=repaired, replaced=True)
+                return
+            logger.warning("流式话术未通过规则校验，已降级：%s", text[:80])
 
         yield StreamPiece(final=self._stream_fallback(request), replaced=True)
 

@@ -112,10 +112,17 @@ class ReplyRequest:
 
 @dataclass(frozen=True, slots=True)
 class ReplyResult:
-    """话术结果。degraded=True 表示 LLM 重试后仍失败，已降级为确定性兜底话术。"""
+    """话术结果。
+
+    - `degraded=True`：LLM 重试后仍失败或整段不合规，已换成确定性兜底话术；
+    - `repaired=True`：模型输出里有违规句，已按句删掉违规部分，其余措辞保留。
+
+    两者互斥：能修剪就不整段降级——模板话术一眼假，修剪版还是模型写的。
+    """
 
     text: str
     degraded: bool = False
+    repaired: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,4 +280,33 @@ class DialogueMemoryPort(Protocol):
         ...
 
     def history(self, session_id: str) -> Sequence[DialogueTurn]:
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class RecentUserMessage:
+    """历史里的用户原话（未命中问题审计用，只读）。"""
+
+    conversation_id: str
+    user_id: str | None
+    message: str
+    created_at: datetime
+
+
+@runtime_checkable
+class ConversationAuditPort(Protocol):
+    """按时间倒序回放历史用户消息（未命中问题审计）。
+
+    为什么不复用 `ConversationQueryPort`：那个是"按会话聚合 / 取单会话详情"，
+    这里是"跨会话按时间捞原始问句"——查询形态与用途都不同，
+    混在一起会让管理端列表被审计需求拖慢。
+    """
+
+    def recent_user_messages(
+        self,
+        *,
+        limit: int,
+        since: datetime | None = None,
+    ) -> Sequence[RecentUserMessage]:
+        """最新的在前；`since` 为空表示不限时间。"""
         ...

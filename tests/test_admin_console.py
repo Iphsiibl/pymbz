@@ -276,3 +276,48 @@ def test_create_and_disable_admin(
     admin_user.main()
     session.refresh(row)
     assert not row.enabled
+
+
+def test_unmatched_queries_route_requires_conversations_permission(
+    console: TestClient,
+) -> None:
+    """跨领域管理扩展：走 admin 鉴权，权限位与「会话抽检」一致（teacher 无权限）。"""
+    from contexts.sales_assistant.interface.dependencies import get_unmatched_use_case
+
+    class FakeUseCase:
+        def execute(self, params):  # noqa: ANN001, ANN202 - 测试替身
+            return {
+                "total": 1,
+                "items": [
+                    {
+                        "query": "你们有线下班吗",
+                        "count": 2,
+                        "lastAt": "2026-12-14T21:30:00+08:00",
+                        "conversationId": "conv_1",
+                        "level1": None,
+                        "action": "answer_faq",
+                    }
+                ],
+                "scanned": 5,
+                "audited": 3,
+                "candidates": 1,
+                "days": params.days,
+            }
+
+    assert console.get(ADMIN + "/unmatched").status_code == 401
+
+    app.dependency_overrides[get_unmatched_use_case] = FakeUseCase
+    try:
+        authorize(console, "teacher")
+        assert console.get(ADMIN + "/unmatched").status_code == 403
+
+        authorize(console, "sales")
+        result = console.get(ADMIN + "/unmatched", params={"limit": 9999})
+        assert result.status_code == 200
+        data = result.json()["data"]
+        assert data["page"] == 1
+        assert data["pageSize"] == 200  # 越界参数收进上限
+        assert data["items"][0]["query"] == "你们有线下班吗"
+        assert data["scanned"] == 5
+    finally:
+        app.dependency_overrides.pop(get_unmatched_use_case)

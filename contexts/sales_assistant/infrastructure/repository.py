@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -19,6 +20,7 @@ from contexts.sales_assistant.domain.ports import (
     LeadRecord,
     LeadView,
     MessageView,
+    RecentUserMessage,
 )
 from shared.common.enums import LeadFollowStatus, MessageRole, MessageSource
 from shared.common.util.date_util import now_cn_naive
@@ -170,6 +172,51 @@ class SqlLeadRepository:
             is_vip_reported=bool(row.is_vip_reported),
             created_at=row.created_at,
         )
+
+
+class SqlConversationAudit:
+    """`ConversationAuditPort` 实现：跨会话按时间倒序捞用户原话。
+
+    条件全部下推 SQL（source / role / 时间），不在应用层过滤；
+    只要 user 消息，assistant 回复不参与缺口判定。
+    """
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def recent_user_messages(
+        self,
+        *,
+        limit: int,
+        since: datetime | None = None,
+    ) -> list[RecentUserMessage]:
+        conditions = [
+            ConversationMessage.source == MessageSource.SALES,
+            ConversationMessage.role == MessageRole.USER,
+        ]
+        if since is not None:
+            conditions.append(ConversationMessage.create_time >= since)
+
+        rows = self._session.execute(
+            select(
+                ConversationMessage.conversation_id,
+                ConversationMessage.user_id,
+                ConversationMessage.message,
+                ConversationMessage.create_time,
+            )
+            .where(*conditions)
+            .order_by(ConversationMessage.create_time.desc())
+            .limit(max(1, limit))
+        ).all()
+        return [
+            RecentUserMessage(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                message=message,
+                created_at=created_at,
+            )
+            for conversation_id, user_id, message, created_at in rows
+        ]
 
 
 class SqlConversationQuery:
