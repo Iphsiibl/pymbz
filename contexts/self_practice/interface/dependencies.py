@@ -28,7 +28,23 @@ from shared.infrastructure.llm.port import LLMPort
 
 DEFAULT_CHECKPOINT_PATH = "data/mbz_checkpoint.db"
 
+#: 单视频出题总超时（秒）。必须大于 `LLM_TIMEOUT`（适配器单次 HTTP 超时），
+#: 因为 `complete_json` 内部还会重试一次；默认 120s 覆盖「单视频出多题」的场景。
+DEFAULT_GENERATE_TIMEOUT = 120.0
+
 _checkpointers: dict[str, Any] = {}
+
+
+def _generate_timeout() -> float:
+    """读 `LLM_GENERATE_TIMEOUT`；非法或非正数回退默认值。"""
+    raw = os.getenv("LLM_GENERATE_TIMEOUT", "").strip()
+    if not raw:
+        return DEFAULT_GENERATE_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_GENERATE_TIMEOUT
+    return value if value > 0 else DEFAULT_GENERATE_TIMEOUT
 
 
 def _get_checkpointer(path: str | None = None) -> Any:
@@ -62,7 +78,7 @@ def get_graph(
     llm: LLMPort = Depends(get_llm),
 ) -> PracticeGraph:
     """组装状态机：出题端口 + 批改端口 + 仓储 + checkpointer。"""
-    generator = LLMQuestionGenerator(llm=llm)
+    generator = LLMQuestionGenerator(llm=llm, timeout=_generate_timeout())
     grader = LLMAnswerGrader(llm=llm)
     return PracticeGraph(
         repository=repository,

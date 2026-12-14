@@ -156,6 +156,9 @@ grade   : START → collect_answers → grade → persist_answers → summarize 
 | `LLM_PROVIDER` | `fake` / `real` | `fake` |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 真实 LLM（`real` 时必填，密钥只走环境变量） | — |
 | `LLM_RESPONSE_FORMAT` | `json_object` 开服务端 JSON 模式 | 空 |
+| `LLM_GENERATE_TIMEOUT` | 单视频出题总超时（秒），应大于 `LLM_TIMEOUT` | `120` |
+| `PRACTICE_DAILY_LIMIT` | 练习每日次数（联调期可放宽） | `2` |
+| `EXAM_DAILY_LIMIT` | 章节考试每日次数 | `1` |
 | `MBZ_CHECKPOINT_DB` | LangGraph checkpoint 文件 | `data/mbz_checkpoint.db` |
 
 **checkpoint**：`SqliteSaver` + WAL，按路径缓存连接，支持多 worker 共用；目录不存在时自动创建。

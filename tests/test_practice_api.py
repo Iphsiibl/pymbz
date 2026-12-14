@@ -24,7 +24,11 @@ from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionG
 from contexts.self_practice.application.graph import PracticeGraph
 from contexts.self_practice.domain.ports import Question, QuestionPlan, VideoContent
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
-from contexts.self_practice.interface.dependencies import get_graph, get_repository
+from contexts.self_practice.interface.dependencies import (
+    _generate_timeout,
+    get_graph,
+    get_repository,
+)
 from contexts.self_practice.interface.routes import router
 from shared.common.enums import SessionType
 from shared.common.exception import AppError, ErrorCode, LLMUnavailableError
@@ -344,6 +348,35 @@ def test_daily_limit_blocks_third_practice(api_client: TestClient) -> None:
     third = api_client.post("/api/v1/practice/generate", json=payload)
     assert third.status_code == 429
     assert third.json()["code"] == int(ErrorCode.PRACTICE_DAILY_LIMIT_EXCEEDED)
+
+
+def test_daily_limit_env_overrides_default(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """联调期可用 PRACTICE_DAILY_LIMIT 放宽限额。"""
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", "1")
+    payload = {"studentId": "stu_limit_env", "videos": [{"videoId": "v1"}]}
+    assert api_client.post("/api/v1/practice/generate", json=payload).status_code == 200
+    second = api_client.post("/api/v1/practice/generate", json=payload)
+    assert second.status_code == 429
+
+
+def test_generate_timeout_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_GENERATE_TIMEOUT", raising=False)
+    assert _generate_timeout() == 120.0
+
+
+def test_generate_timeout_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_GENERATE_TIMEOUT", "180")
+    assert _generate_timeout() == 180.0
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-5", " "])
+def test_generate_timeout_falls_back_on_invalid(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("LLM_GENERATE_TIMEOUT", raw)
+    assert _generate_timeout() == 120.0
 
 
 def test_generate_with_missing_content_returns_warning(api_client: TestClient) -> None:
