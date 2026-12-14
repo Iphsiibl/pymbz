@@ -18,7 +18,9 @@ state 瘦身：`persist_questions` 之后清空 contents / questions / warnings�
 
 from __future__ import annotations
 
+import os
 import threading
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -41,8 +43,8 @@ from shared.common.exception import (
     ConflictError,
     DailyLimitExceededError,
     ErrorCode,
-    LLMUnavailableError,
     NotFoundError,
+    PracticeGenerationEmptyError,
     ValidationError,
 )
 from shared.common.util.string_util import count_chars, has_long_code_block
@@ -54,6 +56,24 @@ logger = get_logger(__name__)
 #: 进程内有效；多 worker 部署时需换成数据库行锁（MySQL SELECT ... FOR UPDATE）。
 _GRADE_LOCKS: dict[str, threading.Lock] = {}
 _GRADE_LOCKS_GUARD = threading.Lock()
+
+#: 每日限额默认值（FR-040）：练习 2 次 / 考试 1 次。
+#: 可用环境变量覆盖，便于开发联调期放宽；生产环境保持默认。
+DEFAULT_PRACTICE_DAILY_LIMIT = 2
+DEFAULT_EXAM_DAILY_LIMIT = 1
+
+
+def _daily_limit(session_type: SessionType) -> int:
+    """读 `PRACTICE_DAILY_LIMIT` / `EXAM_DAILY_LIMIT`；非法或非正数回退默认值。"""
+    if session_type == SessionType.PRACTICE:
+        raw, default = os.getenv("PRACTICE_DAILY_LIMIT", ""), DEFAULT_PRACTICE_DAILY_LIMIT
+    else:
+        raw, default = os.getenv("EXAM_DAILY_LIMIT", ""), DEFAULT_EXAM_DAILY_LIMIT
+    try:
+        value = int(raw.strip()) if raw.strip() else default
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def _lock_for(practice_id: str) -> threading.Lock:
@@ -111,11 +131,10 @@ class PracticeGraph:
 
     def invoke_generate(self, state: PracticeState, *, thread_id: str) -> dict[str, Any]:
         """发起练习 / 章节考试，跑到 `await_answer` 中断。"""
-        session_type = state.get("session_type") or SessionType.PRACTICE
-        limit = 2 if session_type == SessionType.PRACTICE else 1
+        session_type = SessionType(state.get("session_type") or SessionType.PRACTICE)
         if self._repo.count_today(
             student_id=state["student_id"], session_type=session_type
-        ) >= limit:
+        ) >= _daily_limit(session_type):
             raise DailyLimitExceededError()
         result: dict[str, Any] = self._graph.invoke(
             {"practice_id": thread_id, **state, "mode": "generate"},
@@ -249,8 +268,19 @@ class PracticeGraph:
             ]
             questions = self._generator.generate_by_video(video_contents=contents, plan=plan)
         if not questions:
-            raise LLMUnavailableError("本次未生成有效题目，未扣除出题次数，请稍后重试")
+            raise PracticeGenerationEmptyError(
+                f"本次未生成有效题目，未扣除出题次数，请稍后重试{self._failure_detail()}"
+            )
         return {"questions": list(questions), "stage": "generated"}
+
+    def _failure_detail(self) -> str:
+        """把生成器的失败原因汇总成一句可读说明（端口未约定该属性时返回空串）。"""
+        failures = getattr(self._generator, "last_failures", None) or []
+        if not failures:
+            return ""
+        counts = Counter(reason for _, reason in failures)
+        parts = [f"{count} 个视频{reason}" for reason, count in counts.items()]
+        return f"（{'，'.join(parts)}）"
 
     def _persist_questions(self, state: PracticeState) -> dict[str, Any]:
         """落库题目并瘦身 state（大对象不再进 checkpoint）。"""

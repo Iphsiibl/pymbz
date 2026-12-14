@@ -7,7 +7,13 @@ import json
 import httpx
 import pytest
 
-from shared.common.exception import LLMInvalidJsonError, LLMUnavailableError
+from shared.common.exception import (
+    ErrorCode,
+    LLMInvalidJsonError,
+    LLMRateLimitedError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+)
 from shared.infrastructure.llm.factory import get_llm
 from shared.infrastructure.llm.openai_compat_adapter import OpenAICompatAdapter
 
@@ -82,6 +88,34 @@ def test_network_error_raises_unavailable() -> None:
     adapter = _make(handler)
     with pytest.raises(LLMUnavailableError):
         adapter.complete("p")
+
+
+def test_http_429_raises_rate_limited() -> None:
+    """上游限流单独成类（30004），与练习每日限额（20001）区分。"""
+    adapter = _make(lambda req: httpx.Response(429, text="slow down"))
+    with pytest.raises(LLMRateLimitedError) as exc_info:
+        adapter.complete("p")
+    assert exc_info.value.code == ErrorCode.LLM_RATE_LIMITED
+    assert exc_info.value.http_status == 429
+
+
+def test_timeout_raises_timeout_error() -> None:
+    """超时单独成类（30003），前端可提示「响应超时」而非笼统的「服务不可用」。"""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("读超时")
+
+    adapter = _make(handler)
+    with pytest.raises(LLMTimeoutError) as exc_info:
+        adapter.complete("p")
+    assert exc_info.value.code == ErrorCode.LLM_TIMEOUT
+    assert exc_info.value.http_status == 504
+
+
+def test_refined_llm_errors_stay_backward_compatible() -> None:
+    """细分异常继承 LLMUnavailableError，现有 except 分支不受影响。"""
+    assert issubclass(LLMTimeoutError, LLMUnavailableError)
+    assert issubclass(LLMRateLimitedError, LLMUnavailableError)
 
 
 def test_malformed_success_payload_raises_unavailable() -> None:

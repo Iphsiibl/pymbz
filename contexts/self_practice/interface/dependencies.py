@@ -28,7 +28,33 @@ from shared.infrastructure.llm.port import LLMPort
 
 DEFAULT_CHECKPOINT_PATH = "data/mbz_checkpoint.db"
 
+#: 按路径缓存的 SqliteSaver 连接（多请求 / 多 worker 共享同一文件）
 _checkpointers: dict[str, Any] = {}
+
+
+#: 单视频出题超时与批次截止的兜底说明：
+#: 未配置时交给生成器自行推导（单视频 = 2 × `LLM_TIMEOUT`，批次 = 110s），
+#: 配置后显式覆盖，便于联调期放宽。
+def _positive_float_env(name: str) -> float | None:
+    """读环境变量并解析为正数；未配置或非法返回 None（由调用方回退默认）。"""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _generate_timeout() -> float | None:
+    """单视频出题超时（秒），读 `LLM_GENERATE_TIMEOUT`；未配置返回 None。"""
+    return _positive_float_env("LLM_GENERATE_TIMEOUT")
+
+
+def _batch_timeout() -> float | None:
+    """整批出题截止时间（秒），读 `LLM_BATCH_TIMEOUT`；未配置返回 None。"""
+    return _positive_float_env("LLM_BATCH_TIMEOUT")
 
 
 def _get_checkpointer(path: str | None = None) -> Any:
@@ -62,7 +88,11 @@ def get_graph(
     llm: LLMPort = Depends(get_llm),
 ) -> PracticeGraph:
     """组装状态机：出题端口 + 批改端口 + 仓储 + checkpointer。"""
-    generator = LLMQuestionGenerator(llm=llm)
+    generator = LLMQuestionGenerator(
+        llm=llm,
+        timeout=_generate_timeout(),
+        batch_timeout=_batch_timeout(),
+    )
     grader = LLMAnswerGrader(llm=llm)
     return PracticeGraph(
         repository=repository,

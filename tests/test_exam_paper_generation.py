@@ -783,3 +783,45 @@ def test_non_json_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
             plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
         )
     assert "非 JSON" in caplog.text
+
+
+def test_failures_are_collected_for_empty_paper() -> None:
+    """失败原因汇总到 last_failures，供上层空卷时给出可读提示。"""
+    llm = _StubLLM(fail_videos=frozenset({"vid_01", "vid_02"}))
+    generator = _generator(llm)
+    questions = generator.generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert questions == []
+    assert sorted(reason for _, reason in generator.last_failures) == ["服务异常", "服务异常"]
+
+
+def test_non_json_failure_reason_is_recorded() -> None:
+    llm = _StubLLM(invalid_json_videos=frozenset({"vid_01", "vid_02"}))
+    generator = _generator(llm)
+    generator.generate_by_video(
+        video_contents=[_video("vid_01"), _video("vid_02")],
+        plan=QuestionPlan(indefinite=2, essay=0, code=0, scenario=0),
+    )
+    assert {reason for _, reason in generator.last_failures} == {"输出异常"}
+
+
+def test_timeout_failure_reason_is_recorded() -> None:
+    llm = _StubLLM(slow_videos=frozenset({"vid_01"}), slow_seconds=0.3)
+    generator = _generator(llm, timeout=0.05)
+    generator.generate_by_video(
+        video_contents=[_video("vid_01")],
+        plan=QuestionPlan(indefinite=1, essay=0, code=0, scenario=0),
+    )
+    assert [reason for _, reason in generator.last_failures] == ["超时"]
+
+
+def test_last_failures_reset_between_calls() -> None:
+    """每次出题重置失败记录，避免上一次的原因串到下一次。"""
+    generator = _generator(_StubLLM(fail_videos=frozenset({"vid_01"})))
+    plan = QuestionPlan(indefinite=1, essay=0, code=0, scenario=0)
+    generator.generate_by_video(video_contents=[_video("vid_01")], plan=plan)
+    assert generator.last_failures
+    generator.generate_by_video(video_contents=[_video("vid_02")], plan=plan)
+    assert generator.last_failures == []

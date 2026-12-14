@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
-from contexts.self_practice.application.graph import PracticeGraph, _lock_for
+from contexts.self_practice.application.graph import PracticeGraph, _daily_limit, _lock_for
 from contexts.self_practice.domain.ports import GradeResult, Question
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
@@ -337,6 +337,31 @@ def test_save_answers_is_idempotent(repo: PracticeRepository, session: Session) 
         .where(PracticeAnswer.practice_id == "pr_idem")
     )
     assert count == 1
+
+
+def test_daily_limit_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未配置时保持 FR-040 口径：练习 2 次 / 考试 1 次。"""
+    monkeypatch.delenv("PRACTICE_DAILY_LIMIT", raising=False)
+    monkeypatch.delenv("EXAM_DAILY_LIMIT", raising=False)
+    assert _daily_limit(SessionType.PRACTICE) == 2
+    assert _daily_limit(SessionType.CHAPTER_EXAM) == 1
+
+
+def test_daily_limit_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """联调期可用环境变量放宽限额。"""
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", "5")
+    monkeypatch.setenv("EXAM_DAILY_LIMIT", "3")
+    assert _daily_limit(SessionType.PRACTICE) == 5
+    assert _daily_limit(SessionType.CHAPTER_EXAM) == 3
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-1", " "])
+def test_daily_limit_falls_back_on_invalid(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """非法或非正数回退默认值，避免误配把练习彻底禁用。"""
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", raw)
+    assert _daily_limit(SessionType.PRACTICE) == 2
 
 
 def test_grade_rejected_while_grading(repo: PracticeRepository) -> None:

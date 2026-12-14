@@ -82,11 +82,24 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 
 | 方法 | 路径 | 说明 | 主要错误码 |
 |---|---|---|---|
-| POST | `/generate` | 发起自主练习，返回 `practiceId` + 脱敏题目 + `warnings` | 10001、20001、20004 |
-| POST | `/chapter-exam` | 发起章节考试（固定 20/5/1/1） | 10001、20001、20005 |
+| POST | `/generate` | 发起自主练习，返回 `practiceId` + 脱敏题目 + `warnings` | 10001、20001、20004、20008 |
+| POST | `/chapter-exam` | 发起章节考试（固定 20/5/1/1） | 10001、20001、20005、20008 |
 | POST | `/grade` | 提交作答，返回汇总 + `results`（含答案与解析） | 20002、20003、20006 |
 | GET | `/history` | 当前学生已提交的练习/考试记录，按时间倒序 | — |
 | GET | `/{practiceId}` | 回顾；未提交不返回答案与解析 | 20002 |
+
+**错误细分**（2026-12-12 起）
+
+| code | HTTP | 语义 | 前端建议 |
+|---|---|---|---|
+| `20001` | 429 | 今日出题次数用完 | 提示明日再来 |
+| `20008` | 503 | 生成 0 道题（**未扣次数**），message 含失败原因分布 | 可立即重试 |
+| `30001` | 503 | LLM 服务不可用 | 稍后重试 |
+| `30002` | 502 | LLM 输出非 JSON | 稍后重试 |
+| `30003` | 504 | LLM 响应超时 | 稍后重试 |
+| `30004` | 429 | 上游限流 | 稍后重试 |
+
+`30003` / `30004` 继承 `LLMUnavailableError`，既有 `except` 分支不受影响。
 
 错误码定义在 `shared/common/exception/codes.py`，本模块只用既有编号。
 
@@ -156,6 +169,9 @@ grade   : START → collect_answers → grade → persist_answers → summarize 
 | `LLM_PROVIDER` | `fake` / `real` | `fake` |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 真实 LLM（`real` 时必填，密钥只走环境变量） | — |
 | `LLM_RESPONSE_FORMAT` | `json_object` 开服务端 JSON 模式 | 空 |
+| `LLM_GENERATE_TIMEOUT` | 单视频出题总超时（秒），应大于 `LLM_TIMEOUT` | `120` |
+| `PRACTICE_DAILY_LIMIT` | 练习每日次数（联调期可放宽） | `2` |
+| `EXAM_DAILY_LIMIT` | 章节考试每日次数 | `1` |
 | `MBZ_CHECKPOINT_DB` | LangGraph checkpoint 文件 | `data/mbz_checkpoint.db` |
 
 **checkpoint**：`SqliteSaver` + WAL，按路径缓存连接，支持多 worker 共用；目录不存在时自动创建。
