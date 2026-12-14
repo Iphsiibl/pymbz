@@ -22,7 +22,7 @@ from contexts.learning_analytics.domain.ports import (
     AnalyticsRepositoryPort,
     ConversationMemoryPort,
 )
-from shared.common.enums import QuestionType
+from shared.common.enums import QuestionType, SessionType
 from shared.common.exception import LLMUnavailableError
 
 
@@ -237,6 +237,65 @@ def test_get_student_analytics_reads_repository_only_once() -> None:
     assert repo.calls == ["stu_1001"]
     assert result.student_id == "stu_1001"
     assert result.weak_points[0].advice == "针对性建议"
+    assert result.breakdown is not None
+    assert result.breakdown.overall.trend == result.trend
+    assert result.breakdown.overall.weak_points == result.weak_points
+
+
+def test_get_student_analytics_splits_practice_exam_without_extra_llm_calls() -> None:
+    data = StudentLearningData(
+        student_id="stu_mix",
+        answer_records=(
+            AnswerRecord(
+                answer_id="p1",
+                question_id="q1",
+                question_type=QuestionType.INDEFINITE,
+                is_correct=False,
+                score=0.0,
+                answered_at=datetime(2026, 12, 8, 10, 0, 0),
+                video_chapter_id="chap_001",
+                session_type=SessionType.PRACTICE,
+            ),
+            AnswerRecord(
+                answer_id="e1",
+                question_id="q2",
+                question_type=QuestionType.INDEFINITE,
+                is_correct=True,
+                score=1.0,
+                answered_at=datetime(2026, 12, 9, 10, 0, 0),
+                session_chapter_id="chap_001",
+                session_type=SessionType.CHAPTER_EXAM,
+            ),
+            AnswerRecord(
+                answer_id="e2",
+                question_id="q3",
+                question_type=QuestionType.INDEFINITE,
+                is_correct=False,
+                score=0.0,
+                answered_at=datetime(2026, 12, 9, 10, 5, 0),
+                session_chapter_id="chap_002",
+                session_type=SessionType.CHAPTER_EXAM,
+            ),
+        ),
+        chapter_titles={"chap_001": "第 1 章", "chap_002": "第 2 章"},
+    )
+    repo = FakeAnalyticsRepository(data=data)
+    advice_gen = FakeAdviceGenerator(
+        responses={"chap_001": "第1章LLM归因", "chap_002": "第2章LLM归因"}
+    )
+    service = LearningAnalyticsService(repo, advice_gen)
+
+    result = service.get_student_analytics("stu_mix")
+    assert result.profile.practice_accuracy == 0.0
+    assert result.profile.exam_accuracy == 0.5
+    assert result.profile.overall_accuracy == round(1 / 3, 4)
+    assert result.breakdown is not None
+    assert result.breakdown.practice.answered_count == 1
+    assert result.breakdown.practice.weak_points[0].advice == "第1章LLM归因"
+    assert result.breakdown.exam.answered_count == 2
+    assert result.breakdown.exam.weak_points[0].advice == "第2章LLM归因"
+    # 仅针对 overall 的 2 个薄弱章节调用 LLM，不重复为 practice/exam 调 LLM
+    assert len(advice_gen.calls) == 2
 
 
 @dataclass

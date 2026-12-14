@@ -180,6 +180,18 @@ class WeakPointDiagnosisAgent:
         ]
         if evidence is not None:
             lines.append(f"近期走势：{evidence.trend_direction}")
+            if evidence.practice_accuracy is not None or evidence.exam_accuracy is not None:
+                p_txt = (
+                    format_accuracy_percent(evidence.practice_accuracy)
+                    if evidence.practice_accuracy is not None
+                    else "暂无"
+                )
+                e_txt = (
+                    format_accuracy_percent(evidence.exam_accuracy)
+                    if evidence.exam_accuracy is not None
+                    else "暂无"
+                )
+                lines.append(f"分类型正确率：练习 {p_txt} / 考试 {e_txt}")
             if evidence.wrong_type_counts:
                 lines.append(f"错题题型分布：{json_util.dumps(dict(evidence.wrong_type_counts))}")
             if evidence.unwatched_video_titles:

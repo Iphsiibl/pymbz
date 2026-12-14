@@ -208,8 +208,10 @@ def test_repository_reads_all_three_chapter_cases_and_course_videos(session: Ses
     answers_by_id = {a.answer_id: a for a in data.answer_records}
     assert answers_by_id["a_vid"].video_chapter_id == "chap_001"
     assert answers_by_id["a_vid"].question_stem == "题1"
+    assert answers_by_id["a_vid"].session_type == SessionType.PRACTICE
     assert answers_by_id["a_exam"].session_chapter_id == "chap_002"
     assert answers_by_id["a_exam"].feedback == "缺少正则化对比"
+    assert answers_by_id["a_exam"].session_type == SessionType.CHAPTER_EXAM
     assert answers_by_id["a_orphan"].question_stem == ""
     assert data.chapter_titles == {
         "chap_001": "第 1 章 机器学习基础",

@@ -21,16 +21,23 @@ from shared.infrastructure.llm.port import LLMPort
 from shared.infrastructure.tool_registry import ToolRegistry
 
 _SYSTEM_PROMPT = (
-    "你是码帮智编程课程的「学习分析 Agent」。"
-    "请基于学员真实的学习画像、掌握度趋势、薄弱章节与未学完视频，用自然、鼓励且可执行的中文"
-    "给出综合学习诊断或回答学员追问（控制在 180 字以内）。\n"
+    "你是码帮智编程课程的「学习分析 Agent」，专注分析学员个人的学习情况。\n"
+    "请严格按以下四类场景回复（控制在 260 字以内，语气自然、真诚且有边界感）：\n"
+    "1. 学情诊断与复习追问：基于学员真实数据，清晰体现视频进度、练习正确率、考试正确率、"
+    "综合正确率、薄弱章节与未学完视频，给出可执行的复习建议；\n"
+    "2. 学习情绪与受挫倾诉（如「学不下去了」「不想学」「很难学」「太累了」「压力大」）："
+    "先真诚安慰和共情，肯定已有进展，再结合真实学情给出一个低门槛的小步复习建议；\n"
+    "3. 礼貌寒暄或轻微闲聊（如「你好」「谢谢」「你是谁」）：礼貌简短回应，不要展开闲聊，"
+    "顺势把用户拉回学情分析（如询问整体掌握、练习/考试对比或薄弱项补强）；\n"
+    "4. 无关话题（与个人学习情况分析无关的天气、娱乐、通用问答、日常闲聊等）："
+    "礼貌拒绝并明确说明无法回答，你只能分析他的个人学习情况与复习建议，引导回到本模块。\n"
     "严格约束：\n"
     "1. 只允许引用输入或工具返回中真实存在的数字、章节名称与视频标题，"
     "严禁编造课程、分数或薄弱点；\n"
     "2. 若需补充核查明细，可输出工具调用 JSON："
     '{"action": "call_tool", "tool": "工具名"}；\n'
     "3. 信息足够时直接输出最终回复 JSON："
-    '{"action": "final", "reply": "你的诊断或追问回复"}。'
+    '{"action": "final", "reply": "你的诊断或回复"}。'
 )
 
 _CHAT_SCHEMA: dict[str, Any] = {
@@ -110,15 +117,35 @@ class LearningAnalyticsChatAgent:
         profile = context.analytics.profile
 
         def get_student_profile() -> dict[str, Any]:
+            breakdown = context.analytics.breakdown
             return {
                 "studentId": context.student_id,
                 "purchasedCourseCount": profile.purchased_course_count,
                 "completedVideoCount": profile.completed_video_count,
                 "totalVideoCount": profile.total_video_count,
+                "practiceAccuracy": (
+                    format_accuracy_percent(profile.practice_accuracy)
+                    if profile.practice_accuracy is not None
+                    else None
+                ),
+                "examAccuracy": (
+                    format_accuracy_percent(profile.exam_accuracy)
+                    if profile.exam_accuracy is not None
+                    else None
+                ),
                 "overallAccuracy": (
                     format_accuracy_percent(profile.overall_accuracy)
                     if profile.overall_accuracy is not None
                     else None
+                ),
+                "practiceAnsweredCount": (
+                    breakdown.practice.answered_count if breakdown is not None else None
+                ),
+                "examAnsweredCount": (
+                    breakdown.exam.answered_count if breakdown is not None else None
+                ),
+                "overallAnsweredCount": (
+                    breakdown.overall.answered_count if breakdown is not None else None
                 ),
                 "subjectiveAvgScore": profile.subjective_avg_score,
             }
@@ -169,6 +196,16 @@ class LearningAnalyticsChatAgent:
         must_finalize: bool,
     ) -> str:
         profile = context.analytics.profile
+        practice_text = (
+            format_accuracy_percent(profile.practice_accuracy)
+            if profile.practice_accuracy is not None
+            else "暂无数据"
+        )
+        exam_text = (
+            format_accuracy_percent(profile.exam_accuracy)
+            if profile.exam_accuracy is not None
+            else "暂无数据"
+        )
         accuracy_text = (
             format_accuracy_percent(profile.overall_accuracy)
             if profile.overall_accuracy is not None
@@ -194,12 +231,26 @@ class LearningAnalyticsChatAgent:
             (
                 f"画像：已购 {profile.purchased_course_count} 门课，"
                 f"视频进度 {profile.completed_video_count}/{profile.total_video_count}，"
-                f"整体正确率 {accuracy_text}，"
+                f"练习正确率 {practice_text}，"
+                f"考试正确率 {exam_text}，"
+                f"综合正确率 {accuracy_text}，"
                 f"主观题均分 {subjective_text}"
             ),
-            f"薄弱章节：{json_util.dumps(weak_items)}",
+            f"综合薄弱章节：{json_util.dumps(weak_items)}",
             f"未学完视频：{json_util.dumps(unwatched_titles)}",
         ]
+        breakdown = context.analytics.breakdown
+        if breakdown is not None:
+            p_weak = [w.chapter_title for w in breakdown.practice.weak_points]
+            e_weak = [w.chapter_title for w in breakdown.exam.weak_points]
+            p_weak_json = json_util.dumps(p_weak)
+            e_weak_json = json_util.dumps(e_weak)
+            lines.append(
+                f"分维度明细：练习已判分 {breakdown.practice.answered_count} 题"
+                f"（答对 {breakdown.practice.correct_count} 题，薄弱章 {p_weak_json}）；"
+                f"考试已判分 {breakdown.exam.answered_count} 题"
+                f"（答对 {breakdown.exam.correct_count} 题，薄弱章 {e_weak_json}）"
+            )
         if context.history:
             history_items = [
                 {"role": turn.role, "content": turn.content} for turn in context.history
@@ -231,6 +282,8 @@ class LearningAnalyticsChatAgent:
             profile.purchased_course_count,
             profile.completed_video_count,
             profile.total_video_count,
+            profile.practice_accuracy,
+            profile.exam_accuracy,
             profile.overall_accuracy,
             profile.subjective_avg_score,
             iso(profile.last_active_at),

@@ -303,6 +303,8 @@ def test_get_student_analytics_full_end_to_end_contract(
         "purchasedCourseCount": 1,
         "completedVideoCount": 3,
         "totalVideoCount": 3,
+        "practiceAccuracy": round(5 / 9, 4),
+        "examAccuracy": 0.5,
         "overallAccuracy": round(6 / 11, 4),
         "subjectiveAvgScore": 3.4,
         "lastActiveAt": "2026-12-09T10:00:00+08:00",
@@ -336,6 +338,22 @@ def test_get_student_analytics_full_end_to_end_contract(
     assert [w["chapterId"] for w in data["weakPoints"]] == ["chap_001", "chap_003"]
     assert data["weakPoints"][0]["advice"] == "建议重点复盘错题并巩固核心概念"
     assert data["weakPoints"][1]["advice"] == "建议重点复盘错题并巩固核心概念"
+
+    # 分维度对比：练习 / 考试 / 综合（练习+考试）
+    breakdown = data["breakdown"]
+    assert breakdown["practice"]["answeredCount"] == 9
+    assert breakdown["practice"]["correctCount"] == 5
+    assert breakdown["practice"]["accuracy"] == round(5 / 9, 4)
+    assert [w["chapterId"] for w in breakdown["practice"]["weakPoints"]] == ["chap_001"]
+    assert breakdown["exam"]["answeredCount"] == 2
+    assert breakdown["exam"]["correctCount"] == 1
+    assert breakdown["exam"]["accuracy"] == 0.5
+    assert [w["chapterId"] for w in breakdown["exam"]["weakPoints"]] == ["chap_003"]
+    assert breakdown["overall"]["answeredCount"] == 11
+    assert breakdown["overall"]["correctCount"] == 6
+    assert breakdown["overall"]["accuracy"] == round(6 / 11, 4)
+    assert breakdown["overall"]["trend"] == data["trend"]
+    assert breakdown["overall"]["weakPoints"] == data["weakPoints"]
 
 
 def test_default_fake_llm_falls_back_to_deterministic_advice(
@@ -394,12 +412,17 @@ def test_student_with_no_answers_returns_null_accuracy_and_empty_lists(
         "purchasedCourseCount": 1,
         "completedVideoCount": 1,
         "totalVideoCount": 1,
+        "practiceAccuracy": None,
+        "examAccuracy": None,
         "overallAccuracy": None,
         "subjectiveAvgScore": None,
         "lastActiveAt": "2026-12-09T08:00:00+08:00",
     }
     assert data["trend"] == []
     assert data["weakPoints"] == []
+    assert data["breakdown"]["practice"]["accuracy"] is None
+    assert data["breakdown"]["exam"]["accuracy"] is None
+    assert data["breakdown"]["overall"]["answeredCount"] == 0
 
 
 def test_student_with_only_ungraded_answers_returns_null_stats(
@@ -462,12 +485,15 @@ def test_student_with_no_data_at_all_returns_null_fields(
         "purchasedCourseCount": 0,
         "completedVideoCount": 0,
         "totalVideoCount": 0,
+        "practiceAccuracy": None,
+        "examAccuracy": None,
         "overallAccuracy": None,
         "subjectiveAvgScore": None,
         "lastActiveAt": None,
     }
     assert data["trend"] == []
     assert data["weakPoints"] == []
+    assert data["breakdown"]["overall"]["accuracy"] is None
 
 
 def test_blank_student_id_returns_422_envelope(
