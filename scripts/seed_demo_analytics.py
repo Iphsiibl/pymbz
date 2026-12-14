@@ -294,8 +294,10 @@ def _seed_sessions(
     所以这里按「会话 -> 题目 -> 作答」显式 flush（与 scripts/seed.py 同一处理）。
     """
     today = now_cn_naive().replace(hour=21, minute=0, second=0, microsecond=0)
+    # 不铺到「今天」：自主练习每天限 2 场、章节考试限 1 场（FR-040），
+    # 演示数据占了今天的额度，学员就练不了了；学习进度不受影响（可以算今天）。
     day_offsets = sorted(
-        {rng.randint(0, days - 1) for _ in range(plan.session_count)} | {0},
+        {rng.randint(1, max(days - 1, 1)) for _ in range(plan.session_count)},
         reverse=True,
     )
     sessions = questions = answers = 0
