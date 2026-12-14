@@ -274,6 +274,9 @@ Thumbs.db
 # 部署打包产物
 *.tar.gz
 
+# ---- 组员 1 本地启动脚本（含联调期限额 99，不提交）----
+scripts/dev.sh
+
 # ---- 组员 1 本地工作文档（分支 kunming，暂不提交）----
 # 这三份 md 与 xlsx 只在本地保留，需手动共享给对接方与组长
 contexts/self_practice/接口对接文档.md

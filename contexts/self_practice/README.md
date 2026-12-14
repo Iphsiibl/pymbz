@@ -118,7 +118,14 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 | 规则 | 口径 | 依据 |
 |---|---|---|
 | 题量映射 | `<1500 → 10+3`；`1500–4000 → 12+4`；`>4000 → 15+5` | FR-014 |
-| 代码填空 | 仅当任一视频含 ≥15 行代码块，否则静默跳过 | FR-015 |
+| 代码填空 | 仅当任一视频含 **≥15 行且可考**的代码块，否则静默跳过 | FR-015 |
+| 代码块可考性 | `code_quality.has_teachable_code_block`：≥15 行 + 非「同基名重复 ≥8 次」的凑数堆砌 + 有可挖赋值 | 2026-12-14 定（方案 1） |
+| 课件改写 | 出题前先纠错规整（错字/断句/术语），只改不改意；失败回退原文 | `LLM_SANITIZE_CONTENT=0` 可关 |
+| 出题维度 | 概念/对比/场景/因果/原因追溯/误区/顺序/反向/应用/情景分析；同考点不跨题型重复 | Prompt §5、§6 |
+| 挖空选行 | 优先**最后几条**有考察价值的赋值（结果通常在末尾），不足时才用字面量兜底 | 修 `value * 0` 怪题 |
+| 非 Python 代码 | Java/C 等挖不出 `name = expr`，直接 pass 不出代码题，**不手写怪空** | 2026-12-14 定（方案 1） |
+| 题干去重 | 剥离提问模板 → 槽位相似度 ≥0.85 → 极性保护；**只在同题型内**判重 | 2026-12-14 |
+| 题量保底 | 去重后不足则补题最多 3 轮；仍不足按题型回填重复题（`MBZ_STRICT_QUOTA=1` 改为如实返回少题） | FR-014 |
 | 场景分析 | 恒 1 道 | FR-015 |
 | 章节考试 | 固定 20 不定项 + 5 论述 + 1 代码 + 1 场景 | FR-037 |
 | 字数口径 | `string_util.count_chars` / `has_long_code_block` | 端口契约 §3 |
@@ -170,6 +177,8 @@ grade   : START → collect_answers → grade → persist_answers → summarize 
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 真实 LLM（`real` 时必填，密钥只走环境变量） | — |
 | `LLM_RESPONSE_FORMAT` | `json_object` 开服务端 JSON 模式 | 空 |
 | `LLM_GENERATE_TIMEOUT` | 单视频出题总超时（秒），应大于 `LLM_TIMEOUT` | `120` |
+| `LLM_SANITIZE_CONTENT` | 出题前是否先纠错改写课件；`0` 关闭 | `1` |
+| `MBZ_STRICT_QUOTA` | `1` 时题量不足不回填重复题，如实返回少题并记 WARNING | 空（回填保量） |
 | `PRACTICE_DAILY_LIMIT` | 练习每日次数（联调期可放宽） | `2` |
 | `EXAM_DAILY_LIMIT` | 章节考试每日次数 | `1` |
 | `MBZ_CHECKPOINT_DB` | LangGraph checkpoint 文件 | `data/mbz_checkpoint.db` |
