@@ -2,6 +2,7 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { loadCatalog } from '@/api/catalog'
+import { useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
 import { fetchStudy } from '@/api/vip'
 import { useAuthStore } from '@/stores/auth'
 import { useRequest } from '@/composables/useRequest'
@@ -16,17 +17,18 @@ const route = useRoute(),
 const id = computed(() => route.params.courseId)
 const storage = computed(() => 'mbz:study:' + auth.studentId + ':' + id.value)
 const { data, loading, error, retry } = useRequest(id, async (courseId) => {
-  const { source, lessons } = await fetchStudy(courseId)
+  const { source, lessons, vip } = await fetchStudy(courseId)
   if (!source) return null
   const course = await loadCatalog(courseId)
   if (!course) throw new Error('课程不存在')
-  return { course, items: lessons.items, source }
+  return { course, items: lessons.items, source, vip }
 })
 const selected = ref('')
 const largeText = ref(false)
 const focused = ref(false)
 const index = computed(() => data.value?.items.findIndex((i) => i.videoId === selected.value) ?? -1)
 const current = computed(() => data.value?.items[index.value])
+useEntitlementExpiry(() => data.value?.vip, retry)
 watch(data, (value) => {
   if (!value) return
   let last
@@ -154,9 +156,10 @@ onUnmounted(() => document.removeEventListener('visibilitychange', checkAccess))
       :loading="loading"
       :error="error"
       @retry="retry"
-      empty="当前账号暂无学习权限，可购买单课或开通 VIP。"
+      empty="当前课程暂无有效权益，已保存的进度会保留。"
     >
-      <RouterLink class="action" :to="{ name: 'course-detail', params: { courseId: id } }"
+      <RouterLink class="action" to="/vip">开通或续订 VIP</RouterLink>
+      <RouterLink class="action secondary" :to="{ name: 'course-detail', params: { courseId: id } }"
         >查看课程详情</RouterLink
       >
     </RequestState>

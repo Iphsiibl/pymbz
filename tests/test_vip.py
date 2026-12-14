@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,12 +12,21 @@ from sqlalchemy.orm import Session
 from api.main import app
 from contexts.platform.domain.membership import add_months, next_period
 from contexts.platform.infrastructure import membership
+from contexts.self_practice.interface.dependencies import get_graph
 from shared.infrastructure.auth.dependencies import token_service
 from shared.infrastructure.db import get_session
-from shared.infrastructure.db.models import Course, Student, VipPlan, VipSubscription
+from shared.infrastructure.db.models import (
+    Course,
+    Student,
+    StudentVideoProgress,
+    Video,
+    VipPlan,
+    VipSubscription,
+)
 
 VIP = "/api/v1/me/vip"
 COURSE = "/api/v1/me/courses/c1"
+LIBRARY = "/api/v1/me/learning-courses"
 
 
 @pytest.fixture
@@ -98,6 +109,28 @@ def test_continuous_cancel(client: TestClient, monkeypatch: pytest.MonkeyPatch) 
     assert client.get(VIP).json()["data"]["current"] is None
 
 
+@pytest.mark.parametrize("code", ["month", "quarter", "year", "continuous"])
+def test_end_test_membership_immediately(client: TestClient, code: str) -> None:
+    client.post(COURSE + "/purchase")
+    plan = client.post(VIP, json={"planCode": code}).json()["data"]["current"]
+    path = VIP + "/" + plan["id"]
+    other = {"Authorization": "Bearer " + token_service().issue(student_id="two")}
+    assert client.delete(path, headers=other).status_code == 404
+    if code == "continuous":
+        assert client.delete(path + "/renewal").json()["data"]["current"]["active"]
+    for _ in range(2):
+        result = client.delete(path).json()["data"]
+        assert result["current"] is None
+        assert result["history"][0]["cancelledAt"] == result["history"][0]["periodEnd"]
+    assert client.get(COURSE + "/study").json()["data"]["source"] == "purchase"
+    assert client.get("/api/v1/me/courses/c2/study").json()["data"]["source"] is None
+    assert client.get(LIBRARY, params={"purpose": "exam"}).json()["data"]["total"] == 1
+    again = client.post(VIP, json={"planCode": "year"}).json()["data"]["current"]
+    assert again["id"] != plan["id"]
+    assert client.delete(path).status_code == 404
+    assert client.get(VIP).json()["data"]["current"]["id"] == again["id"]
+
+
 def test_month_end() -> None:
     assert add_months(datetime(2028, 2, 29), 12) == datetime(2029, 2, 28)
     assert next_period(datetime(2027, 1, 31, 12), datetime(2027, 2, 28, 11), 1) == datetime(
@@ -105,14 +138,92 @@ def test_month_end() -> None:
     )
 
 
-def test_vip_can_study_across_courses_without_purchasing(client: TestClient) -> None:
-    result = client.post(VIP, json={"planCode": "year"}).json()["data"]
-    assert result["current"]["priceFen"] == 49900
-    for course_id in ("c1", "c2"):
-        path = f"/api/v1/me/courses/{course_id}"
-        study = client.get(path + "/study").json()["data"]
-        assert study["source"] == "vip"
-        assert study["lessons"]["courseId"] == course_id
-        assert not client.get(path + "/purchase").json()["data"]["purchased"]
-        other = {"Authorization": "Bearer " + token_service().issue(student_id="two")}
-        assert client.get(path + "/study", headers=other).json()["data"]["source"] is None
+def test_library_sources_filters_and_locked_history(
+    client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2027, 1, 1)
+    monkeypatch.setattr(membership, "cn_now_naive", lambda: now)
+    session.add_all(
+        [
+            Course(course_id="hidden", title="Internal", listed=False),
+            Video(
+                video_id="v2", chapter_id="ch2", course_id="c2", title="Intro", content_md="notes"
+            ),
+        ]
+    )
+    session.commit()
+
+    def library(**params):
+        res = client.get(LIBRARY, params=params)
+        assert res.status_code == 200
+        return res.json()["data"]
+
+    assert library()["total"] == 0
+    client.post(COURSE + "/purchase")
+    client.post(VIP, json={"planCode": "month"})
+    assert [c["access"] for c in library()["items"]] == ["purchase", "vip"]
+    assert client.get("/api/v1/me/courses/hidden/study").json()["data"]["source"] is None
+    assert library(scope="purchase")["total"] == 1
+    assert library(scope="vip", keyword="Test2")["items"][0]["courseId"] == "c2"
+    assert library(page=2, pageSize=1)["totalPages"] == 2
+    assert library(purpose="practice")["items"][1]["hasMaterial"]
+    assert not library(purpose="exam")["items"][1]["hasMaterial"]
+    assert client.get("/api/v1/me/courses").json()["data"]["total"] == 1
+    session.add(
+        StudentVideoProgress(
+            student_id="one", video_id="v2", chapter_id="ch2", completed_at=datetime(2027, 1, 3)
+        )
+    )
+    session.commit()
+    now = datetime(2027, 2, 1)
+    assert [c["access"] for c in library()["items"]] == ["purchase", "locked"]
+    assert library(scope="recent")["items"][0]["courseId"] == "c2"
+    assert library(scope="vip")["total"] == 0
+    assert library(purpose="practice")["total"] == library(purpose="exam")["total"] == 1
+    client.post(VIP, json={"planCode": "quarter"})
+    assert library(scope="recent")["items"][0]["access"] == "vip"
+
+
+@pytest.mark.parametrize("action", ["generate", "chapter-exam"])
+def test_generation_checks_entitlement_before_quota(
+    client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    now = datetime(2027, 1, 1)
+    monkeypatch.setattr(membership, "cn_now_naive", lambda: now)
+    session.add_all(
+        [
+            Video(
+                video_id="v" + i,
+                chapter_id="ch" + i,
+                course_id="c" + i,
+                title="Intro",
+                content_md="abc",
+                summary="intro",
+            )
+            for i in ("1", "2")
+        ]
+    )
+    session.commit()
+    graph = Mock()
+    graph.invoke_generate.return_value = {
+        "__interrupt__": [SimpleNamespace(value={"questions": [], "warnings": []})]
+    }
+    monkeypatch.setitem(app.dependency_overrides, get_graph, lambda: graph)
+    path = "/api/v1/practice/" + action
+    body = {"studentId": "one", "courseId": "c2", "videos": [{"videoId": "v2", "summary": "intro"}]}
+    client.post(COURSE + "/purchase")
+    assert client.post(path, json=body).json()["code"] == 70007
+    assert client.post(path, json={**body, "courseId": "c1"}).status_code >= 400
+    assert client.post(path, json={**body, "courseId": None}).json()["code"] == 70007
+    graph.invoke_generate.assert_not_called()
+    client.post(VIP, json={"planCode": "month"})
+    assert client.post(path, json=body).status_code == 200
+    now = datetime(2027, 2, 1)
+    assert client.post(path, json=body).json()["code"] == 70007
+    graph.invoke_generate.assert_called_once()
+    assert (
+        client.post(
+            path, json={**body, "courseId": "c1", "videos": [{"videoId": "v1", "summary": "intro"}]}
+        ).status_code
+        == 200
+    )

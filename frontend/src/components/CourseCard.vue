@@ -13,10 +13,11 @@ defineProps({
 </script>
 <template>
   <component
-    :is="selectable ? 'button' : RouterLink"
+    :is="course.access === 'locked' ? 'article' : selectable ? 'button' : RouterLink"
     class="course"
+    :class="{ locked: course.access === 'locked' }"
     v-bind="
-      selectable
+      course.access === 'locked' ? {} : selectable
         ? { type: 'button', 'aria-pressed': selected }
         : { to: { name: owned ? 'learn' : 'course-detail', params: { courseId: course.courseId } } }
     "
@@ -24,11 +25,15 @@ defineProps({
     <div class="art">
       <img width="640" height="360" decoding="async" loading="lazy" :src="cover(course)" alt="" />
       <span v-if="course.subjectLevel1">{{ course.subjectLevel1 }}</span>
+      <span v-if="course.access" class="access" :class="course.access">
+        {{ { purchase: '永久购买', vip: 'VIP 畅学', locked: '权益已失效' }[course.access] }}
+      </span>
       <div v-if="selectable && selected" class="check"><Icon name="check" /></div>
     </div>
     <div class="body">
       <h3>{{ course.title }}<Icon v-if="!selectable && !owned" class="arrow" name="arrow" /></h3>
       <CourseMeta :course="course" />
+      <span v-if="selectable && course.hasMaterial === false" class="unavailable">暂无出题资料</span>
       <slot />
     </div>
   </component>
@@ -122,6 +127,17 @@ button.course {
   font-weight: 600;
   color: #35363c;
 }
+.art .access {
+  inset: auto auto 10px 10px;
+  background: #173f3a;
+  color: #e2fff5;
+  box-shadow: 0 2px 8px #12121220;
+}
+.art .access.vip { color: #ffdfac; background: #292329; }
+.art .access.locked { color: white; background: #404455; }
+.locked .art img { filter: grayscale(.8); }
+.unavailable { color:var(--mbz-muted); font-size:13px }
+.course:disabled {opacity:.75; transform:none}
 .body {
   position: relative;
   padding: 17px 16px 19px;

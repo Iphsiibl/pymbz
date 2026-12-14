@@ -50,6 +50,18 @@ def has_vip(db: Session, student_id: str) -> bool:
     return _active(_current(db, student_id), cn_now_naive())
 
 
+def entitlement(db: Session, student_id: str) -> Data:
+    """按服务器时间判断权益。连续订阅未取消时不设最终截止时间。"""
+    now = cn_now_naive()
+    row = _current(db, student_id)
+    return {
+        "active": _active(row, now),
+        "planName": row.plan_name if row else None,
+        "expiresAt": iso_cn_naive(row.expires_at) if row else None,
+        "serverTime": iso_cn_naive(now),
+    }
+
+
 def _view(row: VipSubscription, now: datetime) -> Data:
     return dict(
         id=row.subscription_id,
@@ -69,16 +81,20 @@ def status(db: Session, student_id: str) -> Data:
     rows = db.scalars(
         select(VipSubscription)
         .where(VipSubscription.student_id == student_id)
-        .order_by(VipSubscription.started_at.desc())
+        .order_by(VipSubscription.current_slot.desc(), VipSubscription.started_at.desc())
         .limit(20)
     )
     items = [_view(row, now) for row in rows]
-    return dict(current=next((item for item in items if item["active"]), None), history=items)
+    return dict(
+        current=next((item for item in items if item["active"]), None),
+        history=items,
+        serverTime=iso_cn_naive(now),
+    )
 
 
 def subscribe(db: Session, student_id: str, code: str) -> Data:
     previous = _current(db, student_id, lock=True)
-    now = cn_now_naive().replace(microsecond=0)
+    now = cn_now_naive()
     if previous is not None and _active(previous, now):
         if previous.plan_code == code:
             return status(db, student_id)
@@ -89,6 +105,7 @@ def subscribe(db: Session, student_id: str, code: str) -> Data:
     if previous is not None:
         previous.current_slot = None
         db.flush()
+    now = now.replace(microsecond=0)
     db.add(
         VipSubscription(
             subscription_id=uuid4().hex,
@@ -119,5 +136,18 @@ def stop_renewal(db: Session, student_id: str, subscription_id: str) -> Data:
     if row.expires_at is None:
         row.cancelled_at = cn_now_naive()
         row.expires_at = next_period(row.started_at, row.cancelled_at, row.months)
+        db.commit()
+    return status(db, student_id)
+
+
+def end_test_membership(db: Session, student_id: str, subscription_id: str) -> Data:
+    """仅用于一键开通的测试会员。按记录 ID 校验，防止旧页面误取消新订阅。"""
+    row = _current(db, student_id, lock=True)
+    if row is None or row.subscription_id != subscription_id:
+        raise NotFoundError("未找到当前测试订阅，请刷新后重试")
+    now = cn_now_naive()
+    if _active(row, now):
+        row.cancelled_at = now
+        row.expires_at = now
         db.commit()
     return status(db, student_id)
