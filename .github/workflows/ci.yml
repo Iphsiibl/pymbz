@@ -114,6 +114,9 @@ jobs:
               echo "::error::目标提交落后或偏离服务器版本，已停止部署"
               exit 1
             }
+            # bind mount 源文件缺失时 Docker 会把它自动建成同名空目录，手工恢复
+            # 也可能留下未跟踪文件；先清掉，否则 git checkout 无法写入该文件。
+            rm -rf -- nginx/default.conf
             # 强制回到 main 分支再指向新提交：服务器仓库若停在别的分支上，
             # git reset --hard 会把提交写到那个分支，main 原地不动。
             git checkout -B main "$target"
