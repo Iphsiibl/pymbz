@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { loadCatalog, fetchCategories } from '@/api/catalog'
+import { fetchHomeCatalog } from '@/api/catalog'
 import { useRequest } from '@/composables/useRequest'
 import { featuredCourses } from '@/utils/courses'
 import Icon from '@/components/Icon.vue'
@@ -11,12 +11,9 @@ const subject = ref('')
 const { data, loading, error, retry } = useRequest(
   () => null,
   async () => {
-    const [items, categories] = await Promise.all([
-      loadCatalog(),
-      fetchCategories().catch(() => []),
-    ])
+    const { items, subjects: categories } = await fetchHomeCatalog()
     const subjects = new Set([
-      ...categories.map((x) => x.level1),
+      ...categories,
       ...items.map((x) => x.subjectLevel1).filter(Boolean),
     ])
     return { items, subjects: ['', ...subjects] }

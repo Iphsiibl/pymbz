@@ -36,11 +36,13 @@ from fastapi import APIRouter, Depends, Query
 from contexts.platform.application.service import (
     CancelPurchaseUseCase,
     CourseQuery,
+    GetCourseUseCase,
+    GetHomeCatalogUseCase,
     GetMyProfileUseCase,
     GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
-    ListCourseVideosUseCase,
     ListCoursesUseCase,
+    ListCourseVideosUseCase,
     ListDemoAccountsUseCase,
     ListKnowledgePointsUseCase,
     ListMyCoursesUseCase,
@@ -54,8 +56,10 @@ from contexts.platform.application.service import (
 )
 from contexts.platform.interface.dependencies import (
     get_cancel_purchase_use_case,
+    get_course_use_case,
     get_demo_accounts_use_case,
     get_get_my_profile_use_case,
+    get_home_catalog_use_case,
     get_list_categories_use_case,
     get_list_course_videos_use_case,
     get_list_courses_use_case,
@@ -73,6 +77,8 @@ from contexts.platform.interface.schemas import (
     RegisterRequest,
     VideoProgressRequest,
 )
+from shared.common.exception.codes import ErrorCode
+from shared.common.exception.exceptions import NotFoundError
 from shared.infrastructure.auth.dependencies import require_student
 from shared.infrastructure.auth.tokens import AuthClaims
 from shared.infrastructure.web.response import ok
@@ -80,6 +86,14 @@ from shared.infrastructure.web.response import ok
 catalog_router = APIRouter()
 auth_router = APIRouter()
 me_router = APIRouter()
+
+
+@catalog_router.get("/home")
+def home_catalog(
+    use_case: GetHomeCatalogUseCase = Depends(get_home_catalog_use_case),
+) -> dict[str, Any]:
+    """首页聚合：全部已上架课程 + 一级分类，一次请求完成首屏渲染。"""
+    return ok(use_case.execute().to_api())
 
 
 @catalog_router.get("/courses")
@@ -108,6 +122,18 @@ def list_courses(
         )
     )
     return ok(outcome.to_api())
+
+
+@catalog_router.get("/courses/{course_id}")
+def get_course(
+    course_id: str,
+    use_case: GetCourseUseCase = Depends(get_course_use_case),
+) -> dict[str, Any]:
+    """按课程 id 直查课程卡片；不存在返回 404 + 70006。"""
+    course = use_case.execute(course_id=course_id)
+    if course is None:
+        raise NotFoundError("课程不存在", code=ErrorCode.COURSE_NOT_FOUND)
+    return ok(course.to_api())
 
 
 @catalog_router.get("/courses/{course_id}/knowledge-points")
@@ -141,9 +167,7 @@ def login(
     口令错误或账号不存在 → 401 + `70001 AUTH_INVALID_CREDENTIALS`（文案一致，
     不泄露账号是否存在）；账号停用 → 403 + `70005`；成功 → 签发 JWT。
     """
-    outcome = use_case.execute(
-        LoginCommand(mobile=payload.mobile, password=payload.password)
-    )
+    outcome = use_case.execute(LoginCommand(mobile=payload.mobile, password=payload.password))
     return ok(outcome.to_api())
 
 
@@ -159,9 +183,7 @@ def register(
       不产生第二条记录）；
     - 口令哈希 bcrypt，库里不存明文、日志不落明文；「确认密码」由前端本地校验。
     """
-    outcome = use_case.execute(
-        RegisterCommand(mobile=payload.mobile, password=payload.password)
-    )
+    outcome = use_case.execute(RegisterCommand(mobile=payload.mobile, password=payload.password))
     return ok(outcome.to_api())
 
 

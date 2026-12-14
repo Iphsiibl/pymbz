@@ -113,6 +113,20 @@ class CoursePage:
 
 
 @dataclass(frozen=True, slots=True)
+class HomeCatalog:
+    """首页一次请求所需的课程与分类（不暴露分页细节）。"""
+
+    items: tuple[CourseCard, ...]
+    subjects: tuple[str, ...]
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "items": [item.to_api() for item in self.items],
+            "subjects": list(self.subjects),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class CategoryNode:
     """分类导航节点：一级分类 + 它的二级分类。"""
 

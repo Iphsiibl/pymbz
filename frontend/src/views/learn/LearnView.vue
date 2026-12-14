@@ -1,7 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { loadCatalog } from '@/api/catalog'
 import { fetchCourseVideos, reportVideoProgress } from '@/api/me'
 import { fetchStudy } from '@/api/vip'
 import { useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
@@ -18,9 +17,8 @@ const route = useRoute(),
 const id = computed(() => route.params.courseId)
 const storage = computed(() => 'mbz:study:' + auth.studentId + ':' + id.value)
 const { data, loading, error, retry } = useRequest(id, async (courseId) => {
-  const { source, lessons, vip } = await fetchStudy(courseId)
+  const { source, lessons, vip, course } = await fetchStudy(courseId)
   if (!source) return null
-  const course = await loadCatalog(courseId)
   if (!course) throw new Error('课程不存在')
   return { course, items: lessons.items, source, vip }
 })
@@ -42,6 +40,8 @@ const playerHost = ref(null)
 const resumeNote = ref('')
 const watchLog = ref([])
 const serverProgress = ref({}) // videoId -> 服务端进度（恢复续播优先用）
+let outlineRequest = null
+let outlineRequestKey = ''
 
 function loadEngineLib() {
   if (window.FakeVideoEngine) return Promise.resolve()
@@ -130,24 +130,43 @@ function fmtDate(iso) {
     : date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
+function extractServerProgress(outline) {
+  const map = {}
+  for (const chapter of outline.chapters || []) {
+    for (const video of chapter.videos || []) {
+      if (video.progress) map[video.videoId] = video.progress
+    }
+  }
+  return map
+}
+
+// 学习页首屏恢复进度、直链进入后立即播放都会用到同一份目录，合并成一次请求。
+function loadServerProgress() {
+  const courseId = id.value
+  if (outlineRequest && outlineRequestKey === courseId) return outlineRequest
+  outlineRequestKey = courseId
+  const request = fetchCourseVideos(courseId)
+    .then(extractServerProgress)
+    .catch(() => {
+      if (outlineRequest === request) {
+        outlineRequest = null
+        outlineRequestKey = ''
+      }
+      return null
+    })
+  outlineRequest = request
+  return request
+}
+
 /**
  * 服务端观看进度（契约 §2.22）：换设备也能接着看。
  * 直达链接（?v=videoId）时首屏就可能用到，这里按需补拉一次。
  */
 async function ensureServerProgress(lesson) {
   if (serverProgress.value[lesson?.videoId]) return
-  try {
-    const outline = await fetchCourseVideos(id.value)
-    const map = {}
-    for (const chapter of outline.chapters || []) {
-      for (const video of chapter.videos || []) {
-        if (video.progress) map[video.videoId] = video.progress
-      }
-    }
-    serverProgress.value = map
-  } catch {
-    /* 拿不到就用本机镜像兜底 */
-  }
+  const courseId = id.value
+  const map = await loadServerProgress()
+  if (map && id.value === courseId) serverProgress.value = map
 }
 
 async function openVideo() {
@@ -221,6 +240,8 @@ watch(data, (value) => {
   if (!value) {
     closeVideo()
     serverProgress.value = {}
+    outlineRequest = null
+    outlineRequestKey = ''
     return
   }
   let last
@@ -235,18 +256,10 @@ watch(data, (value) => {
   // 「去观看」直达（?v=videoId）：定位到那一课时并直接展开播放器
   jumpToRequested()
   // 拉取服务端观看进度（契约 §2.22）：跨设备恢复续播 / 已看完状态
-  fetchCourseVideos(id.value)
-    .then((outline) => {
-      if (data.value !== value) return
-      const map = {}
-      for (const chapter of outline.chapters || []) {
-        for (const video of chapter.videos || []) {
-          if (video.progress) map[video.videoId] = video.progress
-        }
-      }
-      serverProgress.value = map
-    })
-    .catch(() => {})
+  loadServerProgress().then((map) => {
+    if (data.value !== value || !map) return
+    serverProgress.value = map
+  })
 })
 /**
  * 「去观看」入口：出题 / 考试页的提醒卡点「去观看」时带 `?v=videoId` 跳过来，

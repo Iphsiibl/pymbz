@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session
 
 from contexts.platform.application.service import (
     CancelPurchaseUseCase,
+    GetCourseUseCase,
+    GetHomeCatalogUseCase,
     GetMyProfileUseCase,
     GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
-    ListCourseVideosUseCase,
     ListCoursesUseCase,
+    ListCourseVideosUseCase,
     ListDemoAccountsUseCase,
     ListKnowledgePointsUseCase,
     ListMyCoursesUseCase,
@@ -69,6 +71,18 @@ def get_list_categories_use_case(
     catalog: CourseCatalogPort = Depends(get_catalog),
 ) -> ListCategoriesUseCase:
     return ListCategoriesUseCase(catalog=catalog)
+
+
+def get_course_use_case(
+    catalog: CourseCatalogPort = Depends(get_catalog),
+) -> GetCourseUseCase:
+    return GetCourseUseCase(catalog=catalog)
+
+
+def get_home_catalog_use_case(
+    catalog: CourseCatalogPort = Depends(get_catalog),
+) -> GetHomeCatalogUseCase:
+    return GetHomeCatalogUseCase(catalog=catalog)
 
 
 def get_list_knowledge_points_use_case(
@@ -153,8 +167,10 @@ __all__ = [
     "get_accounts",
     "get_cancel_purchase_use_case",
     "get_catalog",
+    "get_course_use_case",
     "get_demo_accounts_use_case",
     "get_get_my_profile_use_case",
+    "get_home_catalog_use_case",
     "get_learning",
     "get_list_categories_use_case",
     "get_list_course_videos_use_case",

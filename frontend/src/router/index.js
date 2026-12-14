@@ -2,6 +2,27 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 
+// 首屏与常用后续页面的按需分包。提取成常量，路由跳转与空闲预加载共用同一个
+// import()（浏览器会复用模块请求，不会重复下载）。
+const HomeView = () => import('@/views/home/HomeView.vue')
+const CatalogView = () => import('@/views/home/CatalogView.vue')
+const CourseDetailView = () => import('@/views/home/CourseDetailView.vue')
+const LearnView = () => import('@/views/learn/LearnView.vue')
+const MyCoursesView = () => import('@/views/mycourses/MyCoursesView.vue')
+
+const preloadable = {
+  home: HomeView,
+  courses: CatalogView,
+  'course-detail': CourseDetailView,
+  learn: LearnView,
+  'my-courses': MyCoursesView,
+}
+
+/** 空闲预加载某个热点页面；失败静默，真正跳转时仍会正常加载并展示路由错误。 */
+export function preloadRoute(name) {
+  return preloadable[name]?.().catch(() => {}) || Promise.resolve()
+}
+
 // 路由表由组长维护（决策 P-02 / P-03）。
 // 各组员只在自己负责的 views 目录里写页面，不要改这里；要加路由先在群里说。
 //
@@ -24,12 +45,12 @@ const routes = [
   {
     path: '/courses',
     name: 'courses',
-    component: () => import('@/views/home/CatalogView.vue'),
+    component: CatalogView,
   },
   {
     path: '/',
     name: 'home',
-    component: () => import('@/views/home/HomeView.vue'),
+    component: HomeView,
   },
   {
     path: '/login',
@@ -47,18 +68,18 @@ const routes = [
   {
     path: '/course/:courseId',
     name: 'course-detail',
-    component: () => import('@/views/home/CourseDetailView.vue'),
+    component: CourseDetailView,
   },
   {
     path: '/course/:courseId/learn',
     name: 'learn',
-    component: () => import('@/views/learn/LearnView.vue'),
+    component: LearnView,
     meta: { requiresAuth: true },
   },
   {
     path: '/my-courses',
     name: 'my-courses',
-    component: () => import('@/views/mycourses/MyCoursesView.vue'),
+    component: MyCoursesView,
     meta: { requiresAuth: true },
   },
   {
