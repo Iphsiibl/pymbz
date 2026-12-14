@@ -169,9 +169,15 @@ function backToSetup() {
         >
           {{ starting ? '出题中…' : '开始考试' }}
         </button>
-        <p class="exam__tip">
-          章节考试每天限 1 次（决策 FR-040），出题上下文取课程下各视频的标题与摘要
-        </p>
+        <div class="exam__notice">
+          <span class="exam__notice__icon" aria-hidden="true">i</span>
+          <div class="exam__notice__body">
+            <p class="exam__notice__main">章节考试每天限 1 次，开始前请确认时间充裕</p>
+            <p class="exam__notice__sub">
+              整章固定出 20 道不定项 + 5 道论述 + 1 道代码 + 1 道场景；出题需调用大模型，请耐心等待
+            </p>
+          </div>
+        </div>
       </div>
     </template>
 
@@ -311,11 +317,47 @@ function backToSetup() {
   cursor: not-allowed;
 }
 
-.exam__tip {
-  margin: 0;
+.exam__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: min(640px, 100%);
+  box-sizing: border-box;
+  padding: 14px 20px;
+  border: 1px solid #f0d9a8;
+  border-radius: var(--mbz-radius-md);
+  background: #fff7e8;
+  text-align: left;
+}
+
+.exam__notice__icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border-radius: 50%;
+  background: #e2a23b;
+  color: #fff;
   font-size: 13px;
-  color: var(--mbz-muted);
-  text-align: center;
+  font-weight: 800;
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.exam__notice__main {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #8a5a00;
+}
+
+.exam__notice__sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #a4741c;
 }
 
 @media (max-width: 1100px) {

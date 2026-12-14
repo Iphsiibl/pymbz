@@ -29,9 +29,12 @@ import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
 
-/** 决策 D-01：练习时长准入区间（分钟）。 */
+/** 决策 D-01：练习时长准入区间（分钟），前端校验、后端不校验。 */
 const MIN_MINUTES = 45
 const MAX_MINUTES = 120
+
+/** 时长进度条刻度上限（分钟）：覆盖上限 120 再留余量，保证达标窗口可见。 */
+const BAR_MAX_MINUTES = 180
 
 const auth = useAuthStore()
 
@@ -73,14 +76,41 @@ const durationOk = computed(
   () => selectedMinutes.value >= MIN_MINUTES && selectedMinutes.value <= MAX_MINUTES,
 )
 
-/** 步骤二的提示文案：不足 / 超出时给红色提示，达标后给中性说明。 */
-const durationHint = computed(() => {
-  if (!selectedCount.value) return '请至少选择 1 个知识点'
-  const text = `已选 ${selectedCount.value} 个知识点，总时长约 ${selectedMinutes.value} 分钟`
-  if (selectedMinutes.value < MIN_MINUTES) return `${text}（需 ${MIN_MINUTES}~${MAX_MINUTES} 分钟）`
-  if (selectedMinutes.value > MAX_MINUTES) return `${text}（需 ${MIN_MINUTES}~${MAX_MINUTES} 分钟）`
-  return text
+/**
+ * 知识点标题展示前剥掉自带序号前缀（「1、」「1.1 」「1. 」等），
+ * 避免和列表序号叠成「1、 1、」。仅用于展示；出题上下文仍传原始标题。
+ */
+function displayTitle(title) {
+  return String(title || '').replace(/^\s*\d+\s*(?:[、，,]|\.\d+|\.(?!\d))\s*/, '')
+}
+
+/** 时长状态：empty 未勾选 / low 不足 / ok 达标 / high 超出，驱动提示条配色。 */
+const durationState = computed(() => {
+  if (!selectedCount.value) return 'empty'
+  if (selectedMinutes.value < MIN_MINUTES) return 'low'
+  if (selectedMinutes.value > MAX_MINUTES) return 'high'
+  return 'ok'
 })
+
+/** 步骤二的提示文案：常驻展示已选时长与达标差距，配合右侧固定区间标签。 */
+const durationHint = computed(() => {
+  if (!selectedCount.value) return '尚未勾选知识点，在上方点选要练习的视频'
+  const text = `已选 ${selectedCount.value} 个知识点 · 总时长约 ${selectedMinutes.value} 分钟`
+  if (selectedMinutes.value < MIN_MINUTES) {
+    return `${text}，未达 ${MIN_MINUTES} 分钟，还差 ${MIN_MINUTES - selectedMinutes.value} 分钟`
+  }
+  if (selectedMinutes.value > MAX_MINUTES) {
+    return `${text}，超出 ${MAX_MINUTES} 分钟上限 ${selectedMinutes.value - MAX_MINUTES} 分钟`
+  }
+  return `${text}，已满足出题要求`
+})
+
+/** 进度条几何：填充 = 已选时长，高亮窗口 = 45–120 达标区间。 */
+const durationBar = computed(() => ({
+  fill: (Math.min(selectedMinutes.value, BAR_MAX_MINUTES) / BAR_MAX_MINUTES) * 100,
+  windowLeft: (MIN_MINUTES / BAR_MAX_MINUTES) * 100,
+  windowWidth: ((MAX_MINUTES - MIN_MINUTES) / BAR_MAX_MINUTES) * 100,
+}))
 
 const canGenerate = computed(
   () => Boolean(selectedCourse.value) && selectedCount.value > 0 && durationOk.value && !generating.value,
@@ -229,12 +259,22 @@ function backToSetup() {
               :disabled="generating"
               @click="togglePoint(point)"
             >
-              {{ index + 1 }}、{{ point.title }}
+              {{ index + 1 }}、{{ displayTitle(point.title) }}
             </button>
           </div>
-          <p class="hint" :class="{ 'hint--warn': selectedCount > 0 && !durationOk }">
-            {{ durationHint }}
-          </p>
+          <div class="duration" :class="`duration--${durationState}`">
+            <div class="duration__row">
+              <span class="duration__text">{{ durationHint }}</span>
+              <span class="duration__range">允许区间 {{ MIN_MINUTES }}~{{ MAX_MINUTES }} 分钟</span>
+            </div>
+            <div class="duration__bar">
+              <span
+                class="duration__window"
+                :style="{ left: durationBar.windowLeft + '%', width: durationBar.windowWidth + '%' }"
+              />
+              <span class="duration__fill" :style="{ width: durationBar.fill + '%' }" />
+            </div>
+          </div>
         </template>
       </section>
 
@@ -401,9 +441,89 @@ function backToSetup() {
   color: var(--mbz-muted);
 }
 
-.hint--warn {
-  color: #b34a4a;
+/* ---------------- 时长提示条（决策 D-01：45–120 分钟常驻可见） ---------------- */
+
+.duration {
+  display: grid;
+  gap: 10px;
+  margin: 0 24px 22px;
+  padding: 14px 18px;
+  border: 1px solid transparent;
+  border-radius: var(--mbz-radius-md);
 }
+
+.duration--empty {
+  background: #f5f6fa;
+  color: var(--mbz-muted);
+}
+
+.duration--low {
+  background: #fff7e8;
+  border-color: #f0d9a8;
+  color: #8a5a00;
+}
+
+.duration--ok {
+  background: #e9f7ef;
+  border-color: #bfe4cd;
+  color: #1e7a4f;
+}
+
+.duration--high {
+  background: #fdeeee;
+  border-color: #f0c4c0;
+  color: #a83a31;
+}
+
+.duration__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+
+.duration__text {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.duration__range {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.duration__bar {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(28, 32, 44, 0.08);
+  overflow: hidden;
+}
+
+.duration__window {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: rgba(28, 32, 44, 0.1);
+}
+
+.duration__fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.duration--empty .duration__fill { background: #c9ced9; }
+.duration--low .duration__fill { background: #e2a23b; }
+.duration--ok .duration__fill { background: #2e9e6b; }
+.duration--high .duration__fill { background: #d05a4e; }
 
 .hint--empty {
   padding: 40px 24px;
@@ -469,6 +589,11 @@ function backToSetup() {
   .hint {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .duration {
+    margin-left: 16px;
+    margin-right: 16px;
   }
 }
 
