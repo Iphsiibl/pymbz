@@ -1,0 +1,597 @@
+/* 学情分析页公共样式。所有选择器以 .analytics-page / .an- 前缀隔离，避免影响其他页面。 */
+
+.analytics-page {
+  --an-ink: #171b26;
+  --an-ink-soft: #394154;
+  --an-muted: #677084;
+  --an-subtle: #6b7487;
+  --an-line: #e6e9f0;
+  --an-line-soft: #eef1f5;
+  --an-surface: #ffffff;
+  --an-canvas: #f6f7fa;
+  --an-brand: #fa611c;
+  --an-brand-deep: #b93b05;
+  --an-brand-soft: #fff1e8;
+  --an-blue: #2563eb;
+  --an-danger: #b42318;
+  --an-danger-soft: #fff1ef;
+  --an-warn: #9a5b06;
+  --an-warn-soft: #fff6e5;
+  --an-ok: #0b6b47;
+  --an-ok-soft: #ecfdf3;
+  --an-radius-panel: 18px;
+  --an-radius-card: 16px;
+  --an-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.03), 0 14px 34px -24px rgba(16, 24, 40, 0.22);
+  --an-shadow-hover:
+    0 2px 4px rgba(16, 24, 40, 0.04), 0 18px 40px -22px rgba(16, 24, 40, 0.26);
+
+  display: grid;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 2px 0 28px;
+  color: var(--an-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.analytics-page *,
+.analytics-page *::before,
+.analytics-page *::after {
+  box-sizing: border-box;
+}
+
+.analytics-page button,
+.analytics-page input,
+.analytics-page select,
+.analytics-page textarea {
+  font: inherit;
+}
+
+.analytics-page h1,
+.analytics-page h2,
+.analytics-page h3,
+.analytics-page p {
+  margin: 0;
+}
+
+/* ---------- 页面头部 ---------- */
+
+.analytics-page .page-head, .analytics-page .page-head__main, .analytics-page .last-active {
+  display: flex;
+  align-items: center;
+  gap: 8px 20px;
+}
+.analytics-page .page-head { justify-content: space-between; }
+.analytics-page .page-head__main { flex-wrap: wrap; }
+.analytics-page .page-head h1 { font-size: clamp(26px, 2.6vw, 34px); line-height: 1.36; letter-spacing: -.03em; }
+.analytics-page .last-active { gap: 6px; color: var(--an-muted); font-size: 14px; }
+.analytics-page .page-controls { flex: none; }
+
+.analytics-page .segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--an-line);
+  border-radius: 12px;
+  background: #f1f3f7;
+}
+
+.analytics-page .segmented__btn {
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--an-muted);
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.analytics-page .segmented__btn:hover {
+  color: var(--an-ink);
+}
+
+.analytics-page .segmented__btn.is-active,
+.analytics-page .segmented__btn[aria-pressed='true'] {
+  background: #ffffff;
+  color: var(--an-ink);
+  box-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.08),
+    0 3px 8px -4px rgba(16, 24, 40, 0.18);
+}
+
+.analytics-page .refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--an-line);
+  border-radius: 12px;
+  background: #ffffff;
+  color: var(--an-ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  transition:
+    border-color 0.18s ease,
+    color 0.18s ease,
+    background 0.18s ease,
+    transform 0.18s ease;
+}
+
+.analytics-page .refresh-btn:hover:enabled {
+  border-color: #cfd6e2;
+  background: #fafbfc;
+  color: var(--an-ink);
+}
+
+.analytics-page .refresh-btn:active:enabled {
+  transform: scale(0.98);
+}
+
+.analytics-page .refresh-btn:disabled {
+  cursor: progress;
+  color: var(--an-muted);
+}
+
+.analytics-page .is-spinning {
+  animation: an-spin 0.9s linear infinite;
+}
+
+@keyframes an-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.analytics-page .analysis-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(320px, 1fr);
+  gap: 20px;
+}
+.analytics-page .grid-table { grid-column: 1 / -1; }
+
+/* ---------- 通用面板 ---------- */
+
+.analytics-page .an-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(18px, 2vw, 26px);
+  border: 1px solid var(--an-line);
+  border-radius: var(--an-radius-panel);
+  background: var(--an-surface);
+  box-shadow: var(--an-shadow);
+}
+
+.analytics-page .an-panel__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.analytics-page .an-panel__title {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.analytics-page .an-panel__title h2 {
+  color: var(--an-ink);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+
+.analytics-page .an-panel__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f1f4f8;
+  color: var(--an-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---------- 通用按钮与标签 ---------- */
+
+.analytics-page .an-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid #dfe3ea;
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--an-ink-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
+}
+
+.analytics-page .an-btn:hover:enabled {
+  border-color: #cfd6e2;
+  background: #f8fafc;
+  color: var(--an-ink);
+}
+
+.analytics-page .an-btn:active:enabled {
+  transform: scale(0.98);
+}
+
+.analytics-page .an-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.analytics-page .an-btn--primary {
+  border-color: var(--mbz-action);
+  background: var(--mbz-action);
+  color: #ffffff;
+  box-shadow: 0 4px 10px rgba(206, 67, 9, 0.18);
+}
+
+.analytics-page .an-btn--primary:hover:enabled {
+  border-color: #ae3606;
+  background: #ae3606;
+  color: #ffffff;
+}
+
+.analytics-page .an-btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--an-muted);
+  padding-inline: 8px;
+}
+
+.analytics-page .an-btn--ghost:hover:enabled {
+  border-color: transparent;
+  background: #f1f4f8;
+  color: var(--an-ink);
+}
+
+.analytics-page .an-btn--small {
+  min-height: 29px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.analytics-page .an-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--an-brand-deep);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.analytics-page .an-link-btn:hover {
+  color: #8f2c04;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.analytics-page .an-link-btn:disabled {
+  color: var(--an-subtle);
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+.analytics-page .an-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.analytics-page .an-status::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.analytics-page .an-status--danger {
+  background: var(--an-danger-soft);
+  color: var(--an-danger);
+}
+
+.analytics-page .an-status--warn {
+  background: var(--an-warn-soft);
+  color: var(--an-warn);
+}
+
+.analytics-page .an-status--ok {
+  background: var(--an-ok-soft);
+  color: var(--an-ok);
+}
+
+.analytics-page .an-status--neutral {
+  background: #f1f4f8;
+  color: #5b6577;
+}
+
+.analytics-page .an-problem-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.analytics-page .an-problem-tag--danger {
+  background: #fff1ef;
+  color: #a32218;
+}
+
+.analytics-page .an-problem-tag--warn {
+  background: #fff6e5;
+  color: #8f5205;
+}
+
+.analytics-page .an-problem-tag--info {
+  background: #eff4ff;
+  color: #1d4ed8;
+}
+
+/* ---------- 空状态 ---------- */
+
+.analytics-page .an-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 220px;
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--an-muted);
+}
+
+.analytics-page .an-empty__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 2px;
+  border-radius: 14px;
+  background: #f2f5f9;
+  color: #7f8a9e;
+}
+
+.analytics-page .an-empty__title {
+  color: #2d3545;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.analytics-page .an-empty__desc {
+  max-width: 320px;
+  color: var(--an-muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.analytics-page .an-empty .an-btn {
+  margin-top: 5px;
+}
+
+.analytics-page .an-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--an-subtle);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.analytics-page .an-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.analytics-page .an-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.analytics-page .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- 页面级状态 ---------- */
+
+.analytics-page .an-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 300px;
+  padding: 40px 20px;
+  border: 1px solid var(--an-line);
+  border-radius: var(--an-radius-panel);
+  background: #ffffff;
+  text-align: center;
+  box-shadow: var(--an-shadow);
+}
+
+.analytics-page .an-state__icon {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border-radius: 16px;
+  background: var(--an-brand-soft);
+  color: var(--an-brand-deep);
+}
+
+.analytics-page .an-state--error .an-state__icon {
+  background: var(--an-danger-soft);
+  color: var(--an-danger);
+}
+
+.analytics-page .an-state h2 {
+  margin-top: 4px;
+  color: var(--an-ink);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.analytics-page .an-state p {
+  max-width: 440px;
+  color: var(--an-muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.analytics-page .an-state .an-btn {
+  margin-top: 8px;
+}
+
+.analytics-page .refresh-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  border: 1px solid #f4c7bb;
+  border-radius: 12px;
+  background: #fff7f4;
+  color: #8f2c04;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.analytics-page .refresh-banner svg {
+  flex: none;
+}
+
+.analytics-page .refresh-banner button {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #8f2c04;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---------- ECharts tooltip（挂在图表内部，不能用 scoped 样式） ---------- */
+
+.an-chart-tip {
+  min-width: 188px;
+  padding: 2px 2px;
+  color: #1c202c;
+  font-family: Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.an-chart-tip__date {
+  margin-bottom: 7px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #eef1f5;
+  color: #677084;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.an-chart-tip__row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 0;
+}
+
+.an-chart-tip__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.an-chart-tip__name {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.an-chart-tip__value {
+  margin-left: 12px;
+  color: #171b26;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .analytics-page .analysis-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .analytics-page, .analytics-page .analysis-grid { gap: 14px; }
+  .analytics-page .an-panel { padding: 16px; border-radius: 16px; }
+  .analytics-page .page-head__main { display: grid; gap: 3px; }
+  .analytics-page .last-active { font-size: 13px; }
+  .analytics-page .refresh-btn { padding: 0 10px; }
+  .analytics-page .an-panel__title h2 { font-size: 17px; }
+  .analytics-page .segmented__btn { padding: 0 9px; }
+}
+@media (max-width: 380px) {
+  .analytics-page .refresh-btn span { display: none; }
+}
