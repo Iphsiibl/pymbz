@@ -91,10 +91,13 @@ class PracticeGraph:
         generator: QuestionGenerationPort,
         grader: Any,
         checkpointer: BaseCheckpointSaver,
+        sanitizer: Any | None = None,
     ) -> None:
         self._repo = repository
         self._generator = generator
         self._grader = grader
+        # 可选前置步骤：出题前先纠正课件 OCR / 转写问题；None 表示关闭
+        self._sanitizer = sanitizer
         self._graph = self._build(checkpointer)
 
     # ------------------------------------------------------------------ 图构建
@@ -227,6 +230,15 @@ class PracticeGraph:
                 "所选视频暂无讲解内容，无法出题",
                 code=ErrorCode.PRACTICE_VIDEO_CONTENT_MISSING,
             )
+        # 出题前先纠错规整课件（可选）：失败会回退原文，不阻断出题
+        if self._sanitizer is not None:
+            contents = [
+                {
+                    "video_id": item["video_id"],
+                    "content": self._sanitizer.sanitize(text=item["content"]),
+                }
+                for item in contents
+            ]
         return {
             "video_ids": video_ids,
             "contents": contents,

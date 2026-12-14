@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
+from contexts.exam_paper_generation.infrastructure.sanitizer import LLMContentSanitizer
 from contexts.self_practice.application.graph import PracticeGraph
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
@@ -57,6 +58,15 @@ def _batch_timeout() -> float | None:
     return _positive_float_env("LLM_BATCH_TIMEOUT")
 
 
+def _sanitize_enabled() -> bool:
+    """出题前是否先纠错规整课件，读 `LLM_SANITIZE_CONTENT`（默认开启）。
+
+    关闭时用 `LLM_SANITIZE_CONTENT=0`，可省掉每个视频一次额外 LLM 调用。
+    """
+    raw = os.getenv("LLM_SANITIZE_CONTENT", "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def _get_checkpointer(path: str | None = None) -> Any:
     """按路径缓存 SqliteSaver 连接（多请求 / 多 worker 共享同一文件）。"""
     from langgraph.checkpoint.sqlite import SqliteSaver
@@ -87,18 +97,20 @@ def get_graph(
     repository: PracticeRepository = Depends(get_repository),
     llm: LLMPort = Depends(get_llm),
 ) -> PracticeGraph:
-    """组装状态机：出题端口 + 批改端口 + 仓储 + checkpointer。"""
+    """组装状态机：出题端口 + 批改端口 + 仓储 + checkpointer（+ 可选整改写）。"""
     generator = LLMQuestionGenerator(
         llm=llm,
         timeout=_generate_timeout(),
         batch_timeout=_batch_timeout(),
     )
     grader = LLMAnswerGrader(llm=llm)
+    sanitizer = LLMContentSanitizer(llm=llm) if _sanitize_enabled() else None
     return PracticeGraph(
         repository=repository,
         generator=generator,
         grader=grader,
         checkpointer=_get_checkpointer(),
+        sanitizer=sanitizer,
     )
 
 
