@@ -4,6 +4,7 @@ docs
 frontend
 tests
 .github
+.deploy-*
 .git
 __pycache__
 **/__pycache__

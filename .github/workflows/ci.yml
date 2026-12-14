@@ -44,6 +44,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: 验证前端发布与失败保护
+        working-directory: .
+        run: bash tests/deploy_frontend.sh
 
   # CD：仅在合并进 main 且已配置 DEPLOY_ENABLED=true 仓库变量时执行
   # （服务器未就绪时不影响 PR 检查；就绪后在仓库 Settings → Variables 配置即可启用）
@@ -76,37 +79,8 @@ jobs:
           git bundle verify deploy.bundle
           ls -lh deploy.bundle
 
-      - name: 清空服务器上的旧前端产物
-        uses: appleboy/ssh-action@v1.2.5
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          fingerprint: ${{ vars.SSH_FINGERPRINT }}
-          # dist 是 nginx 容器的 bind mount 源目录：整体替换会让旧容器仍指向
-          # 已被删除的 inode（页面停在旧版本）。这里先清空重建，下面的
-          # --force-recreate nginx 再让挂载重新绑定一次。
-          script: |
-            set -e
-            rm -rf /opt/mbz/frontend/dist
-            mkdir -p /opt/mbz/frontend/dist
-
-      - name: 上传前端 dist 到服务器
-        uses: appleboy/scp-action@v1.0.0
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          # 仓库变量 SSH_FINGERPRINT（服务器主机公钥指纹）：设了就校验，防中间人
-          fingerprint: ${{ vars.SSH_FINGERPRINT }}
-          source: "frontend/dist"
-          target: /opt/mbz/frontend
-          strip_components: 1
-          overwrite: true
-
-      - name: 上传代码 bundle 到服务器
+      # 上传完成前不触碰线上目录。每次重试使用独立目录，避免读到残缺文件。
+      - name: 上传前端和代码到临时目录
         uses: appleboy/scp-action@v1.0.0
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -114,8 +88,8 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           fingerprint: ${{ vars.SSH_FINGERPRINT }}
-          source: "deploy.bundle"
-          target: /opt/mbz
+          source: "frontend/dist,deploy.bundle"
+          target: /opt/mbz/.deploy-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: 服务器更新代码并重建容器
         uses: appleboy/ssh-action@v1.2.5
@@ -131,30 +105,20 @@ jobs:
             # .env 被 .gitignore（不入库），缺失就直接失败，避免起一堆坏容器
             test -f .env || { echo "::error::服务器缺少 /opt/mbz/.env"; exit 1; }
             # 代码来自 runner 传下来的 bundle（完整历史），不依赖服务器连 GitHub
-            git fetch /opt/mbz/deploy.bundle HEAD
-            rm -f /opt/mbz/deploy.bundle
+            stage=".deploy-${{ github.run_id }}-${{ github.run_attempt }}"
+            git fetch "$stage/deploy.bundle" HEAD
+            test "$(git rev-parse FETCH_HEAD)" = "${{ github.sha }}"
+            git merge-base --is-ancestor HEAD FETCH_HEAD || {
+              echo "::error::目标提交落后或偏离服务器版本，已停止部署"
+              exit 1
+            }
             # 强制回到 main 分支再指向新提交：服务器仓库若停在别的分支上，
             # git reset --hard 会把提交写到那个分支，main 原地不动。
             git checkout -B main FETCH_HEAD
             # 同步 origin/main 指针，免得 git status 一直显示落后
             git update-ref refs/remotes/origin/main FETCH_HEAD
             echo "代码已更新到 $(git rev-parse --short HEAD)"
-            # 全量重建：compose 文件或 nginx 配置改动也要生效（只重建 backend 会漏掉）
-            docker compose up -d --build
-            # 前端 dist 是 bind mount：产物目录被替换后旧容器还指着已删除的 inode，
-            # 页面会一直停在旧版本。强制重建 nginx 让挂载重新绑定到当前目录。
-            docker compose up -d --force-recreate nginx
+            docker compose up -d --build backend
+            bash scripts/deploy_frontend.sh "$stage/frontend/dist" frontend/dist
+            rm -rf -- "$stage"
             docker image prune -f
-            # 后端要等 MySQL 就绪 + alembic 迁移，轮询健康检查
-            for i in $(seq 1 30); do
-              if curl -fsS http://127.0.0.1:8081/api/v1/health; then
-                echo ""
-                echo "部署完成，健康检查通过"
-                exit 0
-              fi
-              echo "等待后端就绪 ($i/30)..."
-              sleep 5
-            done
-            echo "::error::健康检查 150 秒内未通过"
-            docker compose logs backend --tail 50
-            exit 1
