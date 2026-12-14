@@ -120,6 +120,9 @@ jobs:
             # 同步 origin/main 指针，免得 git status 一直显示落后
             git update-ref refs/remotes/origin/main "$target"
             echo "代码已更新到 $(git rev-parse --short HEAD)"
+            # 部署必需文件守卫：nginx 配置被删会让 bind mount 变成目录，nginx
+            # 起不来（exit 127）→ 全站 502，且 CI 报错信息很难指向根因。
+            test -f nginx/default.conf || { echo "::error::缺少 nginx/default.conf，已停止部署"; exit 1; }
             git archive HEAD:frontend/public '*.jpg' '*.webp' | tar -x -C "$stage/frontend/dist" --skip-old-files
             (cd "$stage/frontend/dist" && sha256sum --quiet -c ../dist.sha256)
             docker compose up -d --build backend
