@@ -25,6 +25,7 @@ from contexts.self_practice.application.graph import PracticeGraph
 from contexts.self_practice.domain.ports import Question, QuestionPlan, VideoContent
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
 from contexts.self_practice.interface.dependencies import (
+    _batch_timeout,
     _generate_timeout,
     get_graph,
     get_repository,
@@ -332,7 +333,9 @@ def test_empty_papers_do_not_consume_quota_and_can_retry(
         patch.setattr(FakeLLMAdapter, "complete_json", unavailable)
         response = api_client.post(url, json=payload)
     assert response.status_code == 503
-    assert response.json()["code"] == int(ErrorCode.LLM_UNAVAILABLE)
+    assert response.json()["code"] == int(ErrorCode.PRACTICE_GENERATION_EMPTY)
+    assert "未扣除出题次数" in response.json()["message"]
+    assert "服务异常" in response.json()["message"]
     assert response.json()["data"] is None
     assert len(session.scalars(select(PracticeSession)).all()) == limit
     assert repo.count_today(student_id="stu_retry", session_type=session_type) == 0
@@ -362,21 +365,43 @@ def test_daily_limit_env_overrides_default(
 
 
 def test_generate_timeout_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未配置时返回 None，交给生成器按 2 × LLM_TIMEOUT 推导。"""
     monkeypatch.delenv("LLM_GENERATE_TIMEOUT", raising=False)
-    assert _generate_timeout() == 120.0
+    assert _generate_timeout() is None
+    assert _batch_timeout() is None
 
 
 def test_generate_timeout_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_GENERATE_TIMEOUT", "180")
+    monkeypatch.setenv("LLM_BATCH_TIMEOUT", "200")
     assert _generate_timeout() == 180.0
+    assert _batch_timeout() == 200.0
 
 
 @pytest.mark.parametrize("raw", ["abc", "0", "-5", " "])
 def test_generate_timeout_falls_back_on_invalid(
     monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
+    """非法或非正数视为未配置，避免误配把出题卡死。"""
     monkeypatch.setenv("LLM_GENERATE_TIMEOUT", raw)
-    assert _generate_timeout() == 120.0
+    assert _generate_timeout() is None
+
+
+def test_real_get_graph_assembles(
+    session: Session, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """不 override 依赖，验证真实装配路径（含 checkpointer 缓存）可用。
+
+    接口测试都 override 了 `get_graph`，装配层的 NameError 之类问题会被掩盖。
+    """
+    from contexts.self_practice.interface.dependencies import get_graph
+
+    monkeypatch.setenv("MBZ_CHECKPOINT_DB", str(tmp_path / "ckpt.db"))
+    graph = get_graph(
+        repository=SqlPracticeRepository(session=session),
+        llm=FakeLLMAdapter(default_json={"questions": []}),
+    )
+    assert graph is not None
 
 
 def test_generate_with_missing_content_returns_warning(api_client: TestClient) -> None:

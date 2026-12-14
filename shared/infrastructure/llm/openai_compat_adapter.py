@@ -29,7 +29,12 @@ from typing import Any
 
 import httpx
 
-from shared.common.exception import LLMInvalidJsonError, LLMUnavailableError
+from shared.common.exception import (
+    LLMInvalidJsonError,
+    LLMRateLimitedError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+)
 from shared.common.util import json_util
 from shared.infrastructure.llm.port import LLMCall
 from shared.infrastructure.observability import get_logger
@@ -126,10 +131,20 @@ class OpenAICompatAdapter:
         )
         try:
             resp = self._client.post("/chat/completions", json=payload)
+        except httpx.TimeoutException as exc:
+            # 超时单独成类（30003）：前端可提示「响应超时」而非笼统的「服务不可用」
+            raise LLMTimeoutError(
+                f"LLM 服务响应超时（{self.base_url}/chat/completions，model={self.model}）：{exc}"
+            ) from exc
         except httpx.HTTPError as exc:
             raise LLMUnavailableError(
                 f"无法连接 LLM 服务（{self.base_url}/chat/completions）：{exc}"
             ) from exc
+        if resp.status_code == 429:
+            # 上游限流单独成类（30004），与练习每日限额（20001）区分
+            raise LLMRateLimitedError(
+                f"LLM 服务限流（HTTP 429，{self.base_url}/chat/completions，model={self.model}）"
+            )
         if resp.status_code < 200 or resp.status_code >= 300:
             # R5：带上端点与模型名，base_url 配错时一眼定位；不含任何凭据
             raise LLMUnavailableError(

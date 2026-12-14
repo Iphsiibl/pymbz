@@ -11,8 +11,11 @@ from shared.common.exception.exceptions import (
     ConflictError,
     DailyLimitExceededError,
     LLMInvalidJsonError,
+    LLMRateLimitedError,
+    LLMTimeoutError,
     LLMUnavailableError,
     NotFoundError,
+    PracticeGenerationEmptyError,
     ValidationError,
 )
 
@@ -27,7 +30,10 @@ __all__ = [
     "DailyLimitExceededError",
     "ErrorCode",
     "LLMInvalidJsonError",
+    "LLMRateLimitedError",
+    "LLMTimeoutError",
     "LLMUnavailableError",
     "NotFoundError",
+    "PracticeGenerationEmptyError",
     "ValidationError",
 ]

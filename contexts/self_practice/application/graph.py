@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -42,8 +43,8 @@ from shared.common.exception import (
     ConflictError,
     DailyLimitExceededError,
     ErrorCode,
-    LLMUnavailableError,
     NotFoundError,
+    PracticeGenerationEmptyError,
     ValidationError,
 )
 from shared.common.util.string_util import count_chars, has_long_code_block
@@ -267,8 +268,19 @@ class PracticeGraph:
             ]
             questions = self._generator.generate_by_video(video_contents=contents, plan=plan)
         if not questions:
-            raise LLMUnavailableError("本次未生成有效题目，未扣除出题次数，请稍后重试")
+            raise PracticeGenerationEmptyError(
+                f"本次未生成有效题目，未扣除出题次数，请稍后重试{self._failure_detail()}"
+            )
         return {"questions": list(questions), "stage": "generated"}
+
+    def _failure_detail(self) -> str:
+        """把生成器的失败原因汇总成一句可读说明（端口未约定该属性时返回空串）。"""
+        failures = getattr(self._generator, "last_failures", None) or []
+        if not failures:
+            return ""
+        counts = Counter(reason for _, reason in failures)
+        parts = [f"{count} 个视频{reason}" for reason, count in counts.items()]
+        return f"（{'，'.join(parts)}）"
 
     def _persist_questions(self, state: PracticeState) -> dict[str, Any]:
         """落库题目并瘦身 state（大对象不再进 checkpoint）。"""
