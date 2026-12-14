@@ -6,7 +6,7 @@ import { readRecordQuery } from '@/utils/recordQuery'
 import RequestState from '@/components/RequestState.vue'
 import Icon from '@/components/Icon.vue'
 import Details from './Details.vue'
-import { modules, request, profile, kinds, follow, states, sources, time } from './admin'
+import { modules, request, profile, kinds, follow, states, sources, missed, time } from './admin'
 const props = defineProps({ area: String })
 const route = useRoute()
 const router = useRouter()
@@ -15,6 +15,7 @@ const headings = {
   questions: ['题目', '来源课程', '题型', '状态'],
   leads: ['联系方式', '意向方向', '更新时间', '跟进状态'],
   conversations: ['会话编号', '来源', '最近消息', '消息数'],
+  unmatched: ['用户原话', '出现次数', '没接住的原因', '最近一次'],
 }
 const statusOptions = computed(() => (props.area === 'questions' ? states : follow))
 // 只把已提交的筛选条件放进路由，翻页、前进后退和侧栏导航共享同一份状态。
@@ -23,6 +24,7 @@ const fields = {
   questions: { kind: kinds, status: states },
   leads: { source: true, status: follow, vip: { true: true, false: true } },
   conversations: { source: profile.value.role === 'admin' && sources, start: true, end: true },
+  unmatched: {},
 }[props.area]
 const params = computed(() => readRecordQuery(fields, route.query))
 const form = ref({})
@@ -153,7 +155,7 @@ watch(data, (result) => {
               <tr
                 v-for="row in data.items"
                 :key="row.conversationKey || row.id"
-                @click="selected = row"
+                @click="area !== 'unmatched' && (selected = row)"
               >
                 <template v-if="area === 'courses'">
                   <td>{{ row.title }}</td>
@@ -189,10 +191,23 @@ watch(data, (result) => {
                   <td>{{ time(row.updatedAt) }}</td>
                   <td>{{ row.count }} 条</td>
                 </template>
+                <template v-if="area === 'unmatched'">
+                  <td>{{ row.query }}</td>
+                  <td>{{ row.count }} 次</td>
+                  <td>
+                    <span class="tag">{{ missed[row.action] || row.action }}</span>
+                  </td>
+                  <td>{{ time(row.lastAt) }}</td>
+                </template>
                 <td>
-                  <button class="text-link accent" @click.stop="selected = row">
+                  <button
+                    v-if="area !== 'unmatched'"
+                    class="text-link accent"
+                    @click.stop="selected = row"
+                  >
                     {{ area === 'leads' ? '跟进' : '查看' }}<Icon name="next" :size="14" />
                   </button>
+                  <span v-else class="muted">{{ row.level1 || '方向未识别' }}</span>
                 </td>
               </tr>
             </tbody>

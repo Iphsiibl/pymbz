@@ -16,11 +16,13 @@ from contexts.sales_assistant.application.admin import (
     GetLeadUseCase,
     ListConversationsUseCase,
     ListLeadsUseCase,
+    ListUnmatchedQueriesUseCase,
     UpdateLeadUseCase,
 )
 from contexts.sales_assistant.application.chat import SalesChatUseCase
 from contexts.sales_assistant.application.lead import SubmitLeadUseCase
 from contexts.sales_assistant.domain.ports import (
+    ConversationAuditPort,
     ConversationQueryPort,
     ConversationRepositoryPort,
     CourseCatalogPort,
@@ -34,6 +36,7 @@ from contexts.sales_assistant.infrastructure.faq_index import LocalFaqIndex
 from contexts.sales_assistant.infrastructure.memory import MemoryStoreAdapter
 from contexts.sales_assistant.infrastructure.reply import LLMReplyComposer
 from contexts.sales_assistant.infrastructure.repository import (
+    SqlConversationAudit,
     SqlConversationQuery,
     SqlConversationRepository,
     SqlLeadRepository,
@@ -97,11 +100,13 @@ __all__ = [
     "get_catalog",
     "get_chat_use_case",
     "get_composer",
+    "get_conversation_audit",
     "get_conversations",
     "get_faq_index",
     "get_lead_use_case",
     "get_leads",
     "get_memory",
+    "get_unmatched_use_case",
 ]
 
 
@@ -111,6 +116,25 @@ def get_conversation_query(
     session: Session = Depends(get_session),
 ) -> ConversationQueryPort:
     return SqlConversationQuery(session)
+
+
+def get_conversation_audit(
+    session: Session = Depends(get_session),
+) -> ConversationAuditPort:
+    """跨会话回捞用户原话（缺口审计），只读。"""
+    return SqlConversationAudit(session)
+
+
+def get_unmatched_use_case(
+    audit: ConversationAuditPort = Depends(get_conversation_audit),
+    faq_index: FaqIndexPort = Depends(get_faq_index),
+    catalog: CourseCatalogPort = Depends(get_catalog),
+) -> ListUnmatchedQueriesUseCase:
+    return ListUnmatchedQueriesUseCase(
+        audit=audit,
+        faq_index=faq_index,
+        catalog=catalog,
+    )
 
 
 def get_list_leads_use_case(

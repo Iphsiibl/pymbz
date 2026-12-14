@@ -274,3 +274,32 @@ class DialogueMemoryPort(Protocol):
 
     def history(self, session_id: str) -> Sequence[DialogueTurn]:
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class RecentUserMessage:
+    """历史里的用户原话（未命中问题审计用，只读）。"""
+
+    conversation_id: str
+    user_id: str | None
+    message: str
+    created_at: datetime
+
+
+@runtime_checkable
+class ConversationAuditPort(Protocol):
+    """按时间倒序回放历史用户消息（未命中问题审计）。
+
+    为什么不复用 `ConversationQueryPort`：那个是"按会话聚合 / 取单会话详情"，
+    这里是"跨会话按时间捞原始问句"——查询形态与用途都不同，
+    混在一起会让管理端列表被审计需求拖慢。
+    """
+
+    def recent_user_messages(
+        self,
+        *,
+        limit: int,
+        since: datetime | None = None,
+    ) -> Sequence[RecentUserMessage]:
+        """最新的在前；`since` 为空表示不限时间。"""
+        ...

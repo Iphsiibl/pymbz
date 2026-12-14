@@ -52,6 +52,7 @@ contexts/sales_assistant/
 | `LeadRepositoryPort` | 写 `lead`，返回 leadId + created_at | `SqlLeadRepository` |
 | `ReplyComposerPort` | 生成话术，内部消化 LLM 异常 | `LLMReplyComposer` |
 | `DialogueMemoryPort` | 运行期多轮上下文（不入库） | `MemoryStoreAdapter` |
+| `ConversationAuditPort` | 跨会话回捞用户原话（缺口审计，只读） | `SqlConversationAudit` |
 
 ## 4. API
 
@@ -63,6 +64,7 @@ contexts/sales_assistant/
 | GET · PATCH | `/api/v1/sales/leads/{leadId}` | 管理端：详情 / 更新 `followStatus`、`remark` |
 | GET | `/api/v1/sales/conversations` | 管理端：按 `conversationId` 聚合（条数 / 首末时间 / 首问） |
 | GET | `/api/v1/sales/conversations/{id}` | 管理端：消息流 |
+| GET | `/api/v1/sales/unmatched-queries` | 管理端：未命中问题清单（FAQ 缺口），同问法聚合、带出现次数与最近会话 |
 
 `conversationId` **由前端在打开窗口时生成**，关窗重开视为新会话；后端不自造。
 
@@ -83,6 +85,9 @@ contexts/sales_assistant/
 - 会话记忆默认是**进程内** `InMemoryMemory`（没配 `REDIS_URL` 时与改造前完全一致）；
   配了则走 Redis（`shared/infrastructure/memory/redis_memory.py`）：多进程共享、TTL 2 小时、
   每会话保留最近 40 条，连不上自动熔断回进程内并告警，不影响对话主链路。
+- **未命中问题清单是只读重算**，不新增表（`models.py` 由组长维护）：回捞最近 N 天 user 原话，
+  用当前规则与知识库重新判定「现在也答不上」的问法。每条候选要跑一次检索，`scan` 有上限，
+  别当实时接口轮询；重复问法由 `LocalFaqIndex` 的查询向量 LRU 兜住。
 - 主应用挂载依赖组长在 `api/routes/sales.py` 取消注释聚合；聚合后 `frontend/src/api/sales.js`
   的 `USE_MOCK` 保持 `false`（已切换）。
 - **时间口径（2026-12-12 起）**：库里存 **naive 北京时间**（`date_util.now_cn_naive()`），
@@ -96,8 +101,12 @@ contexts/sales_assistant/
 ## 7. 本地验证
 
 ```bash
+# 销售域全量（含缺口审计与 FAQ 评测集的离线校验；向量召回评测需 QWEN_API_KEY）
 .\.venv\Scripts\python.exe -m pytest tests/test_sales_domain.py tests/test_sales_application.py ^
-    tests/test_sales_infrastructure.py tests/test_sales_api.py
+    tests/test_sales_infrastructure.py tests/test_sales_api.py ^
+    tests/test_sales_unmatched.py tests/test_faq_eval.py
+# 阈值校准 / 召回评测（手动跑，需要 .env 的 QWEN_*）
+.\.venv\Scripts\python.exe -m scripts.eval_faq
 .\.venv\Scripts\lint-imports.exe
 npm --prefix frontend run build
 ```
