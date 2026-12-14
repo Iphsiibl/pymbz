@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { sendSalesChat, submitSalesLead } from '@/api/sales'
+import { sendSalesChat, streamSalesChat, submitSalesLead } from '@/api/sales'
+import { cover as coverOf } from '@/utils/courses'
 import { useSalesConversation } from '@/utils/useSalesConversation'
 import { useSessionStore } from '@/stores/session'
 
@@ -41,6 +42,7 @@ const {
 } = useSalesConversation({
   newId: () => session.newConversationId('sales'),
   sendSalesChat,
+  streamSalesChat,
   submitSalesLead,
   scrollToBottom,
 })
@@ -157,7 +159,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 
         <div ref="listRef" class="sa-msgs">
           <div v-for="(m, i) in messages" :key="i" class="sa-row" :class="m.role">
-            <p class="sa-bubble">{{ m.content }}</p>
+            <p class="sa-bubble">
+              {{ m.content }}<span v-if="m.streaming" class="sa-caret" aria-hidden="true"></span>
+            </p>
 
             <div v-if="m.courses?.length" class="sa-courses">
               <button
@@ -167,15 +171,25 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
                 type="button"
                 @click="openCourse(course)"
               >
-                <span class="sa-course__top">
-                  <strong>{{ course.title }}</strong>
-                  <em v-if="course.durationSeconds">{{
-                    formatDuration(course.durationSeconds)
-                  }}</em>
+                <img
+                  class="sa-course__cover"
+                  :src="coverOf(course)"
+                  :alt="course.title"
+                  loading="lazy"
+                  width="64"
+                  height="48"
+                />
+                <span class="sa-course__body">
+                  <span class="sa-course__top">
+                    <strong>{{ course.title }}</strong>
+                    <em v-if="course.durationSeconds">{{
+                      formatDuration(course.durationSeconds)
+                    }}</em>
+                  </span>
+                  <span v-if="course.description" class="sa-course__desc">{{
+                    course.description
+                  }}</span>
                 </span>
-                <span v-if="course.description" class="sa-course__desc">{{
-                  course.description
-                }}</span>
               </button>
             </div>
           </div>
@@ -398,8 +412,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 }
 .sa-course {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
   padding: 10px;
   text-align: left;
   background: var(--mbz-surface);
@@ -409,6 +424,21 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 }
 .sa-course:hover {
   border-color: var(--mbz-brand);
+}
+.sa-course__cover {
+  flex: none;
+  width: 64px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--mbz-soft, #f2f5f9);
+}
+.sa-course__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .sa-course__top {
   display: flex;
@@ -432,6 +462,20 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.sa-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--mbz-brand);
+  animation: sa-blink 0.9s steps(1) infinite;
+}
+@keyframes sa-blink {
+  50% {
+    opacity: 0;
+  }
 }
 .sa-typing {
   margin: 0;
@@ -575,6 +619,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   .sa-pop-enter-active,
   .sa-pop-leave-active {
     transition: none;
+  }
+  .sa-caret {
+    animation: none;
   }
 }
 </style>
