@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import { fetchMyCourses } from '@/api/me'
+import { fetchVip } from '@/api/vip'
 import { useRequest } from '@/composables/useRequest'
 import StudyLinks from '@/components/StudyLinks.vue'
 import CourseSkeleton from '@/components/CourseSkeleton.vue'
@@ -10,6 +11,7 @@ import Icon from '@/components/Icon.vue'
 const keyword = ref('')
 const params = ref({ page: 1 })
 const { data, loading, error, retry } = useRequest(params, fetchMyCourses)
+const { data: vip } = useRequest(() => null, fetchVip)
 function search() {
   params.value = { page: 1, keyword: keyword.value.trim() || undefined }
 }
@@ -25,9 +27,13 @@ function clear() {
       <RouterLink class="text-link" to="/profile"><Icon name="user" />个人中心</RouterLink>
     </div>
     <StudyLinks />
+    <div v-if="vip?.current" class="panel line spread">
+      <RouterLink class="text-link" to="/vip">{{ vip.current.planName }} · 管理订阅</RouterLink>
+      <RouterLink class="action" to="/courses">畅学全站课程 <Icon name="arrow"/></RouterLink>
+    </div>
     <div class="line spread heading">
       <h2>
-        我的课程 <small v-if="data">{{ data.total }} 门</small>
+        {{ vip?.current ? '单独购买的课程' : '我的课程' }} <small v-if="data">{{ data.total }} 门</small>
       </h2>
       <form class="line" @submit.prevent="search">
         <input
@@ -62,7 +68,7 @@ function clear() {
       :loading="loading"
       :error="error"
       @retry="retry"
-      :empty="params.keyword ? '没有找到匹配的已购课程' : '你还没有购买课程'"
+      :empty="params.keyword ? '没有找到匹配的已购课程' : vip?.current ? '暂无单独购买的课程，VIP 可直接从课程中心学习' : '你还没有购买课程'"
     >
       <button v-if="params.keyword" @click="clear" class="action secondary">清空筛选</button>
       <RouterLink v-else class="action" to="/courses">去选课<Icon name="arrow" /></RouterLink>

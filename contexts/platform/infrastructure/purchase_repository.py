@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from contexts.platform.domain.models import CoursePurchase
+from contexts.platform.infrastructure import membership
 from shared.common.enums import PurchaseStatus
 from shared.common.util.date_util import cn_now_naive
 from shared.infrastructure.db.models import Course as CourseModel
@@ -39,6 +40,9 @@ class SqlCoursePurchaseRepository:
 
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def has_vip(self, student_id: str) -> bool:
+        return membership.has_vip(self._session, student_id)
 
     def _find_row(self, *, student_id: str, course_id: str) -> PurchaseModel | None:
         return (

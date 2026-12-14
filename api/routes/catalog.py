@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from contexts.platform.interface.membership import catalog as vip_catalog
 from contexts.platform.interface.routes import catalog_router as platform_catalog_router
 
 router = APIRouter()
 router.include_router(platform_catalog_router)
+router.include_router(vip_catalog)
