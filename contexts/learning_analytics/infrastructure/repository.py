@@ -130,6 +130,7 @@ class SqlAlchemyAnalyticsRepository:
                 PracticeAnswer.answered_at,
                 Video.chapter_id.label("video_chapter_id"),
                 PracticeSession.chapter_id.label("session_chapter_id"),
+                PracticeSession.session_type.label("session_type"),
             )
             .join(PracticeQuestion, PracticeQuestion.question_id == PracticeAnswer.question_id)
             .join(PracticeSession, PracticeSession.practice_id == PracticeAnswer.practice_id)
@@ -149,6 +150,7 @@ class SqlAlchemyAnalyticsRepository:
                 session_chapter_id=row.session_chapter_id,
                 question_stem=_extract_stem(row.content),
                 feedback=row.feedback,
+                session_type=row.session_type,
             )
             for row in rows
         )

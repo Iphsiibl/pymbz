@@ -19,6 +19,7 @@ from contexts.learning_analytics.domain.models import (
 from contexts.learning_analytics.domain.rules import (
     aggregate_mastery_trend,
     build_chapter_diagnosis_evidence,
+    build_dimension_stats,
     build_fallback_advice,
     build_fallback_chat_reply,
     build_student_profile,
@@ -26,13 +27,14 @@ from contexts.learning_analytics.domain.rules import (
     calculate_overall_accuracy,
     calculate_subjective_avg_score,
     collect_unwatched_videos,
+    filter_answers_by_session_type,
     format_accuracy_percent,
     infer_trend_direction,
     resolve_chapter_id,
     select_weak_points,
     truncate_text,
 )
-from shared.common.enums import QuestionType
+from shared.common.enums import QuestionType, SessionType
 
 
 def _answer(
@@ -438,3 +440,123 @@ def test_fallback_chat_reply_covers_empty_weak_priority_and_summary_branches() -
     assert "暂未产生已判分作答" in build_fallback_chat_reply(
         AnalyticsChatContext("stu_seed", seed_analytics, (), message=None)
     )
+
+
+def test_practice_exam_overall_split_and_fallback_reply() -> None:
+    answers = (
+        AnswerRecord(
+            answer_id="p1",
+            question_id="q1",
+            question_type=QuestionType.INDEFINITE,
+            is_correct=True,
+            score=1.0,
+            answered_at=datetime(2026, 12, 8, 10, 0, 0),
+            video_chapter_id="chap_001",
+            session_type=SessionType.PRACTICE,
+        ),
+        AnswerRecord(
+            answer_id="p2",
+            question_id="q2",
+            question_type=QuestionType.ESSAY,
+            is_correct=True,
+            score=0.8,
+            answered_at=datetime(2026, 12, 8, 10, 5, 0),
+            video_chapter_id="chap_001",
+            session_type=SessionType.PRACTICE,
+        ),
+        AnswerRecord(
+            answer_id="e1",
+            question_id="q3",
+            question_type=QuestionType.INDEFINITE,
+            is_correct=False,
+            score=0.0,
+            answered_at=datetime(2026, 12, 9, 10, 0, 0),
+            session_chapter_id="chap_001",
+            session_type=SessionType.CHAPTER_EXAM,
+        ),
+        AnswerRecord(
+            answer_id="e2",
+            question_id="q4",
+            question_type=QuestionType.SCENARIO,
+            is_correct=False,
+            score=0.4,
+            answered_at=datetime(2026, 12, 9, 10, 10, 0),
+            session_chapter_id="chap_001",
+            session_type=SessionType.CHAPTER_EXAM,
+        ),
+    )
+    titles = {"chap_001": "第 1 章 基础"}
+    data = StudentLearningData(
+        student_id="stu_split",
+        progress_records=(
+            VideoProgressRecord("c1", "v1", "chap_001", datetime(2026, 12, 8, 9, 0, 0)),
+        ),
+        purchased_course_total_videos=2,
+        answer_records=answers,
+        chapter_titles=titles,
+    )
+
+    profile = build_student_profile(data)
+    assert profile.practice_accuracy == 1.0
+    assert profile.exam_accuracy == 0.0
+    assert profile.overall_accuracy == 0.5
+
+    practice_only = filter_answers_by_session_type(answers, SessionType.PRACTICE)
+    exam_only = filter_answers_by_session_type(answers, SessionType.CHAPTER_EXAM)
+    p_stats = build_dimension_stats(practice_only, titles)
+    e_stats = build_dimension_stats(exam_only, titles, advice_map={"chap_001": "复用归因"})
+    assert p_stats.answered_count == 2
+    assert p_stats.correct_count == 2
+    assert p_stats.accuracy == 1.0
+    assert p_stats.weak_points == ()
+    assert e_stats.answered_count == 2
+    assert e_stats.correct_count == 0
+    assert e_stats.accuracy == 0.0
+    assert e_stats.weak_points[0].advice == "复用归因"
+
+    # 仅练习时考试正确率为 None；仅考试时练习正确率为 None
+    only_p_profile = build_student_profile(
+        StudentLearningData(student_id="stu_p", answer_records=tuple(practice_only))
+    )
+    assert only_p_profile.practice_accuracy == 1.0
+    assert only_p_profile.exam_accuracy is None
+    only_e_profile = build_student_profile(
+        StudentLearningData(student_id="stu_e", answer_records=tuple(exam_only))
+    )
+    assert only_e_profile.practice_accuracy is None
+    assert only_e_profile.exam_accuracy == 0.0
+
+    # 对话兜底回复应同时体现视频进度、练习正确率、考试正确率、综合正确率
+    analytics = StudentAnalytics(
+        student_id="stu_split",
+        profile=profile,
+        trend=(),
+        weak_points=(),
+    )
+    reply = build_fallback_chat_reply(AnalyticsChatContext("stu_split", analytics))
+    assert "视频完成进度 1/2" in reply
+    assert "练习正确率 100%" in reply
+    assert "考试正确率 0%" in reply
+    assert "综合正确率 50%" in reply
+
+    # 情绪安抚 + 学情分析
+    emotion_reply = build_fallback_chat_reply(
+        AnalyticsChatContext("stu_split", analytics, message="学不下去了，真的很难学")
+    )
+    assert "别给自己太大压力" in emotion_reply
+    assert "练习正确率 100%" in emotion_reply
+    assert "考试正确率 0%" in emotion_reply
+
+    # 礼貌寒暄拉回学情分析
+    small_talk_reply = build_fallback_chat_reply(
+        AnalyticsChatContext("stu_split", analytics, message="你好，你是谁")
+    )
+    assert "学习分析助手" in small_talk_reply
+    assert "视频进度" in small_talk_reply
+
+    # 无关话题礼貌拒答
+    off_topic_reply = build_fallback_chat_reply(
+        AnalyticsChatContext("stu_split", analytics, message="今天天气怎么样，帮我推荐股票")
+    )
+    assert "无法回答" in off_topic_reply
+    assert "学情分析" in off_topic_reply
