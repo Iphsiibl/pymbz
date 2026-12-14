@@ -110,6 +110,9 @@ async function submit(demo = false) {
         >{{ registering ? '立即登录' : '免费注册' }}</RouterLink
       >
     </div>
+    <RouterLink v-if="!registering" class="switch text-link" to="/admin/login">
+      工作人员登录
+    </RouterLink>
   </form>
 </template>
 <style scoped>
