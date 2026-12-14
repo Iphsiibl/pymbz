@@ -80,7 +80,9 @@ contexts/sales_assistant/
 - 只依赖 `shared.common`、`shared.infrastructure`（db / llm / memory）与自身四层；`lint-imports` 强制。
 - 课程数据按决策 D-14 **档位 A（数据快照）**：运行时只读本地 `course` 表，零上游依赖；上游响应报文齐备后换 HTTP 适配器即可，领域层不动。
 - `course` 表**没有时长列**，`durationSeconds` 由该课程下 `video.duration_seconds` 求和推导；没有视频的课程记 0（不编造）。
-- 会话记忆是**进程内** `InMemoryMemory`：多 worker / 重启后上下文丢失，会退化为「重新引导分类」，但不会报错（`tests/test_sales_application.py::test_lost_memory_degrades_to_first_turn_without_crashing`）。
+- 会话记忆默认是**进程内** `InMemoryMemory`（没配 `REDIS_URL` 时与改造前完全一致）；
+  配了则走 Redis（`shared/infrastructure/memory/redis_memory.py`）：多进程共享、TTL 2 小时、
+  每会话保留最近 40 条，连不上自动熔断回进程内并告警，不影响对话主链路。
 - 主应用挂载依赖组长在 `api/routes/sales.py` 取消注释聚合；聚合后 `frontend/src/api/sales.js`
   的 `USE_MOCK` 保持 `false`（已切换）。
 - **时间口径（2026-12-12 起）**：库里存 **naive 北京时间**（`date_util.now_cn_naive()`），
