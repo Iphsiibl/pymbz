@@ -40,7 +40,11 @@ reply=$(remote '
   set -e
   cd /opt/mbz
   if test -s frontend/dist/index.html && ! curl -fsS --max-time 5 http://127.0.0.1:8081/ >/dev/null; then
-    docker compose up -d --no-deps --force-recreate nginx >&2
+    # 预检只是兜底，不能挡住本次部署：缺配置或重建失败时继续上传，由服务器步骤
+    # 更新代码后统一重建（缺配置时 Docker 会把 bind mount 源路径建成同名目录）。
+    if test -f nginx/default.conf; then
+      docker compose up -d --no-deps --force-recreate nginx >&2 || true
+    fi
   fi
   git rev-parse HEAD | sed "s/^/MBZ_HEAD=/"
 ')
