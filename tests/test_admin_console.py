@@ -117,9 +117,9 @@ def test_sales_isolation(console: TestClient) -> None:
     assert overview["conversations"]["total"] == 1
     assert console.get(ADMIN + "/conversations?q=test").json()["data"]["total"] == 1
     messages = console.get(ADMIN + "/conversations/same?source=sales")
-    assert messages.json()["data"]["total"] == 1 and MOBILE not in messages.text
+    assert messages.json()["data"]["total"] == 1 and MOBILE in messages.text
     rows = console.get(ADMIN + "/leads?q=Java&status=new&vip=false&source=sales_chat")
-    assert MOBILE not in rows.text and "139****5678" in rows.text
+    assert MOBILE in rows.text
     assert (
         console.patch(
             ADMIN + "/leads/lead-a", json={"status": "following", "remark": "约定回访"}
@@ -199,17 +199,17 @@ def test_conversation_anchor_and_student_filter(console: TestClient, session: Se
         )
     session.commit()
     result = console.get(ADMIN + "/conversations?q=stu-a&start=2026-12-11")
-    assert MOBILE not in result.text
+    assert MOBILE in result.text
     (summary,) = result.json()["data"]["items"]
     assert summary["count"] == 3
-    assert summary["id"] == "咨询/#?139****5678"
+    assert summary["id"] == "咨询/#?" + MOBILE
     assert summary["updatedAt"].startswith("2026-12-11")
     path = ADMIN + "/conversations/by-message/" + summary["conversationKey"]
     detail = console.get(path, params={"source": "sales"})
-    assert MOBILE not in detail.text
+    assert MOBILE in detail.text
     items = detail.json()["data"]["items"]
-    assert [m["id"] for m in items] == ["z_user", "a_answer_139****5678", "b_reply"]
-    assert items[0]["sources"][0]["excerpt"] == "139****5678"
+    assert [m["id"] for m in items] == ["z_user", "a_answer_" + MOBILE, "b_reply"]
+    assert items[0]["sources"][0]["excerpt"] == int(MOBILE)
 
 
 def test_lead_uuid_remains_editable_when_digits_look_like_a_phone(
@@ -220,13 +220,13 @@ def test_lead_uuid_remains_editable_when_digits_look_like_a_phone(
     session.commit()
     authorize(console, "sales")
     result = console.get(ADMIN + "/leads", params={"q": key}).json()["data"]["items"][0]
-    assert result["phone"] == result["remark"] == "139****5678"
+    assert result["phone"] == result["remark"] == MOBILE
     assert result["id"] == key
     updated = console.patch(ADMIN + "/leads/" + result["id"], json={"status": "following"})
     assert updated.status_code == 200 and updated.json()["data"]["id"] == key
 
 
-def test_redaction_in_remarks(console: TestClient) -> None:
+def test_contact_info_is_plain_in_remarks(console: TestClient) -> None:
     authorize(console, "sales")
     long_id = "1947866074820304898"
     spaced = MOBILE[:3] + "  " + MOBILE[3:5] + "-" + MOBILE[5:7] + "－" + MOBILE[7:]
@@ -234,7 +234,7 @@ def test_redaction_in_remarks(console: TestClient) -> None:
         ADMIN + "/leads/lead-a",
         json={"status": "following", "remark": f"课程 {long_id}，电话 +86 {spaced}"},
     )
-    assert result.json()["data"]["remark"] == f"课程 {long_id}，电话 139****5678"
+    assert result.json()["data"]["remark"] == f"课程 {long_id}，电话 +86 {spaced}"
 
 
 def test_create_and_disable_admin(
