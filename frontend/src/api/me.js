@@ -67,6 +67,31 @@ export async function cancelPurchase(courseId) {
 }
 
 /**
+ * 某门课的视频目录 + 我的观看进度（契约 §2.22，2026-12-14 假视频占位联调）。
+ * 仅有效购课学员；未购 / 退课 / 课程不存在 → 404 + 70007。
+ * @param {string} courseId
+ * @returns {Promise<{courseId: string, courseTitle: string, chapters: Array}>}
+ */
+export async function fetchCourseVideos(courseId) {
+  return http.get(`/me/courses/${encodeURIComponent(courseId)}/videos`, {
+    headers: authHeaders(),
+  })
+}
+
+/**
+ * 上报一次观看进度（契约 §2.23）。positionSeconds 达到视频时长或
+ * completed=true 时落 completed_at，学情分析 / 章节考试随之联动。
+ * @param {string} videoId
+ * @param {{positionSeconds: number, watchedDeltaSeconds?: number, completed?: boolean}} payload
+ * @returns {Promise<{videoId: string, positionSeconds: number|null, totalWatchSeconds: number, lastWatchedAt: string|null, completedAt: string|null, completed: boolean}>}
+ */
+export async function reportVideoProgress(videoId, payload) {
+  return http.post(`/me/videos/${encodeURIComponent(videoId)}/progress`, payload, {
+    headers: authHeaders(),
+  })
+}
+
+/**
  * 个人中心：账号信息 + 本地学习事实。
  * 手机号 / 班级 / 学校学号 / VIP 等本地没有数据源时为 null，前端显示「未绑定 / 未填写」。
  * @returns {Promise<Object>}

@@ -141,6 +141,14 @@ class StudentVideoProgress(Base):
     video_id: Mapped[str] = mapped_column(String(64), ForeignKey("video.video_id"), nullable=False)
     chapter_id: Mapped[str] = mapped_column(String(64), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # [补充] 观看进度三件套（2026-12-14 组长批准，假视频占位联调）：
+    # 播放器当前位置 / 累计观看秒数（去重累加）/ 最近一次上报时间。
+    # 可空：历史数据没有观看行为，不编造 0。
+    last_position_seconds: Mapped[int | None] = mapped_column(Integer)
+    total_watch_seconds: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False, server_default="0"
+    )
+    last_watched_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 # ---------------------------------------------------------------- 练习 / 考试

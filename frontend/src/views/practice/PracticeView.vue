@@ -19,10 +19,12 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchAvailableVideos, generatePractice } from '@/api/practice'
+import { fetchCourseVideos } from '@/api/me'
 import { fetchLearningCourses } from '@/api/vip'
 import CourseAccessFilters from '@/components/CourseAccessFilters.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
+import WatchGateNotice from '@/components/WatchGateNotice.vue'
 import { PAGE_SIZE, useCourseSelection, usePracticePoints } from './useCourseSelection.js'
 import PracticeHistory from './PracticeHistory.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
@@ -51,11 +53,12 @@ const {
   selectedCourse, changePage, chooseCourse, scope, changeScope,
 } = useCourseSelection(fetchLearningCourses, generating, 'practice')
 const {
-  knowledgePoints, loadingPoints, pointsError, retryPoints, selectedPoints, togglePoint,
+  knowledgePoints, loadingPoints, pointsError, retryPoints, selectedPoints, togglePoint, watchKnown,
 } = usePracticePoints(
   selectedCourse,
   (courseId) => fetchAvailableVideos(studentId.value, courseId),
   generating,
+  (courseId) => fetchCourseVideos(courseId),
 )
 const session = ref(null)
 
@@ -71,6 +74,19 @@ const selectedMinutes = computed(() => {
 })
 
 const selectedCount = computed(() => selectedPoints.value.length)
+
+/**
+ * 出题门槛：**视频没看完 80% 就不给出题**（2026-12-14 组长决定）。
+ *
+ * 观看记录取不到时（`watchKnown` 为 false）不设门槛，避免把页面卡死。
+ */
+const readyPoints = computed(() =>
+  watchKnown.value ? knowledgePoints.value.filter((item) => item.examReady) : knowledgePoints.value,
+)
+/** 没看完的知识点 → 提醒卡里逐条给「去观看」。 */
+const pendingPoints = computed(() =>
+  watchKnown.value ? knowledgePoints.value.filter((item) => !item.examReady) : [],
+)
 
 /** 时长是否落在 45–120 分钟区间。 */
 const durationOk = computed(
@@ -253,9 +269,16 @@ function backToSetup() {
         </div>
 
         <template v-else>
-          <div class="points">
+          <WatchGateNotice
+            v-if="pendingPoints.length"
+            class="practice__gate"
+            :videos="pendingPoints"
+            :course-id="selectedCourse.courseId"
+            title="这些视频还没看完，补看后即可出题"
+          />
+          <div v-if="readyPoints.length" class="points">
             <button
-              v-for="(point, index) in knowledgePoints"
+              v-for="(point, index) in readyPoints"
               :key="point.videoId"
               class="point"
               :class="{ 'point--active': selectedPoints.some((item) => item.videoId === point.videoId) }"
@@ -265,6 +288,9 @@ function backToSetup() {
             >
               {{ index + 1 }}、{{ displayTitle(point.title) }}{{ point.hasContent ? '' : '（暂无课件）' }}
             </button>
+          </div>
+          <div v-else class="hint hint--empty">
+            这门课还没有看完到 80% 的视频——补看完就能出题了
           </div>
           <div class="duration" :class="`duration--${durationState}`">
             <div class="duration__row">

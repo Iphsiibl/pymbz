@@ -1,8 +1,9 @@
-"""本地学习数据仓储（只读学习表 + 读写购课口径的查询）。
+"""本地学习数据仓储（学习表只读 + 观看进度读写 + 购课口径查询）。
 
 「我的课程」与「个人中心」的所有数字都来自本地表：
 - `student_course_purchase`：哪些课是**已购**的（「我的课程」口径，决策 D-20）；
-- `student_video_progress`：哪些视频学完了、什么时候学完的；
+- `student_video_progress`：哪些视频学完了、什么时候学完的，
+  以及（2026-12-14 起）假视频的观看进度三列；
 - `video` / `course` / `chapter`：课程与课时；
 - `practice_session` / `practice_answer`：练习次数与判分结果。
 
@@ -27,9 +28,10 @@ from contexts.platform.domain.models import (
     MyCourseCard,
     MyCoursePage,
     PracticeRecord,
+    VideoProgress,
 )
 from shared.common.enums import PurchaseStatus
-from shared.common.util.date_util import to_cn, utc_now_naive
+from shared.common.util.date_util import cn_now_naive, to_cn, utc_now_naive
 from shared.infrastructure.db.models import Chapter as ChapterModel
 from shared.infrastructure.db.models import Course as CourseModel
 from shared.infrastructure.db.models import PracticeAnswer as PracticeAnswerModel
@@ -418,6 +420,87 @@ class SqlLearningRepository:
         if answered is not None:
             candidates.append(answered)
         return max(candidates) if candidates else None
+
+    # -------------------------------------------------------------- 观看进度
+
+    def _progress_row(self, *, student_id: str, video_id: str) -> ProgressModel | None:
+        return self._session.execute(
+            select(ProgressModel).where(
+                ProgressModel.student_id == student_id,
+                ProgressModel.video_id == video_id,
+            )
+        ).scalar_one_or_none()
+
+    def _to_progress(self, row: ProgressModel) -> VideoProgress:
+        return VideoProgress(
+            video_id=row.video_id,
+            position_seconds=row.last_position_seconds,
+            total_watch_seconds=int(row.total_watch_seconds or 0),
+            last_watched_at=row.last_watched_at,
+            completed_at=row.completed_at,
+        )
+
+    def course_id_of_video(self, video_id: str) -> str | None:
+        row = self._session.get(VideoModel, video_id)
+        return row.course_id if row is not None else None
+
+    def list_video_progress(
+        self, *, student_id: str, course_id: str
+    ) -> dict[str, VideoProgress]:
+        rows = self._session.execute(
+            select(ProgressModel)
+            .join(VideoModel, VideoModel.video_id == ProgressModel.video_id)
+            .where(
+                ProgressModel.student_id == student_id,
+                VideoModel.course_id == course_id,
+            )
+        ).scalars()
+        return {row.video_id: self._to_progress(row) for row in rows}
+
+    def save_video_progress(
+        self,
+        *,
+        student_id: str,
+        video_id: str,
+        position_seconds: int,
+        watched_delta_seconds: int = 0,
+        completed: bool = False,
+    ) -> VideoProgress | None:
+        """上报观看进度（幂等 upsert，写后自行 commit，口径见端口 docstring）。"""
+        video = self._session.get(VideoModel, video_id)
+        if video is None:
+            return None
+
+        duration_seconds = max(0, int(video.duration_seconds or 0))
+        position = min(max(0, int(position_seconds)), duration_seconds)
+        delta = max(0, int(watched_delta_seconds))
+        now = cn_now_naive()
+        # position 达到视频时长（有时长可依的视频）视同看完
+        should_complete = completed or (duration_seconds > 0 and position >= duration_seconds)
+
+        row = self._progress_row(student_id=student_id, video_id=video_id)
+        if row is None:
+            row = ProgressModel(
+                student_id=student_id,
+                video_id=video_id,
+                chapter_id=video.chapter_id,
+                completed_at=now if should_complete else None,
+                last_position_seconds=position,
+                total_watch_seconds=delta,
+                last_watched_at=now,
+            )
+            self._session.add(row)
+            self._session.flush()
+            self._session.commit()
+            return self._to_progress(row)
+
+        if should_complete and row.completed_at is None:
+            row.completed_at = now  # 只在首次补完成时间，不回退
+        row.last_position_seconds = position
+        row.total_watch_seconds = int(row.total_watch_seconds or 0) + delta
+        row.last_watched_at = now
+        self._session.commit()
+        return self._to_progress(row)
 
 
 __all__ = ["SqlLearningRepository"]

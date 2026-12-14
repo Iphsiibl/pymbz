@@ -58,7 +58,7 @@
 
 ---
 
-## 1. 接口清单（16 个）
+## 1. 接口清单（18 个）
 
 | # | 方法 | 路径 | 负责人 | 需求依据 |
 |---|---|---|---|---|
@@ -78,6 +78,8 @@
 | 14 | POST | `/api/v1/auth/login` | 组长 | **[修订]** 学员登录：手机号 + 口令 + JWT（D-19，2026-12-12 起生效） |
 | 15 | GET | `/api/v1/auth/demo-accounts` | 组长 | **[补充]** 演示账号清单（登录页一键填充用） |
 | 16 | POST | `/api/v1/auth/register` | 组长 | **[补充]** 学员自助注册（决策 D-21；注册即登录） |
+| 17 | GET | `/api/v1/me/courses/{courseId}/videos` | 组长 | **[补充]** 2026-12-14 组长批准：某门课的视频目录 + 我的观看进度（**受保护**，D-19，仅已购） |
+| 18 | POST | `/api/v1/me/videos/{videoId}/progress` | 组长 | **[补充]** 2026-12-14 组长批准：上报观看进度，写 `student_video_progress`（**受保护**，D-19，仅已购） |
 
 ---
 
@@ -575,6 +577,63 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 
 练习与章节考试列表及「我的课程」仅显示有效购课课程；**出题/考试生成接口本身不额外校验购课状态**。学情画像「已购课程数」仍按学习记录统计（D-20 的口径例外）。
 
+### 2.22 GET `/api/v1/me/courses/{courseId}/videos` — 某门课的视频目录 + 我的观看进度
+
+**[补充] 2026-12-14 组长批准（假视频占位联调）。** 受保护接口（D-19），**仅有效购课学员**：未购 / 退课 / 课程不存在均返回 `404` + `70007 PURCHASE_NOT_FOUND`。
+
+响应 `data`：
+
+```json
+{ "courseId": "course_001", "courseTitle": "机器学习入门",
+  "chapters": [
+    { "chapterId": "chap_001", "chapterTitle": "第 1 章 机器学习基础",
+      "videos": [
+        { "videoId": "vid_01", "title": "1.1 机器学习概述与监督学习",
+          "durationSeconds": 1500,
+          "summary": "监督学习与无监督学习的区别；……",
+          "watchedPercent": 100, "examReady": true,
+          "progress": { "videoId": "vid_01", "positionSeconds": 300,
+                        "totalWatchSeconds": 450,
+                        "lastWatchedAt": "2026-12-14T16:00:00+08:00",
+                        "completedAt": null, "completed": false } },
+        { "videoId": "vid_02", "title": "1.2 过拟合与正则化",
+          "durationSeconds": 1800, "summary": null,
+          "watchedPercent": 0, "examReady": false, "progress": null }
+      ] } ] }
+```
+
+规则：
+
+- 章节结构与标题**直接来自课程目录**（同 §2.14 knowledge-points 数据源），播放页据此渲染假视频，保证标题与课程一致；
+- `summary` 与知识点列表同源（§2.13）：章节考试出题用它做上下文，前端不必为同一门课发两次请求；**不返回 `contentMd`**（决策 D-18）；
+- `progress` 为 `null` 表示从未观看；`completed = completedAt 非空`，与学情分析「已完成视频」同口径；
+- **`watchedPercent` / `examReady`：出题资格口径**（2026-12-14 组长决定，域规则 `contexts/platform/domain/watch_rules.py`）：
+  - `watchedPercent` = 观看百分比（0~100）：看完（`completedAt` 非空）记 100，否则按 `positionSeconds / durationSeconds` 四舍五入；时长未知时记 0；
+  - `examReady` = `watchedPercent ≥ 80`（`EXAM_WATCH_THRESHOLD`）——**视频没看完 80% 就不给对应章节出题和考试**；
+  - 百分比**取整后再比门槛**：界面显示「80%」就必须能考，避免自相矛盾；
+- 前端**假视频**按本接口渲染并恢复续播位置；不提供真实视频流；
+- **章节考试 / 自主练习联动**：两页都按本接口的 `examReady` 过滤——未达标的视频不进可选列表，改用「还没看完」提醒卡（逐条进度 + 「去观看」直达学习页 `?v=videoId`）；本接口不可用时退回课程目录，不阻断出题（口径与决策 D-01 的前端校验惯例一致，**后端出题接口不二次校验**）。
+
+### 2.23 POST `/api/v1/me/videos/{videoId}/progress` — 上报观看进度
+
+**[补充] 2026-12-14 组长批准。** 受保护接口（D-19），**仅有效购课学员**。写 `student_video_progress`（迁移 `c8d41e7a52b3` 新增三列：`last_position_seconds` / `total_watch_seconds` / `last_watched_at`）。
+
+请求体：
+
+```json
+{ "positionSeconds": 300, "watchedDeltaSeconds": 300, "completed": false }
+```
+
+响应 `data`：上报后的进度对象（同 §2.22 的 `progress` 结构）。
+
+规则：
+
+- `positionSeconds` 截到 `[0, 视频时长]`；`watchedDeltaSeconds` 强制非负后累加进 `total_watch_seconds`；
+- **小数秒取整**：播放器给的是小数秒（如 `11.37`），服务端**先四舍五入再校验**，不因此返回 422（前端上报时也会取整）；
+- `completed=true` **或** `positionSeconds ≥ 视频时长` → 落 `completed_at`（只在首次补，完成时间不回退）；完成后学情分析「已完成视频」与章节考试「可选视频」**自动**更新（学情直接读本表；章节考试页读 §2.22 的 `progress.completed` 过滤，无需改其它接口）；
+- 视频不存在 → `404` + `70009 VIDEO_NOT_FOUND`；未购课 → `404` + `70007 PURCHASE_NOT_FOUND`；
+- 观看流水明细（每次观看一条）暂不落库，如需要再建 `video_watch_log` 表（另行审批）。
+
 ### 2.17 GET `/api/v1/me/profile` — 个人中心
 
 **[补充] 2026-12-11 组长新增；2026-12-12 起为受保护接口（D-19）。** 「个人中心」页。请求头同 2.16。
@@ -682,6 +741,7 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 | 70006 | 404 | `COURSE_NOT_FOUND` | 课程不存在，无法购课 |
 | 70007 | 404 | `PURCHASE_NOT_FOUND` | 没有有效购课记录，无法退课 |
 | 70008 | 409 | `AUTH_MOBILE_REGISTERED` | 注册手机号已被占用（**明确告知**，不产生第二条记录，D-21） |
+| 70009 | 404 | `VIDEO_NOT_FOUND` | 视频不存在，无法上报观看进度（2026-12-14 假视频占位联调） |
 
 错误响应体统一为 `{ "code": 20001, "message": "今日练习出题次数已达上限（每日 2 次）", "data": null }`。
 

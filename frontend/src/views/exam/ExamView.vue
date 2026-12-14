@@ -18,10 +18,12 @@ import { ElMessage } from 'element-plus'
 
 import { fetchKnowledgePoints } from '@/api/catalog'
 import { startChapterExam } from '@/api/practice'
+import { fetchCourseVideos } from '@/api/me'
 import { fetchLearningCourses } from '@/api/vip'
 import CourseAccessFilters from '@/components/CourseAccessFilters.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
+import WatchGateNotice from '@/components/WatchGateNotice.vue'
 import { PAGE_SIZE, useCourseSelection } from '../practice/useCourseSelection.js'
 import PracticeHistory from '../practice/PracticeHistory.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
@@ -52,7 +54,54 @@ function goBuyCourses() {
 }
 
 /**
- * 开始考试：把该课程下的视频（标题 + 摘要）交给后端出题。
+ * 本课观看情况：**视频没看到 80% 就不给对应章节出题和考试**（2026-12-14 组长决定）。
+ *
+ * 数据来自观看记录表 `student_video_progress`（契约 §2.22，与学情分析同源），
+ * 接口直接给出每节课的 `watchedPercent` / `examReady`，前端不再自己算。
+ */
+const outline = ref(null)
+
+/** 本课全部课时（打平章节）。 */
+const courseVideos = computed(() =>
+  (outline.value?.chapters || []).flatMap((chapter) =>
+    (chapter.videos || []).map((video) => ({
+      ...video,
+      chapterTitle: chapter.chapterTitle,
+    })),
+  ),
+)
+/** 达标的课时：观看 ≥ 80%（或已看完）→ 可以出题考试。 */
+const readyVideos = computed(() => courseVideos.value.filter((video) => video.examReady))
+/** 没看完的课时 → 提醒卡里逐条给「去观看」。 */
+const pendingVideos = computed(() => courseVideos.value.filter((video) => !video.examReady))
+/** 能拿去出题的：达标 + 有摘要（摘要全空时后端会回 20005）。 */
+const examVideos = computed(() => readyVideos.value.filter((video) => video.summary?.trim()))
+/** 能不能开考：没选课 / 没加载目录 / 一个可考的课时都没有。 */
+const canStartExam = computed(() => !outline.value || examVideos.value.length > 0)
+
+// 观看目录加载令牌：快速换课时不让旧课程的响应覆盖当前展示（与 useRequest 同思路）。
+let scopeToken = 0
+
+async function loadScope(course) {
+  const token = ++scopeToken
+  outline.value = null
+  try {
+    const data = await fetchCourseVideos(course.courseId)
+    if (token !== scopeToken || selectedCourse.value?.courseId !== course.courseId) return
+    outline.value = data
+  } catch {
+    // 拿不到观看记录时不阻断考试（出题仍按课程目录走）。
+    if (token === scopeToken) outline.value = null
+  }
+}
+
+function chooseCourseWithScope(course) {
+  chooseCourse(course)
+  loadScope(course)
+}
+
+/**
+ * 开始考试：把该课程下**看完 ≥80%** 的视频（标题 + 摘要）交给后端出题。
  * 摘要全为空时后端返回 20005「该章节暂无可考内容」。
  */
 async function startExam() {
@@ -64,11 +113,18 @@ async function startExam() {
   }
   starting.value = true
   try {
-    const points = await fetchKnowledgePoints(course.courseId)
-    const videos = (points?.items || []).filter((item) => item.summary?.trim())
+    let videos = examVideos.value
+    if (!outline.value) {
+      // 观看记录拿不到时的兜底：退回课程目录，不阻断考试。
+      const points = await fetchKnowledgePoints(course.courseId)
+      videos = (points?.items || []).filter((item) => item.summary?.trim())
+    }
     if (!videos.length) {
-      ElMessage.warning('该课程暂无可用考试摘要')
-      retryCourses()
+      ElMessage.warning(
+        outline.value
+          ? '这门课还没有看完到 80% 的视频——先去学习页补看再回来考试'
+          : '该课程暂无可用考试摘要',
+      )
       return
     }
     const data = await startChapterExam({
@@ -144,9 +200,22 @@ function backToSetup() {
             selectable
             :disabled="starting || !course.hasMaterial"
             :selected="selectedCourse?.courseId === course.courseId"
-            @click="chooseCourse(course)"
+            @click="chooseCourseWithScope(course)"
           />
         </div>
+
+        <p v-if="selectedCourse && courseVideos.length" class="scope-line">
+          「{{ selectedCourse.title }}」共 {{ courseVideos.length }} 个视频，已看完
+          {{ readyVideos.length }} 个——只有看完 80% 的视频才出题考试。
+        </p>
+
+        <WatchGateNotice
+          v-if="selectedCourse && pendingVideos.length"
+          class="scope-gate"
+          :videos="pendingVideos"
+          :course-id="selectedCourse.courseId"
+          title="还有视频没看完，补看后即可开考"
+        />
 
         <RequestState v-if="courseError" :error="courseError" @retry="retryCourses" />
         <el-empty
@@ -174,7 +243,7 @@ function backToSetup() {
         <button
           class="exam__submit"
           type="button"
-          :disabled="!selectedCourse || starting"
+          :disabled="!selectedCourse || starting || !canStartExam"
           @click="startExam"
         >
           {{ starting ? '出题中…' : '开始考试' }}
@@ -373,6 +442,14 @@ function backToSetup() {
   font-size: 13px;
   line-height: 1.6;
   color: #a4741c;
+}
+
+.scope-line {
+  margin: 0;
+  padding: 10px 4px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--mbz-muted);
 }
 
 @media (max-width: 1100px) {

@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 
 from contexts.platform.domain.models import StudentAccount
 from contexts.platform.infrastructure.membership import has_vip
-from shared.common.util.date_util import cn_now_naive
+from shared.common.exception import ErrorCode, NotFoundError
+from shared.common.util.date_util import cn_now_naive, iso_cn_naive
 from shared.infrastructure.auth.passwords import (
     DUMMY_PASSWORD_HASH,
     hash_password,
@@ -22,7 +23,25 @@ from shared.infrastructure.auth.passwords import (
 )
 from shared.infrastructure.db.models import Student
 
-__all__ = ["SqlStudentAccountRepository"]
+__all__ = ["SqlStudentAccountRepository", "student_avatar"]
+
+
+def student_avatar(
+    session: Session, student_id: str, *, selection: str | None = None
+) -> dict[str, str | None]:
+    """只存站内头像编号，未选择的账号保留空值，默认图由界面展示。"""
+    row = session.get(Student, student_id)
+    if row is None:
+        raise NotFoundError("未找到学员", code=ErrorCode.STUDENT_NOT_FOUND)
+    if selection is not None and row.avatar != selection:
+        row.avatar = selection
+        row.updated_at = cn_now_naive()
+        session.commit()
+    return {
+        "studentId": row.student_id,
+        "avatar": row.avatar,
+        "updatedAt": iso_cn_naive(row.updated_at),
+    }
 
 
 def _to_domain(row: Student, session: Session) -> StudentAccount:

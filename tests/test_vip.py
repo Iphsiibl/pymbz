@@ -52,7 +52,7 @@ def client(session: Session) -> Iterator[TestClient]:
 def test_plans_and_auth(client: TestClient, session: Session) -> None:
     client.headers.pop("Authorization")
     plans = client.get("/api/v1/catalog/vip/plans").json()["data"]["plans"]
-    assert [p["priceFen"] for p in plans] == [5900, 14900, 49900, 4900]
+    assert [p["priceFen"] for p in plans] == [590000, 1490000, 4990000, 490000]
     assert client.post(VIP, json={"planCode": "month"}).status_code == 401
     assert client.get(COURSE + "/study").status_code == 401
     assert session.query(VipSubscription).count() == 0

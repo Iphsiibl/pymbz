@@ -46,8 +46,16 @@ export function useCourseSelection(fetchCourses, generating, purpose = 'practice
   }
 }
 
-export function usePracticePoints(selectedCourse, fetchPoints, generating) {
+/**
+ * 练习页的知识点列表。
+ *
+ * `fetchWatchOutline` 可选：传了就按观看进度给每个知识点标上
+ * `watchedPercent` / `examReady`（视频没看完 80% 就不给出题），
+ * 并置 `watchKnown = true`；不传（单测 / 观看记录取不到）就不设门槛。
+ */
+export function usePracticePoints(selectedCourse, fetchPoints, generating, fetchWatchOutline = null) {
   const selectedPoints = ref([])
+  const watchKnown = ref(false)
   watch(selectedCourse, () => {
     selectedPoints.value = []
   })
@@ -58,16 +66,44 @@ export function usePracticePoints(selectedCourse, fetchPoints, generating) {
     retry: retryPoints,
   } = useRequest(selectedCourse, async (course) => {
     if (!course) return []
-    const data = await fetchPoints(course.courseId)
-    return data?.items || []
+    const [data, outline] = await Promise.all([
+      fetchPoints(course.courseId),
+      fetchWatchOutline ? fetchWatchOutline(course.courseId).catch(() => null) : null,
+    ])
+    if (!fetchWatchOutline) {
+      watchKnown.value = false
+      return data?.items || []
+    }
+    watchKnown.value = Boolean(outline)
+    const progressMap = new Map()
+    for (const chapter of outline?.chapters || []) {
+      for (const video of chapter.videos || []) progressMap.set(video.videoId, video)
+    }
+    return (data?.items || []).map((item) => {
+      const watch = progressMap.get(item.videoId)
+      return {
+        ...item,
+        watchedPercent: watch?.watchedPercent ?? 0,
+        examReady: watch?.examReady ?? false,
+      }
+    })
   })
 
   function togglePoint(point) {
     if (generating.value || point.hasContent === false || !knowledgePoints.value?.includes(point)) return
+    if (watchKnown.value && point.examReady === false) return
     const index = selectedPoints.value.findIndex((item) => item.videoId === point.videoId)
     if (index === -1) selectedPoints.value.push(point)
     else selectedPoints.value.splice(index, 1)
   }
 
-  return { knowledgePoints, loadingPoints, pointsError, retryPoints, selectedPoints, togglePoint }
+  return {
+    knowledgePoints,
+    loadingPoints,
+    pointsError,
+    retryPoints,
+    selectedPoints,
+    togglePoint,
+    watchKnown,
+  }
 }
