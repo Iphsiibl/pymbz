@@ -79,14 +79,19 @@ const examVideos = computed(() => readyVideos.value.filter((video) => video.summ
 /** 能不能开考：没选课 / 没加载目录 / 一个可考的课时都没有。 */
 const canStartExam = computed(() => !outline.value || examVideos.value.length > 0)
 
+// 观看目录加载令牌：快速换课时不让旧课程的响应覆盖当前展示（与 useRequest 同思路）。
+let scopeToken = 0
+
 async function loadScope(course) {
+  const token = ++scopeToken
   outline.value = null
   try {
     const data = await fetchCourseVideos(course.courseId)
+    if (token !== scopeToken || selectedCourse.value?.courseId !== course.courseId) return
     outline.value = data
   } catch {
     // 拿不到观看记录时不阻断考试（出题仍按课程目录走）。
-    outline.value = null
+    if (token === scopeToken) outline.value = null
   }
 }
 
