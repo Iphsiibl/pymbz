@@ -12,6 +12,9 @@ export SSH_HOST=localhost SSH_PORT=22 SSH_USER=test SSH_KEY=dummy
 export SSH_FINGERPRINT
 SSH_FINGERPRINT=$(ssh-keygen -lf host.pub | awk '{print $2}')
 ssh-keyscan() {
+  echo '# localhost:22 SSH-2.0-OpenSSH_9.9'
+  echo
+  echo 'localhost ssh-ed25519 invalid'
   echo "localhost $(cut -d' ' -f1,2 "$sandbox/host.pub")"
 }
 ssh() {

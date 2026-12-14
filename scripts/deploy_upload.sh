@@ -11,8 +11,16 @@ chmod 600 "$tmp/key"
 
 # 只信任与仓库指纹匹配的那一把公钥，兼容服务器同时提供 ECDSA 和 Ed25519。
 ssh-keyscan -T 15 -p "$SSH_PORT" -t ecdsa,ed25519,rsa "$SSH_HOST" > "$tmp/keys"
-while read -r host type key; do
-  fingerprint=$(printf '%s %s\n' "$type" "$key" | ssh-keygen -E sha256 -lf - | awk '{print $2}')
+while read -r host type key _; do
+  # 部分 OpenSSH 版本会把服务端版本注释写到标准输出。只处理可解析的公钥。
+  case "$type" in
+    ssh-ed25519|ecdsa-sha2-*|ssh-rsa) ;;
+    *) continue ;;
+  esac
+  printf '%s %s\n' "$type" "$key" > "$tmp/candidate.pub"
+  if ! fingerprint=$(ssh-keygen -E sha256 -lf "$tmp/candidate.pub" 2>/dev/null | awk '{print $2}'); then
+    continue
+  fi
   if [[ "$fingerprint" == "$SSH_FINGERPRINT" ]]; then
     printf '%s %s %s\n' "$host" "$type" "$key" > "$tmp/known_hosts"
     break
