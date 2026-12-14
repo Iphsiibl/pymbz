@@ -29,6 +29,23 @@ _BLANK_RE = re.compile(r"___\(\d+\)___")
 #: `(?!=)` 排除 `==`——比较不是赋值，挖掉会让题目失去意义。
 _ASSIGN_RE = re.compile(r"^(\s*)([A-Za-z_][\w.\[\]'\"]*\s*=(?!=)\s*)(.+)$")
 
+#: 纯字面量初始化：挖掉这些没有考察价值（如 `result = 0`），
+#: 真正要考的是后续带运算的赋值（如 `result = value * 17`）。
+_LITERAL_ONLY_RE = re.compile(
+    r"""^(?:
+        -?\d+(?:\.\d+)?            # 数字：0 / 1 / 3.14
+        | True|False|None          # 布尔与空值
+        | ''|""                    # 空字符串
+        | \[\s*\]|\{\s*\}|\(\s*\)  # 空容器
+    )$""",
+    re.VERBOSE,
+)
+
+
+def _is_meaningful(expr: str) -> bool:
+    """该赋值右侧是否值得挖空：过滤纯字面量初始化。"""
+    return not _LITERAL_ONLY_RE.match(expr.strip())
+
 
 def count_blanks(code: str) -> int:
     """统计代码里已有多少个挖空占位符。"""
@@ -52,7 +69,8 @@ def blank_code(*, code: str, blanks: int) -> tuple[str, list[str]]:
         return code, []
 
     lines = code.splitlines()
-    picks: list[tuple[int, int, int, str]] = []  # (行号, 起, 止, 答案)
+    # (行号, 起, 止, 答案, 是否值得挖)；值得挖的排在前面，同组内保持原文顺序
+    picks: list[tuple[int, int, int, str, bool]] = []
 
     for index, line in enumerate(lines):
         if "#" in line:
@@ -65,15 +83,37 @@ def blank_code(*, code: str, blanks: int) -> tuple[str, list[str]]:
         if not expr:
             continue
         start = match.start(3)
-        picks.append((index, start, start + len(expr), expr))
+        # `result = 0` 这类没有考察价值，只在候选不足时才兜底
+        picks.append((index, start, start + len(expr), expr, _is_meaningful(expr)))
 
     if len(picks) < blanks:
         raise ValidationError(
             f"代码里可挖空的赋值语句不足：需要 {blanks} 个，实际 {len(picks)} 个"
         )
 
-    chosen = picks[:blanks]
-    for order, (index, start, end, _answer) in enumerate(chosen, start=1):
+    chosen = _select_blanks(picks, blanks)
+    # 按行号顺序编号，保证 `___(1)___` 从上到下出现，答案顺序与之一致
+    chosen.sort(key=lambda item: item[0])
+    for order, (index, start, end, _answer, _meaningful) in enumerate(chosen, start=1):
         lines[index] = f"{lines[index][:start]}___({order})___{lines[index][end:]}"
 
-    return "\n".join(lines), [answer for (_index, _start, _end, answer) in chosen]
+    return "\n".join(lines), [answer for (_i, _s, _e, answer, _m) in chosen]
+
+
+def _select_blanks(
+    picks: list[tuple[int, int, int, str, bool]], blanks: int
+) -> list[tuple[int, int, int, str, bool]]:
+    """选择要挖的赋值语句。
+
+    优先级（关键：结果通常在代码末尾算出）：
+
+    1. 只挖**有考察价值**的赋值，并且**从后往前**取——
+       例如 `step_0 = value * 0 ... step_17 = value * 17`，
+       考点是最后的 `value * 17`，不是第一行；
+    2. 有意义的赋值不够时，才用纯字面量初始化兜底。
+    """
+    meaningful = [item for item in picks if item[4]]
+    literals = [item for item in picks if not item[4]]
+    if len(meaningful) >= blanks:
+        return meaningful[-blanks:]
+    return meaningful + literals[: blanks - len(meaningful)]

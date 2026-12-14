@@ -129,7 +129,7 @@ def test_get_profile_returns_six_fields_and_latest_activity() -> None:
     assert profile.completed_video_count == 2
     assert profile.total_video_count == 3
     assert profile.overall_accuracy == round(1 / 3, 4)
-    assert profile.subjective_avg_score == 3.5
+    assert profile.subjective_avg_score == 70.0
     assert profile.last_active_at == datetime(2026, 12, 9, 2, 0)
 
 
@@ -315,7 +315,7 @@ class FakeChatAgent:
 class FakeMemory:
     store: dict[str, list[ChatTurn]] = field(default_factory=dict)
 
-    def get_history(self, conversation_id: str, *, limit: int = 6) -> list[ChatTurn]:
+    def get_history(self, conversation_id: str, *, limit: int = 10) -> list[ChatTurn]:
         return list(self.store.get(conversation_id, []))[-limit:]
 
     def append_turn(

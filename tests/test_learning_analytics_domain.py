@@ -49,6 +49,7 @@ def _answer(
     session_chapter_id: str | None = None,
     question_stem: str = "",
     feedback: str | None = None,
+    max_score: float | None = None,
 ) -> AnswerRecord:
     return AnswerRecord(
         answer_id=answer_id,
@@ -61,6 +62,7 @@ def _answer(
         session_chapter_id=session_chapter_id,
         question_stem=question_stem,
         feedback=feedback,
+        max_score=max_score,
     )
 
 
@@ -90,7 +92,22 @@ def test_subjective_avg_score_only_counts_scored_essay_and_scenario() -> None:
         _answer(answer_id="a4", question_type=QuestionType.SCENARIO, score=3.8),
         _answer(answer_id="a5", question_type=QuestionType.ESSAY, is_correct=None, score=None),
     ]
-    assert calculate_subjective_avg_score(answers) == 3.4
+    # 5 分制 3.0 -> 60 分，3.8 -> 76 分，百分制均分 = 68.0
+    assert calculate_subjective_avg_score(answers) == 68.0
+
+    # 1 分制（真实批改口径：每题 1 分）：1.0 -> 100 分，0.0 -> 0 分，均分 50.0
+    one_point = [
+        _answer(answer_id="b1", question_type=QuestionType.ESSAY, score=1.0, max_score=1.0),
+        _answer(answer_id="b2", question_type=QuestionType.SCENARIO, score=0.0, max_score=1.0),
+    ]
+    assert calculate_subjective_avg_score(one_point) == 50.0
+
+    # 混合自定义满分（如 10 分制与 15 分制演示数据）：8/10=80 分，12/15=80 分，均分 80.0
+    mixed = [
+        _answer(answer_id="c1", question_type=QuestionType.ESSAY, score=8.0, max_score=10.0),
+        _answer(answer_id="c2", question_type=QuestionType.SCENARIO, score=12.0, max_score=15.0),
+    ]
+    assert calculate_subjective_avg_score(mixed) == 80.0
 
 
 def test_subjective_avg_score_returns_none_when_no_subjective_scores() -> None:
@@ -147,7 +164,7 @@ def test_build_student_profile_counts_distinct_courses_and_completed_videos() ->
     assert profile.completed_video_count == 2
     assert profile.total_video_count == 5
     assert profile.overall_accuracy == 0.5
-    assert profile.subjective_avg_score == 3.5
+    assert profile.subjective_avg_score == 70.0
     assert profile.last_active_at == datetime(2026, 12, 9, 17, 0)
 
 

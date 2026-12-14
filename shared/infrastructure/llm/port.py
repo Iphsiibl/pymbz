@@ -9,6 +9,7 @@ Agent 之间用结构化 schema 通信，不用自然语言交接——所以端
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -37,6 +38,21 @@ class LLMPort(Protocol):
         max_tokens: int | None = None,
     ) -> str:
         """自由文本补全。采样参数可选；不传由服务端默认值决定。"""
+        ...
+
+    def stream(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> Iterator[str]:
+        """流式自由文本补全：逐块 yield 文本增量。
+
+        与 `complete` 语义一致，但把 OpenAI 兼容服务的 SSE delta 透传给调用方，
+        用于咨询助手的逐字流式答复；不传采样参数时由服务端默认值决定。
+        """
         ...
 
     def complete_json(

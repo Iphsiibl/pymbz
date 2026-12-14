@@ -58,17 +58,21 @@ def repo(session: Session) -> PracticeRepository:
 
 
 def _graph(
-    repo: PracticeRepository, *, questions: list[dict[str, Any]], grader: Any | None = None
-) -> tuple[PracticeGraph, Any]:
+    repo: PracticeRepository,
+    *,
+    questions: list[dict[str, Any]],
+    grader: Any | None = None,
+    sanitizer: Any | None = None,
+) -> PracticeGraph:
     generator = LLMQuestionGenerator(llm=FakeLLMAdapter(default_json={"questions": questions}))
     actual_grader = grader or LLMAnswerGrader(llm=FakeLLMAdapter())
-    graph = PracticeGraph(
+    return PracticeGraph(
         repository=repo,
         generator=generator,
         grader=actual_grader,
         checkpointer=SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False)),
+        sanitizer=sanitizer,
     )
-    return graph
 
 
 def _indefinite_item() -> dict[str, Any]:
@@ -337,6 +341,40 @@ def test_save_answers_is_idempotent(repo: PracticeRepository, session: Session) 
         .where(PracticeAnswer.practice_id == "pr_idem")
     )
     assert count == 1
+
+
+def test_sanitizer_is_used_before_generation(repo: PracticeRepository) -> None:
+    """挂了改写器时，出题 Prompt 里应该是改写后的课件。"""
+
+    class _RewritingSanitizer:
+        def sanitize(self, *, text: str) -> str:
+            return text + "\n\n【已校对：过拟合指训练集好测试集差】"
+
+    graph = _graph(repo, questions=[_indefinite_item()], sanitizer=_RewritingSanitizer())
+    graph.invoke_generate(
+        {
+            "student_id": "stu_1",
+            "session_type": SessionType.PRACTICE,
+            "video_ids": ["v1"],
+        },
+        thread_id="pr_sanitize",
+    )
+    prompt = graph._generator._llm.calls[0].prompt  # noqa: SLF001 验证改写内容进入 Prompt
+    assert "已校对" in prompt
+
+
+def test_sanitizer_is_optional(repo: PracticeRepository) -> None:
+    """不传改写器时流程照常（默认关闭也能出题）。"""
+    graph = _graph(repo, questions=[_indefinite_item()])
+    out = graph.invoke_generate(
+        {
+            "student_id": "stu_1",
+            "session_type": SessionType.PRACTICE,
+            "video_ids": ["v1"],
+        },
+        thread_id="pr_no_sanitize",
+    )
+    assert out["__interrupt__"][0].value["questions"]
 
 
 def test_daily_limit_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

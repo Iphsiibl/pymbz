@@ -270,10 +270,13 @@ def test_chapter_exam_allocates_one_plan_across_distinct_videos(
     generate = LLMQuestionGenerator._generate_for_video
 
     def record(
-        self: LLMQuestionGenerator, video: VideoContent, share: QuestionPlan
+        self: LLMQuestionGenerator,
+        video: VideoContent,
+        share: QuestionPlan,
+        existing_stems: tuple[str, ...] = (),
     ) -> list[Question]:
         calls.append((video.video_id, share))
-        return generate(self, video, share)
+        return generate(self, video, share, existing_stems)
 
     monkeypatch.setattr(LLMQuestionGenerator, "_generate_for_video", record)
     videos = [
@@ -289,11 +292,12 @@ def test_chapter_exam_allocates_one_plan_across_distinct_videos(
     assert all(q["videoId"] is None for q in data["questions"])
     expected_ids = [item["videoId"] for item in videos]
     assert session.get(PracticeSession, data["practiceId"]).video_ids == expected_ids
-    # 测试模型每次只发一道题，首轮预算共 26 道，最后另有一次缺额补题。
-    initial = calls[:-1]
-    assert sorted(video_id for video_id, _ in initial) == expected_ids
-    assert sum(share.total for _, share in initial) == 26
-    assert calls[-1][1].total == 26 - len(videos)
+    # 首轮按视频轮转一次，8 个视频共分到 26 道（章节考试 20+5+1，无代码块故 code=0）
+    first_round = calls[: len(videos)]
+    assert sorted(video_id for video_id, _ in first_round) == expected_ids
+    assert sum(share.total for _, share in first_round) == 26
+    # 模型每次只发一道题且题干相同，去重后会继续补题；补题请求的份额必须小于首轮总额
+    assert all(share.total < 26 for _, share in calls[len(videos) :])
 
 
 @pytest.mark.parametrize(

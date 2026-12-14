@@ -5,13 +5,10 @@ import SalesAssistant from '@/components/SalesAssistant.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import SearchBox from '@/components/SearchBox.vue'
 import Icon from '@/components/Icon.vue'
-import StudentAvatar from '@/components/StudentAvatar.vue'
-import { useAvatarStore } from '@/stores/avatar'
 import { useAuthStore } from '@/stores/auth'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
-const badge = useAvatarStore()
 const expanded = ref(false)
 const showSales = computed(() => ['home', 'courses', 'course-detail'].includes(route.name))
 watch(
@@ -52,10 +49,9 @@ function logout() {
       <div class="account">
         <SearchBox v-if="route.name !== 'courses'" class="desktop-search" />
         <template v-if="auth.isLoggedIn">
-          <RouterLink class="person" to="/profile" :aria-label="badge.isVip ? '个人中心，VIP 会员' : '个人中心'">
-            <StudentAvatar />
-            <span class="person-name">{{ auth.user?.displayName || '个人中心' }}</span>
-          </RouterLink>
+          <RouterLink class="person" to="/profile" aria-label="个人中心"
+            ><Icon name="user" />{{ auth.user?.displayName || '个人中心' }}</RouterLink
+          >
           <button class="text-link" @click="logout">退出</button>
         </template>
         <template v-else>
@@ -178,12 +174,8 @@ nav a {
   font-weight: 500;
 }
 .person {
-  gap: 10px;
-  min-height: 46px;
-}
-.person-name {
-  max-width: 8em;
-  text-overflow: ellipsis;
+  gap: 6px;
+  max-width: 124px;
   overflow: hidden;
 }
 .account .action {
@@ -220,7 +212,7 @@ footer .line .line {
   gap: 24px;
 }
 .crown { width: 20px; margin-right: 5px; color: #c87712; }
-@media (max-width: 1290px) {
+@media (max-width: 1220px) {
   .desktop-search {
     display: none;
   }
@@ -277,16 +269,14 @@ footer .line .line {
     padding: 14px 10px;
   }
 }
-@media (min-width: 926px) and (max-width: 1060px), (min-width: 1291px) and (max-width: 1360px) {
-  .bar, nav { gap: 20px; }
-  .account { gap: 14px; }
-}
-@media (max-width: 440px), (min-width: 926px) and (max-width: 980px) {
-  .person-name { display: none; }
-}
 @media (max-width: 380px) {
   .account {
     gap: 9px;
+  }
+  .person {
+    font-size: 0;
+    gap: 0;
+    padding: 6px;
   }
 }
 </style>

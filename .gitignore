@@ -261,9 +261,11 @@ Thumbs.db
 *.db-journal
 *.sqlite3-journal
 
-# 运行时数据目录（数据库文件、一次性脚本；FR-030 的 data/docs 课件目录启用时再放行）
-# 默认忽略 data/*，仅放行：助教向量库 index.json、营销 FAQ 向量缓存 faq_vectors.json
+# 运行时数据目录（数据库文件、一次性脚本）
+# 默认忽略 data/*，仅放行：课件原文件 raw/clean、助教向量库 index.json、营销 FAQ 向量缓存
 /data/*
+!/data/raw/
+!/data/clean/
 !/data/vector_store/
 /data/vector_store/*
 !/data/vector_store/index.json
@@ -271,6 +273,9 @@ Thumbs.db
 
 # 部署打包产物
 *.tar.gz
+
+# ---- 组员 1 本地启动脚本（含联调期限额 99，不提交）----
+scripts/dev.sh
 
 # ---- 组员 1 本地工作文档（分支 kunming，暂不提交）----
 # 这三份 md 与 xlsx 只在本地保留，需手动共享给对接方与组长

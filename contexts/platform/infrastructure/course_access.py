@@ -30,11 +30,11 @@ Purpose = Literal["study", "practice", "exam"]
 
 
 def _activity(student_id: str):
-    # 未完成的视频也可以续学。历史试卷按创建时间归属权益周期。
+    # 按视频完成时间和试卷创建时间归属权益周期。
     events = union_all(
         select(
             Video.course_id,
-            func.coalesce(Progress.last_watched_at, Progress.completed_at).label("at"),
+            Progress.completed_at.label("at"),
         )
         .join(Progress, Progress.video_id == Video.video_id)
         .where(Progress.student_id == student_id),

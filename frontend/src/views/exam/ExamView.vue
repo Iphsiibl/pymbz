@@ -120,6 +120,11 @@ async function startExam() {
           ? '这门课还没有看完到 80% 的视频——先去学习页补看再回来考试'
           : '该课程暂无可用考试摘要',
       )
+    const points = await fetchKnowledgePoints(course.courseId)
+    const videos = (points?.items || []).filter((item) => item.summary?.trim())
+    if (!videos.length) {
+      ElMessage.warning('该课程暂无可用考试摘要')
+      retryCourses()
       return
     }
     const data = await startChapterExam({

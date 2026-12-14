@@ -433,12 +433,17 @@ def test_shared_memory_adapter_appends_and_slices_history() -> None:
     assert isinstance(adapter, ConversationMemoryPort)
     assert adapter.get_history("conv_1") == []
 
-    for i in range(4):
+    for i in range(6):
         adapter.append_turn("conv_1", user_message=f"问{i}", assistant_reply=f"答{i}")
 
+    default_window = adapter.get_history("conv_1")
+    assert len(default_window) == 10
+    assert (default_window[0].role, default_window[0].content) == ("user", "问1")
+    assert (default_window[-1].role, default_window[-1].content) == ("assistant", "答5")
+
     recent = adapter.get_history("conv_1", limit=2)
-    assert [(t.role, t.content) for t in recent] == [("user", "问3"), ("assistant", "答3")]
-    assert len(adapter.get_history("conv_1", limit=0)) == 8
+    assert [(t.role, t.content) for t in recent] == [("user", "问5"), ("assistant", "答5")]
+    assert len(adapter.get_history("conv_1", limit=0)) == 12
 
 
 def test_chat_agent_tool_call_cache_and_multi_turn_history() -> None:

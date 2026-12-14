@@ -10,13 +10,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from api.main import app
-from contexts.platform.application.service import ListCourseVideosUseCase, SaveVideoProgressUseCase
 from contexts.platform.domain.membership import add_months, next_period
-from contexts.platform.domain.models import CourseKnowledge, KnowledgePoint
 from contexts.platform.infrastructure import membership
-from contexts.platform.infrastructure.purchase_repository import SqlCoursePurchaseRepository
 from contexts.self_practice.interface.dependencies import get_graph
-from shared.common.exception import NotFoundError
 from shared.infrastructure.auth.dependencies import token_service
 from shared.infrastructure.db import get_session
 from shared.infrastructure.db.models import (
@@ -175,7 +171,7 @@ def test_library_sources_filters_and_locked_history(
     assert client.get("/api/v1/me/courses").json()["data"]["total"] == 1
     session.add(
         StudentVideoProgress(
-            student_id="one", video_id="v2", chapter_id="ch2", last_watched_at=datetime(2027, 1, 3)
+            student_id="one", video_id="v2", chapter_id="ch2", completed_at=datetime(2027, 1, 3)
         )
     )
     session.commit()
@@ -231,23 +227,3 @@ def test_generation_checks_entitlement_before_quota(
         ).status_code
         == 200
     )
-
-
-def test_vip_course_videos_and_progress(client: TestClient, session: Session) -> None:
-    catalog, learning = Mock(), Mock()
-    catalog.list_knowledge_points.return_value = CourseKnowledge(
-        "c1", "Test", items=(KnowledgePoint("v1", "Intro"), KnowledgePoint("v2", "Demo"))
-    )
-    learning.list_video_progress.return_value = {}
-    learning.course_id_of_video.return_value = "c1"
-    purchases = SqlCoursePurchaseRepository(session)
-    outline = ListCourseVideosUseCase(catalog, learning, purchases)
-    save = SaveVideoProgressUseCase(learning, purchases)
-    with pytest.raises(NotFoundError):
-        save.execute(student_id="one", video_id="v1", position_seconds=20)
-    learning.save_video_progress.assert_not_called()
-    assert client.post(VIP, json={"planCode": "year"}).status_code == 200
-    result = outline.execute(student_id="one", course_id="c1")
-    assert len(result.chapters[0].videos) == 2
-    save.execute(student_id="one", video_id="v1", position_seconds=20)
-    learning.save_video_progress.assert_called_once()

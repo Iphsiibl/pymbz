@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import Icon from '@/components/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
-import { useAvatarStore } from '@/stores/avatar'
 import { useRequest } from '@/composables/useRequest'
 import { notifyAccessChanged, useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
 import { fetchPlans, fetchVip, subscribe, stopRenewal, cancelTestMembership } from '@/api/vip'
@@ -14,7 +13,6 @@ import PlanCard from './PlanCard.vue'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
-const avatar = useAvatarStore()
 const pending = ref('')
 const confirmCancel = ref(false)
 const { data, loading, error, retry } = useRequest(
@@ -55,7 +53,6 @@ async function change(plan, endNow = false) {
       ? await cancelTestMembership(current.value.id) : await stopRenewal(current.value.id)
     if (snapshot !== data.value) return
     snapshot.membership = result
-    avatar.syncMembership(result)
     notifyAccessChanged()
     ElMessage.success(plan ? '测试 VIP 已开通，未扣款' : endNow ? '已取消测试会员，可重新开通' : '已取消连续订阅，当期权益保留至到期')
   } catch {

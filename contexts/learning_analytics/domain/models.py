@@ -48,6 +48,7 @@ class AnswerRecord:
     question_stem: str = ""
     feedback: str | None = None
     session_type: SessionType | None = None
+    max_score: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

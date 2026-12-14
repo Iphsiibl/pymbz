@@ -146,10 +146,41 @@ def calculate_overall_accuracy(answers: Sequence[AnswerRecord]) -> float | None:
     return round(correct_count / len(graded), 4)
 
 
+def normalize_subjective_score_to_100(
+    score: float,
+    *,
+    question_type: QuestionType,
+    max_score: float | None = None,
+) -> float:
+    """将单道主观题得分折算为百分制（每题满分 100 分）。
+
+    - 已知单题满分 `max_score > 0` 时按 `score / max_score * 100` 精确折算
+      （涵盖真实批改 1 分制、演示数据 10/15 分制等）；
+    - 未提供 `max_score` 时按常见分制自动识别（1/5/10/15/100 分制）。
+    """
+    if max_score is not None and max_score > 0:
+        normalized = (score / max_score) * 100.0
+    elif score <= 1.0:
+        normalized = score * 100.0
+    elif score <= 5.0:
+        normalized = (score / 5.0) * 100.0
+    elif score <= 10.0:
+        normalized = (score / 10.0) * 100.0
+    elif score <= 15.0 and question_type is QuestionType.SCENARIO:
+        normalized = (score / 15.0) * 100.0
+    else:
+        normalized = score
+    return max(0.0, min(100.0, normalized))
+
+
 def calculate_subjective_avg_score(answers: Sequence[AnswerRecord]) -> float | None:
-    """LA-01：主观题平均分，仅统计论述/场景题已评分项。无有效评分时返回 None。"""
+    """LA-01：主观题百分制平均分，仅统计论述/场景题已评分项。无有效评分时返回 None。"""
     scores = [
-        float(a.score)
+        normalize_subjective_score_to_100(
+            float(a.score),
+            question_type=a.question_type,
+            max_score=a.max_score,
+        )
         for a in answers
         if a.question_type in SUBJECTIVE_QUESTION_TYPES and a.score is not None
     ]
@@ -540,6 +571,7 @@ __all__ = [
     "filter_answers_by_session_type",
     "format_accuracy_percent",
     "infer_trend_direction",
+    "normalize_subjective_score_to_100",
     "resolve_chapter_id",
     "select_weak_points",
     "truncate_text",

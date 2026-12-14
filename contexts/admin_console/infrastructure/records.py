@@ -19,7 +19,6 @@ from shared.common.enums import (
 )
 from shared.common.exception import NotFoundError
 from shared.common.util.date_util import iso_cn_naive
-from shared.common.util.string_util import mask_phone
 from shared.infrastructure.db.models import (
     Chapter,
     Course,
@@ -147,7 +146,7 @@ def change_question(db: Session, key: str, status: QuestionStatus) -> Data:
 def lead_row(item: Lead) -> Data:
     return dict(
         id=item.lead_id,
-        phone=mask_phone(item.phone) if item.phone else None,
+        phone=item.phone,
         wechat=item.wechat,
         direction=item.intent_direction,
         remark=item.remark,

@@ -46,7 +46,9 @@ jobs:
       - run: npm run build
       - name: 验证前端发布与失败保护
         working-directory: .
-        run: bash tests/deploy_frontend.sh
+        run: |
+          bash tests/deploy_frontend.sh
+          bash tests/deploy_upload.sh
 
   # CD：仅在合并进 main 且已配置 DEPLOY_ENABLED=true 仓库变量时执行
   # （服务器未就绪时不影响 PR 检查；就绪后在仓库 Settings → Variables 配置即可启用）
@@ -76,52 +78,15 @@ jobs:
             if cmp -s "$file" "$output"; then rm "$output"; fi
           done < <(git ls-files -z 'public/*.jpg' 'public/*.webp')
 
-      - name: 读取服务器版本并恢复旧流程遗留的失效挂载
-        id: deployed
-        uses: appleboy/ssh-action@v1.2.5
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          fingerprint: ${{ vars.SSH_FINGERPRINT }}
-          capture_stdout: true
-          script: |
-            set -e
-            cd /opt/mbz
-            if test -s frontend/dist/index.html && ! curl -fsS --max-time 5 http://127.0.0.1:8081/ >/dev/null; then
-              docker compose up -d --no-deps --force-recreate nginx >&2
-            fi
-            git rev-parse HEAD
-
-      - name: 把代码打成 git bundle
+      - name: 通过 SSH 分块上传增量代码和前端
+        timeout-minutes: 90
         env:
-          DEPLOYED_SHA: ${{ steps.deployed.outputs.stdout }}
-        run: |
-          # 服务器在国内，直连 GitHub 的 HTTPS 常被中途截断（git 报
-          # GnuTLS recv error (-110)），所以代码改由 runner 走 SSH 传过去，
-          # 服务器不再需要自己连 GitHub。
-          if [[ "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOYED_SHA" != "$GITHUB_SHA" ]] &&
-             git merge-base --is-ancestor "$DEPLOYED_SHA" HEAD; then
-            git bundle create deploy.bundle HEAD "^$DEPLOYED_SHA"
-          else
-            git bundle create deploy.bundle HEAD
-          fi
-          git bundle verify deploy.bundle
-          ls -lh deploy.bundle
-
-      # 上传完成前不触碰线上目录。每次重试使用独立目录，避免读到残缺文件。
-      - name: 上传前端和代码到临时目录
-        uses: appleboy/scp-action@v1.0.0
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          fingerprint: ${{ vars.SSH_FINGERPRINT }}
-          command_timeout: 45m
-          source: "frontend/dist,frontend/dist.sha256,deploy.bundle"
-          target: /opt/mbz/.deploy-${{ github.run_id }}-${{ github.run_attempt }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT || 22 }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_FINGERPRINT: ${{ vars.SSH_FINGERPRINT }}
+        run: bash scripts/deploy_upload.sh
 
       - name: 服务器更新代码并重建容器
         uses: appleboy/ssh-action@v1.2.5
@@ -136,19 +101,24 @@ jobs:
             cd /opt/mbz
             # .env 被 .gitignore（不入库），缺失就直接失败，避免起一堆坏容器
             test -f .env || { echo "::error::服务器缺少 /opt/mbz/.env"; exit 1; }
-            # 代码来自 runner 传下来的 bundle（完整历史），不依赖服务器连 GitHub
+            # 同一提交重跑时无需再传代码，但仍需重新构建、发布和检查。
             stage=".deploy-${{ github.run_id }}-${{ github.run_attempt }}"
-            git fetch "$stage/deploy.bundle" HEAD
-            test "$(git rev-parse FETCH_HEAD)" = "${{ github.sha }}"
-            git merge-base --is-ancestor HEAD FETCH_HEAD || {
+            target="${{ github.sha }}"
+            if test -f "$stage/deploy.bundle"; then
+              git fetch "$stage/deploy.bundle" HEAD
+              test "$(git rev-parse FETCH_HEAD)" = "$target"
+            else
+              test "$(git rev-parse HEAD)" = "$target"
+            fi
+            git merge-base --is-ancestor HEAD "$target" || {
               echo "::error::目标提交落后或偏离服务器版本，已停止部署"
               exit 1
             }
             # 强制回到 main 分支再指向新提交：服务器仓库若停在别的分支上，
             # git reset --hard 会把提交写到那个分支，main 原地不动。
-            git checkout -B main FETCH_HEAD
+            git checkout -B main "$target"
             # 同步 origin/main 指针，免得 git status 一直显示落后
-            git update-ref refs/remotes/origin/main FETCH_HEAD
+            git update-ref refs/remotes/origin/main "$target"
             echo "代码已更新到 $(git rev-parse --short HEAD)"
             git archive HEAD:frontend/public '*.jpg' '*.webp' | tar -x -C "$stage/frontend/dist" --skip-old-files
             (cd "$stage/frontend/dist" && sha256sum --quiet -c ../dist.sha256)
