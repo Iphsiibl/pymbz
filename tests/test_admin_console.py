@@ -237,7 +237,9 @@ def test_redaction_in_remarks(console: TestClient) -> None:
     assert result.json()["data"]["remark"] == f"课程 {long_id}，电话 139****5678"
 
 
-def test_create_and_disable_admin(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_and_disable_admin(
+    session: Session, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     from sqlalchemy import select
 
     from scripts import admin_user
@@ -250,8 +252,24 @@ def test_create_and_disable_admin(session: Session, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr("sys.argv", ["admin_user", "operator", "--role", "admin"])
     monkeypatch.setattr(admin_user.getpass, "getpass", lambda _: "test-create-pass")
     admin_user.main()
+    output = capsys.readouterr().out
+    assert "登录用户名  operator" in output and "权限角色    admin" in output
+    assert "/admin/login" in output and "test-create-pass" not in output
     row = session.scalar(select(AdminUser))
     assert row and row.role == "admin" and verify_password("test-create-pass", row.password_hash)
+    assert row.password_hash not in output
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        with TestClient(app) as client:
+            credentials = {"username": "operator", "password": "test-create-pass"}
+            login = client.post(ADMIN + "/login", json=credentials)
+            assert login.status_code == 200
+            assert login.json()["data"]["username"] == "operator"
+            assert login.json()["data"]["role"] == "admin"
+            credentials["username"] = "admin"
+            assert client.post(ADMIN + "/login", json=credentials).status_code == 401
+    finally:
+        app.dependency_overrides.pop(get_session)
     with pytest.raises(SystemExit):
         admin_user.main()
     monkeypatch.setattr("sys.argv", ["admin_user", "operator", "--disable"])

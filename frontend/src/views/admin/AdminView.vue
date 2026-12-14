@@ -11,6 +11,7 @@ const route = useRoute(),
   router = useRouter()
 const username = ref(''),
   password = ref(''),
+  showPassword = ref(false),
   error = ref(''),
   busy = ref(false),
   ready = ref(false)
@@ -55,6 +56,7 @@ async function submit() {
   } finally {
     busy.value = false
     password.value = ''
+    showPassword.value = false
   }
 }
 function signOut() {
@@ -73,31 +75,55 @@ function signOut() {
         <BrandMark />
         <div>
           <h1>管理端登录</h1>
-          <p class="muted">请使用独立的工作人员账号</p>
+          <p class="muted">请使用独立的工作人员账号登录。</p>
         </div>
-        <label
-          >管理账号<input
+        <div>
+          <label for="admin-username">登录用户名</label>
+          <input
+            id="admin-username"
             class="field"
             required
+            name="username"
             maxlength="64"
             autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="admin-username-hint"
             v-model="username"
-            placeholder="请输入账号"
-        /></label>
-        <label
-          >密码<input
+            placeholder="请输入用户名"
+          />
+          <p id="admin-username-hint" class="muted">
+            填写创建时的用户名，角色名只表示权限。
+          </p>
+        </div>
+        <div>
+          <div class="line spread">
+            <label for="admin-password">密码</label>
+            <button
+              type="button"
+              class="text-link"
+              aria-controls="admin-password"
+              @click="showPassword = !showPassword"
+            >
+              {{ showPassword ? '隐藏密码' : '显示密码' }}
+            </button>
+          </div>
+          <input
+            id="admin-password"
+            name="password"
             class="field"
             required
             autocomplete="current-password"
-            type="password"
+            :type="showPassword ? 'text' : 'password'"
             v-model="password"
             placeholder="请输入密码"
-        /></label>
+          />
+        </div>
         <div v-if="error" class="notice" role="alert">{{ error }}</div>
-        <button class="action" :disabled="busy">
+        <button class="action" type="submit" :disabled="busy">
           {{ busy ? '验证中…' : '进入工作台' }}<Icon name="arrow" />
         </button>
-        <RouterLink class="text-link" to="/">返回学员端</RouterLink>
+        <RouterLink class="text-link" to="/login">前往学员端登录</RouterLink>
       </form>
     </div>
     <div v-else class="workspace">
