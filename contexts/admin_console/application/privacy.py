@@ -1,31 +1,15 @@
-"""对留言、消息和溯源等自由文本做展示脱敏。"""
+"""管理端展示策略。
+
+历史版本对留言、消息、溯源里的手机号做掩码（§12.3）。
+按演示期要求，管理端需完整展示联系方式，故 `redact()` 改为透传：
+保留函数与调用点不变，仅为去掉脱敏，便于日后一处恢复。
+"""
 
 from __future__ import annotations
 
-import re
 from typing import Any
-
-from shared.common.util.string_util import mask_phone
-
-# 允许多空格、不规则分组和全角连字符，避免截取长数字串中的课程 ID。
-_SEP = r"[\s\-－–—·]*"
-_MOBILE = re.compile(rf"(?<!\d)(?:\+?86{_SEP})?(1{_SEP}[3-9](?:{_SEP}\d){{9}})(?!\d)")
-
-
-# 仅业务方生成的完整 UUIDv4 可用作管理操作的原始主键，不豁免任意会话编号。
-_RECORD_ID = re.compile(r"(?:lead|q)_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 
 
 def redact(value: Any) -> Any:
-    if isinstance(value, str):
-        return _MOBILE.sub(lambda m: mask_phone(m.group(1)), value)
-    if isinstance(value, int) and (number := _MOBILE.fullmatch(str(value))):
-        return mask_phone(number.group(1))
-    if isinstance(value, list):
-        return [redact(item) for item in value]
-    if isinstance(value, dict):
-        return {
-            k: v if k == "id" and isinstance(v, str) and _RECORD_ID.fullmatch(v) else redact(v)
-            for k, v in value.items()
-        }
+    """透传：管理端完整展示原始值（含手机号等联系方式）。"""
     return value

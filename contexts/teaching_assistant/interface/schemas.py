@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from contexts.teaching_assistant.domain.models import (
     AskResult, ConversationMessageItem, ConversationSummary, SourceRef,
@@ -13,8 +13,21 @@ from shared.common.util.date_util import iso, to_cn
 
 class AskRequest(BaseModel):
     conversationId: str = Field(..., min_length=1)
-    studentId: str = Field(default="", description="学员 ID，存 user_id")
+    studentId: str = Field(default="", description="学员 ID，存 user_id；游客体验为空")
     question: str = Field(..., min_length=1)
+
+    @field_validator("studentId", mode="before")
+    @classmethod
+    def _none_or_blank_as_guest(cls, value: object) -> object:
+        """游客体验（助教是公开接口，契约 §2.4 / 决策 D-19）：
+
+        前端未登录时 session.studentId 为 null，请求体里可能出现
+        studentId=null 或缺省——统一按空串（游客）处理，不报 422。
+        登录学员仍传 studentId，落库 user_id 不变。
+        """
+        if value is None:
+            return ""
+        return value
 
 
 class SourceSchema(BaseModel):

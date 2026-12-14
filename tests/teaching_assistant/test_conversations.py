@@ -29,6 +29,9 @@ def _repo_with_rows():
         # 别的学员、别的来源，不应出现
         ("m5", "conv_c", "stu_2", MessageRole.USER, "别人的问题", None, base + timedelta(hours=2)),
         ("m6", "conv_sales", "stu_1", MessageRole.USER, "客服问题", None, base + timedelta(hours=3)),
+        # 游客会话（未登录，user_id 为 NULL）：不应出现在任何人的列表里
+        ("m7", "conv_guest", None, MessageRole.USER, "游客的问题", None, base + timedelta(hours=4)),
+        ("m8", "conv_guest", None, MessageRole.ASSISTANT, "游客的回答", [], base + timedelta(hours=4, seconds=1)),
     ]
     for mid, cid, uid, role, msg, sources, ts in rows:
         source = MessageSource.SALES if cid == "conv_sales" else MessageSource.TEACHING
@@ -63,6 +66,24 @@ def test_list_messages_keeps_sources_in_order():
     assert [m.role for m in msgs] == ["user", "assistant"]
     assert msgs[0].message.startswith("向量检索和关键词")
     assert msgs[1].sources == [{"docTitle": "12_RAG与向量检索"}]
+    session.close()
+
+
+def test_guest_conversation_not_listed_to_anyone():
+    """游客会话（user_id=NULL）不出现在任何人的列表：仓储按 user_id 过滤，NULL 不匹配。"""
+    session, repo = _repo_with_rows()
+    for user_id in ("stu_1", "stu_2", ""):
+        ids = {s.conversation_id for s in repo.list_conversations(user_id=user_id)}
+        assert "conv_guest" not in ids
+    session.close()
+
+
+def test_route_guest_conversations_returns_empty_list():
+    """游客请求历史会话列表（studentId 为空）：直接返回空列表，不报 422 也不串别人的会话。"""
+    session, repo = _repo_with_rows()
+    listed = list_conversations(studentId="", repo=repo)
+    assert listed["code"] == 0
+    assert listed["data"]["conversations"] == []
     session.close()
 
 

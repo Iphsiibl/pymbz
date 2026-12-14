@@ -11,7 +11,9 @@
 .\.venv\Scripts\python.exe -m scripts.admin_user operator --role admin
 ```
 
-脚本会提示输入两次密码，至少 12 个字符且最多 72 个 UTF-8 字节。没有初始密码，不要在命令行传入密码。账号名以字母开头，可使用字母、数字、下划线、点和短横线。已存在的账号不会被覆盖。教师或销售使用独立工号，角色分别为 `teacher`、`sales`。停用示例为 `python -m scripts.admin_user operator --disable`。停用最后一名管理员前请先开通接替账号。
+上例中，**登录用户名是 `operator`**，`--role admin` 用于授予管理员权限。打开 [管理端登录页](http://localhost:5173/admin/login)，输入创建成功时终端显示的用户名和自己设置的密码。若命令中使用了其他用户名，请以实际输出为准。
+
+脚本会提示输入两次密码，至少 12 个字符且最多 72 个 UTF-8 字节。没有初始密码，不要在命令行传入密码。用户名以字母开头，长度为 3 到 64 个字符，可使用字母、数字、下划线、点和短横线。已存在的账号不会被覆盖。教师或销售使用独立工号，角色分别为 `teacher`、`sales`。停用示例为 `python -m scripts.admin_user operator --disable`。停用最后一名管理员前请先开通接替账号。
 
 ## 权限与使用
 

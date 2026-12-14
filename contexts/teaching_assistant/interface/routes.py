@@ -46,10 +46,16 @@ def ask(request: AskRequest,
 
 @router.get("/conversations")
 def list_conversations(
-    studentId: str,
+    studentId: str = "",
     repo: SqlConversationRepository = Depends(get_conversation_repository),
 ) -> dict:
-    """历史会话列表：按 conversation_id 归组，倒序返回。"""
+    """历史会话列表：按 conversation_id 归组，倒序返回。
+
+    游客（未登录，studentId 为空）没有可找回的历史：直接返回空列表，
+    不查询 user_id 为空的记录，避免把其他游客的会话串给当前访客。
+    """
+    if not studentId.strip():
+        return ok(ConversationListSchema(conversations=[]).model_dump())
     items = repo.list_conversations(user_id=studentId)
     payload = ConversationListSchema(
         conversations=[ConversationSummarySchema.from_summary(s) for s in items]

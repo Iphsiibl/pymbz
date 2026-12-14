@@ -57,6 +57,42 @@ class LLMUnavailableError(AppError):
     message = "智能服务暂时不可用，请稍后重试"
 
 
+class LLMTimeoutError(LLMUnavailableError):
+    """LLM 单次请求超时。
+
+    继承 `LLMUnavailableError`，现有 `except LLMUnavailableError` 不受影响；
+    前端可据 `30003` 区分「响应超时」与「服务不可用」，给出不同提示。
+    """
+
+    code = ErrorCode.LLM_TIMEOUT
+    http_status = 504
+    message = "智能服务响应超时，请稍后重试"
+
+
+class LLMRateLimitedError(LLMUnavailableError):
+    """上游限流（HTTP 429）。
+
+    继承 `LLMUnavailableError`；与练习每日限额（`20001`）同为 429，但 code 不同，
+    前端可区分「模型繁忙」与「今日次数用完」。
+    """
+
+    code = ErrorCode.LLM_RATE_LIMITED
+    http_status = 429
+    message = "智能服务繁忙，请稍后重试"
+
+
+class PracticeGenerationEmptyError(AppError):
+    """出题结果为空（未扣除每日次数）。
+
+    所有视频都失败或未产出有效题目时抛出；不继承 `LLMUnavailableError`，
+    以便与「服务不可用」区分开（`20008`）。
+    """
+
+    code = ErrorCode.PRACTICE_GENERATION_EMPTY
+    http_status = 503
+    message = "本次未生成有效题目，未扣除出题次数，请稍后重试"
+
+
 class AuthError(AppError):
     """登录失败（手机号或口令不对）。
 

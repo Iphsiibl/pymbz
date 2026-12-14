@@ -29,7 +29,12 @@ from typing import Any
 
 import httpx
 
-from shared.common.exception import LLMInvalidJsonError, LLMUnavailableError
+from shared.common.exception import (
+    LLMInvalidJsonError,
+    LLMRateLimitedError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+)
 from shared.common.util import json_util
 from shared.infrastructure.llm.port import LLMCall
 from shared.infrastructure.observability import get_logger
@@ -78,12 +83,16 @@ class OpenAICompatAdapter:
         timeout: float = 60.0,
         transport: httpx.BaseTransport | None = None,
         response_format_json: bool = False,
+        extra_body: dict[str, Any] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
         self.response_format_json = response_format_json  # R3 开关，默认关
+        # R6：厂商私有扩展参数（如千问的 enable_thinking=false），
+        # 透传到请求体顶层；空字典表示不改请求体
+        self.extra_body = dict(extra_body or {})
         # R2：构造期建好（工厂在单线程里完成），不做 if None 懒加载
         self._client = httpx.Client(
             base_url=self.base_url,
@@ -120,16 +129,28 @@ class OpenAICompatAdapter:
             payload["max_tokens"] = max_tokens
         if response_format is not None:
             payload["response_format"] = response_format
+        if self.extra_body:  # R6：厂商扩展参数（如 enable_thinking）
+            payload.update(self.extra_body)
         self.calls.append(
             LLMCall(prompt=prompt, system=system, schema=None,
                     temperature=temperature, max_tokens=max_tokens)
         )
         try:
             resp = self._client.post("/chat/completions", json=payload)
+        except httpx.TimeoutException as exc:
+            # 超时单独成类（30003）：前端可提示「响应超时」而非笼统的「服务不可用」
+            raise LLMTimeoutError(
+                f"LLM 服务响应超时（{self.base_url}/chat/completions，model={self.model}）：{exc}"
+            ) from exc
         except httpx.HTTPError as exc:
             raise LLMUnavailableError(
                 f"无法连接 LLM 服务（{self.base_url}/chat/completions）：{exc}"
             ) from exc
+        if resp.status_code == 429:
+            # 上游限流单独成类（30004），与练习每日限额（20001）区分
+            raise LLMRateLimitedError(
+                f"LLM 服务限流（HTTP 429，{self.base_url}/chat/completions，model={self.model}）"
+            )
         if resp.status_code < 200 or resp.status_code >= 300:
             # R5：带上端点与模型名，base_url 配错时一眼定位；不含任何凭据
             raise LLMUnavailableError(

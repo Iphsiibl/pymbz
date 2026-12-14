@@ -262,11 +262,12 @@ Thumbs.db
 *.sqlite3-journal
 
 # 运行时数据目录（数据库文件、一次性脚本；FR-030 的 data/docs 课件目录启用时再放行）
-# 方案B：默认忽略 data/*，仅放行向量库单个文件 index.json
-data/*
-!data/vector_store/
-data/vector_store/*
-!data/vector_store/index.json
+# 默认忽略 data/*，仅放行：助教向量库 index.json、营销 FAQ 向量缓存 faq_vectors.json
+/data/*
+!/data/vector_store/
+/data/vector_store/*
+!/data/vector_store/index.json
+!/data/faq_vectors.json
 
 # 部署打包产物
 *.tar.gz
@@ -290,3 +291,4 @@ docs/接口清单.xlsx
 
 # 部署时从 CI runner 传下来的代码包（用完即删）
 deploy.bundle
+/.deploy-*/

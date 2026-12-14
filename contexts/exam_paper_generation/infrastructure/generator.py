@@ -39,12 +39,28 @@ from contexts.self_practice.domain.ports import (
     VideoSummary,
 )
 from shared.common.enums import QuestionType
-from shared.common.exception import LLMInvalidJsonError, ValidationError
+from shared.common.exception import (
+    LLMInvalidJsonError,
+    LLMRateLimitedError,
+    LLMTimeoutError,
+    ValidationError,
+)
 from shared.common.util.string_util import count_chars, has_long_code_block
 from shared.infrastructure.llm.port import LLMPort
 from shared.infrastructure.observability import get_logger
 
 logger = get_logger(__name__)
+
+
+def _failure_reason(exc: Exception) -> str:
+    """把异常归类成可读原因，供空卷时提示前端（不改变失败隔离语义）。"""
+    if isinstance(exc, (LLMTimeoutError, TimeoutError)):
+        return "超时"
+    if isinstance(exc, LLMRateLimitedError):
+        return "限流"
+    if isinstance(exc, LLMInvalidJsonError):
+        return "输出异常"
+    return "服务异常"
 
 # 反代对 API 读超时为 120 秒，给会话持久化和响应留出时间。
 # 同一批次所有视频及补题共用此上限，不能随视频数量累加。
@@ -77,14 +93,25 @@ def _require_points(item: dict[str, Any]) -> list[str]:
 class LLMQuestionGenerator:
     """实现 `QuestionGenerationPort`：按视频并行出题，单视频失败隔离。"""
 
-    def __init__(self, *, llm: LLMPort, timeout: float | None = None, max_workers: int = 4) -> None:
+    def __init__(
+        self,
+        *,
+        llm: LLMPort,
+        timeout: float | None = None,
+        batch_timeout: float | None = None,
+        max_workers: int = 4,
+    ) -> None:
         self._llm = llm
         # 单视频允许一次 JSON 重试，仍受整批请求的截止时间约束。
         if timeout is None:
             request_timeout = getattr(llm, "timeout", None)
             timeout = 2 * request_timeout if isinstance(request_timeout, (int, float)) else 30.0
         self._timeout = timeout
+        self._batch_timeout = batch_timeout or _BATCH_TIMEOUT
         self._max_workers = max_workers
+        #: 最近一次 `generate_by_video` / `generate_chapter_exam` 的失败原因，
+        #: 元素为 `(video_id, 原因)`；供上层在空卷时给出可读提示（端口签名不变）。
+        self.last_failures: list[tuple[str, str]] = []
 
     # ------------------------------------------------------------------ 端口方法
 
@@ -106,6 +133,7 @@ class LLMQuestionGenerator:
         if not video_contents:
             return []
 
+        self.last_failures = []
         lengths = {item.video_id: count_chars(item.content) for item in video_contents}
         if len(lengths) != len(video_contents) or any(not key.strip() for key in lengths):
             raise ValidationError("出题视频 ID 不能为空或重复")
@@ -126,7 +154,7 @@ class LLMQuestionGenerator:
 
         questions: list[Question] = []
         healthy: list[VideoContent] = []
-        deadline = monotonic() + _BATCH_TIMEOUT
+        deadline = monotonic() + self._batch_timeout
         pool = ThreadPoolExecutor(max_workers=min(self._max_workers, len(tasks)))
         try:
             futures = {
@@ -140,13 +168,16 @@ class LLMQuestionGenerator:
                     healthy.append(video)
                 except TimeoutError:
                     future.cancel()
+                    self.last_failures.append((video.video_id, "超时"))
                     logger.warning("视频 %s 出题超时，已跳过", video.video_id)
                 except LLMInvalidJsonError as exc:
                     # 需求书 :784：非 JSON 重试后仍失败 → 丢弃该批题、记日志，不中断整批。
+                    self.last_failures.append((video.video_id, "输出异常"))
                     logger.warning("视频 %s 出题结果非 JSON，已丢弃该批题：%s", video.video_id, exc)
                 except Exception as exc:
                     # 单视频失败必须隔离，不能中断整批（需求书 :781、:823、:832）。
                     # 刻意捕获宽异常：LLM 不可用、超时、结构异常都算该视频失败。
+                    self.last_failures.append((video.video_id, _failure_reason(exc)))
                     logger.warning("视频 %s 出题失败，已跳过：%s", video.video_id, exc)
 
             shortfall = self._shortfall(plan=plan, questions=questions)
@@ -249,8 +280,10 @@ class LLMQuestionGenerator:
             questions.extend(extra)
             logger.info("视频 %s 补题 %d 道", backup.video_id, len(extra))
         except LLMInvalidJsonError as exc:
+            self.last_failures.append((backup.video_id, "输出异常"))
             logger.warning("补题视频 %s 结果非 JSON，已丢弃：%s", backup.video_id, exc)
         except Exception as exc:
+            self.last_failures.append((backup.video_id, _failure_reason(exc)))
             logger.warning("补题视频 %s 失败，已跳过：%s", backup.video_id, exc)
 
     # ------------------------------------------------------------------ 单视频出题
