@@ -10,7 +10,7 @@
  * - `GET /catalog/courses/{id}/knowledge-points` 该课程的知识点（= 本地 video）
  * - `POST /practice/generate` 出题（后端自己从 video.content_md 读课件）
  * - `POST /practice/grade` 判分
- * - `GET /me/practice-records` 练习记录
+ * - `GET /practice/history` 和 `GET /practice/{practiceId}` 已提交记录与试卷回顾
  *
  * 时长准入按决策 D-01：**前端按 45–120 分钟校验，后端不校验**。
  */
@@ -18,11 +18,12 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
-import { fetchAvailableVideos, fetchHistory, generatePractice } from '@/api/practice'
+import { fetchAvailableVideos, generatePractice } from '@/api/practice'
 import { fetchMyCourses } from '@/api/me'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import { PAGE_SIZE, useCourseSelection, usePracticePoints } from './useCourseSelection.js'
+import PracticeHistory from './PracticeHistory.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -55,8 +56,6 @@ const {
 const session = ref(null)
 
 const recordsVisible = ref(false)
-const records = ref([])
-const recordsLoading = ref(false)
 
 /** 选中的知识点总时长（分钟）。 */
 const selectedMinutes = computed(() => {
@@ -136,24 +135,6 @@ async function generate() {
 function backToSetup() {
   phase.value = 'setup'
 }
-
-async function openRecords() {
-  recordsVisible.value = true
-  recordsLoading.value = true
-  try {
-    const data = await fetchHistory(studentId.value, 'practice')
-    records.value = data.sessions || []
-  } catch (error) {
-    if (error?.code == null) ElMessage.error('记录加载失败')
-  } finally {
-    recordsLoading.value = false
-  }
-}
-
-function formatTime(value) {
-  if (!value) return '—'
-  return String(value).replace('T', ' ').slice(0, 16)
-}
 </script>
 
 <template>
@@ -163,7 +144,7 @@ function formatTime(value) {
         <h1 class="practice__title">开始练习</h1>
         <p class="practice__sub">选择课程和知识点，一键生成练习题</p>
       </div>
-      <button class="practice__records" type="button" @click="openRecords">练习记录</button>
+      <button class="practice__records" type="button" @click="recordsVisible = true">练习记录</button>
     </header>
 
     <QuestionSheet
@@ -265,23 +246,11 @@ function formatTime(value) {
     </template>
 
     <!-- 练习记录 -->
-    <el-drawer v-model="recordsVisible" title="练习记录" size="420px">
-      <p class="drawer__sub">回顾你每次练习的成绩与作答</p>
-      <div v-loading="recordsLoading" class="records">
-        <el-empty v-if="!recordsLoading && !records.length" description="还没有练习记录，去开始一次练习吧" />
-        <article v-for="record in records" :key="record.practiceId" class="record">
-          <h3 class="record__title">{{ record.courseTitle || '未命名课程' }}</h3>
-          <p class="record__meta">
-            {{ record.sessionType === 'chapter_exam' ? '章节考试' : '自主练习' }} ·
-            {{ formatTime(record.submittedAt) }}
-          </p>
-          <p class="record__score">
-            {{ record.totalScore ?? 0 }} / {{ record.fullScore ?? 0 }} 分 · 答对
-            {{ record.correctCount ?? 0 }} 题
-          </p>
-        </article>
-      </div>
-    </el-drawer>
+    <PracticeHistory
+      v-model="recordsVisible"
+      :student-id="studentId"
+      session-type="practice"
+    />
   </div>
 </template>
 
@@ -466,39 +435,6 @@ function formatTime(value) {
   background: #b9d3d0;
   color: #fff;
   cursor: not-allowed;
-}
-
-/* ---------------- 记录抽屉 ---------------- */
-
-.drawer__sub {
-  margin: 0 0 18px;
-  font-size: 13px;
-  color: var(--mbz-muted);
-}
-
-.records {
-  min-height: 120px;
-}
-
-.record {
-  border: 1px solid var(--mbz-line);
-  border-radius: var(--mbz-radius-md);
-  padding: 14px 16px;
-  margin-bottom: 12px;
-}
-
-.record__title {
-  margin: 0 0 6px;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--mbz-ink);
-}
-
-.record__meta,
-.record__score {
-  margin: 0;
-  font-size: 13px;
-  color: var(--mbz-muted);
 }
 
 @media (max-width: 1100px) {
