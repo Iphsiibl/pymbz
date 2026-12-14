@@ -21,6 +21,7 @@ from shared.infrastructure.db import get_session
 from shared.infrastructure.db.models import Chapter, Course, Student, Video
 
 COURSES_URL = "/api/v1/catalog/courses"
+HOME_URL = "/api/v1/catalog/home"
 CATEGORIES_URL = "/api/v1/catalog/categories"
 LOGIN_URL = "/api/v1/auth/login"
 DEMO_ACCOUNTS_URL = "/api/v1/auth/demo-accounts"
@@ -220,12 +221,43 @@ def test_list_courses_excludes_unlisted_demo_course(api: Api) -> None:
     assert "course_001" not in course_ids
 
 
+def test_home_catalog_returns_all_listed_courses_and_subjects_at_once(api: Api) -> None:
+    resp = api.client.get(HOME_URL)
+
+    body = resp.json()
+    assert resp.status_code == 200
+    assert body["code"] == int(ErrorCode.OK)
+    data = body["data"]
+    # 首页不再分页，也不能把联调课程（listed=False）带出来。
+    listed_ids = {
+        row.course_id for row in api.session.query(Course).filter(Course.listed.is_(True)).all()
+    }
+    assert {item["courseId"] for item in data["items"]} == listed_ids
+    assert "total" not in data and "pageSize" not in data
+    assert data["subjects"] == ["人工智能", "后端开发", "数据库开发"]
+
+
+def test_get_course_by_id_returns_unlisted_course_card(api: Api) -> None:
+    resp = api.client.get(f"{COURSES_URL}/course_001")
+
+    body = resp.json()
+    assert resp.status_code == 200
+    assert body["code"] == int(ErrorCode.OK)
+    assert body["data"]["courseId"] == "course_001"
+    assert body["data"]["title"] == "机器学习入门"
+
+
+def test_get_unknown_course_returns_404_and_70006(api: Api) -> None:
+    resp = api.client.get(f"{COURSES_URL}/not-exist")
+
+    assert resp.status_code == 404
+    assert resp.json()["code"] == int(ErrorCode.COURSE_NOT_FOUND)
+
+
 def test_local_course_falls_back_to_chapter_and_video_aggregation(api: Api) -> None:
     resp = api.client.get(COURSES_URL)
 
-    local = next(
-        item for item in resp.json()["data"]["items"] if item["courseId"] == "course_005"
-    )
+    local = next(item for item in resp.json()["data"]["items"] if item["courseId"] == "course_005")
     assert local["lessonNum"] == 2
     assert local["durationSeconds"] == 3300
     assert local["chapterCount"] == 1
@@ -235,9 +267,7 @@ def test_local_course_falls_back_to_chapter_and_video_aggregation(api: Api) -> N
 def test_zero_lesson_num_is_reported_as_zero(api: Api) -> None:
     resp = api.client.get(COURSES_URL)
 
-    zero = next(
-        item for item in resp.json()["data"]["items"] if item["courseId"] == "course_004"
-    )
+    zero = next(item for item in resp.json()["data"]["items"] if item["courseId"] == "course_004")
     assert zero["lessonNum"] == 0
     assert zero["durationSeconds"] == 0
 
@@ -366,9 +396,7 @@ def test_login_with_unknown_account_returns_70001(api: Api) -> None:
 
 def test_login_error_message_does_not_reveal_account_existence(api: Api) -> None:
     """账号不存在与口令错误：同一句提示，不泄露账号是否存在。"""
-    wrong_password = api.client.post(
-        LOGIN_URL, json={"mobile": DEMO_MOBILE, "password": "wrong"}
-    )
+    wrong_password = api.client.post(LOGIN_URL, json={"mobile": DEMO_MOBILE, "password": "wrong"})
     unknown_account = api.client.post(
         LOGIN_URL, json={"mobile": "13900000000", "password": DEMO_PASSWORD}
     )

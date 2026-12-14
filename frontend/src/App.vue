@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AppLayout from '@/layouts/AppLayout.vue'
 import AuthLayout from '@/layouts/AuthLayout.vue'
+import { preloadRoute } from '@/router'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,6 +18,24 @@ const waiting = ref(false)
 const failed = ref('')
 let pending
 let timer
+let preloadTimer
+const nextPages = {
+  login: ['home', 'courses', 'my-courses'],
+  register: ['home', 'courses', 'my-courses'],
+  home: ['courses', 'course-detail', 'learn'],
+  courses: ['course-detail', 'learn'],
+  'course-detail': ['learn'],
+  'my-courses': ['learn'],
+}
+function schedulePreload(name) {
+  clearTimeout(preloadTimer)
+  const names = nextPages[name]
+  if (!names) return
+  // 等首屏数据与图片先开始加载；预取只影响下一次跳转，不占用首屏关键路径。
+  preloadTimer = setTimeout(() => {
+    for (const next of names) preloadRoute(next)
+  }, 1200)
+}
 function finish(to) {
   if (pending && pending !== to) return
   clearTimeout(timer)
@@ -30,16 +49,20 @@ const before = router.beforeEach((to) => {
   timer = setTimeout(() => (waiting.value = true), 160)
 })
 const after = router.afterEach(finish)
+const afterPreload = router.afterEach((to) => schedulePreload(to.name))
 const onError = router.onError((error, to) => {
   finish(to)
   if (!pending) failed.value = router.resolve(to).href
 })
 onUnmounted(() => {
   clearTimeout(timer)
+  clearTimeout(preloadTimer)
   before()
   after()
+  afterPreload()
   onError()
 })
+router.isReady().then(() => schedulePreload(router.currentRoute.value.name))
 const layout = computed(() => (route.meta.layout === 'auth' ? AuthLayout : AppLayout))
 </script>
 

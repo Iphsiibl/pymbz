@@ -8,7 +8,6 @@ import http from './http'
 import { createPublicCache } from '@/utils/publicCache'
 
 const cached = createPublicCache()
-const recentCourses = new Map()
 
 /**
  * @param {{level1?: string, level2?: string, keyword?: string, page?: number, pageSize?: number, includeUnlisted?: boolean}} params
@@ -19,13 +18,35 @@ export async function fetchCourses(options = {}) {
   const params = { level1, level2, keyword, page, pageSize, includeUnlisted }
   const load = () => http.get('/catalog/courses', { params })
   if (includeUnlisted) return load()
-  return cached(JSON.stringify(params), async () => {
-    const data = await load()
-    for (const course of data.items) {
-      if (recentCourses.size >= 96) recentCourses.delete(recentCourses.keys().next().value)
-      recentCourses.set(course.courseId, { course, until: Date.now() + 60000 })
+  return cached(JSON.stringify(params), load)
+}
+
+/**
+ * 首页聚合数据：一次请求拿到已上架课程与一级分类，避免逐页扫描目录。
+ * @returns {Promise<{items: Array, subjects: string[]}>}
+ */
+export async function fetchHomeCatalog() {
+  const data = await cached('home', () => http.get('/catalog/home'))
+  return { items: data?.items || [], subjects: data?.subjects || [] }
+}
+
+/**
+ * 按课程 id 直查课程卡片（含未上架的联调 / 已购课程）。
+ * 不存在时返回 null，让详情页和调用方展示空状态。
+ * @param {string} courseId
+ * @returns {Promise<Object|null>}
+ */
+export async function fetchCourse(courseId) {
+  if (!courseId) return null
+  const id = String(courseId).trim()
+  if (!id) return null
+  return cached(`course:${id}`, async () => {
+    try {
+      return await http.get(`/catalog/courses/${encodeURIComponent(id)}`)
+    } catch (error) {
+      if (error?.code === 70006) return null
+      throw error
     }
-    return data
   })
 }
 
@@ -50,24 +71,4 @@ export async function fetchCategories() {
 export async function fetchKnowledgePoints(courseId) {
   if (!courseId) return { courseId: '', courseTitle: '', lessonNum: 0, total: 0, items: [] }
   return http.get(`/catalog/courses/${encodeURIComponent(courseId)}/knowledge-points`)
-}
-
-// 目录接口每页最多 24 门。详情也要能定位未在首页展示的已购课程。
-export async function loadCatalog(courseId) {
-  const recent = recentCourses.get(courseId)
-  if (recent && recent.until > Date.now()) return recent.course
-  const items = []
-  let page = 1
-  do {
-    const result = await fetchCourses({ page, pageSize: 24, includeUnlisted: Boolean(courseId) })
-    if (courseId) {
-      const match = result.items.find((item) => item.courseId === courseId)
-      if (match) return match
-    } else {
-      items.push(...result.items)
-    }
-    if (page >= (result.totalPages || 1)) break
-    page++
-  } while (true)
-  return courseId ? null : items
 }

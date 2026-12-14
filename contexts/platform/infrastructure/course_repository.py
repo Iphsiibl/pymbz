@@ -28,9 +28,7 @@ from shared.infrastructure.db.models import Course as CourseModel
 from shared.infrastructure.db.models import Video as VideoModel
 
 
-def _duration_seconds(
-    row: CourseModel, video_stats: dict[str, tuple[int, int]]
-) -> int | None:
+def _duration_seconds(row: CourseModel, video_stats: dict[str, tuple[int, int]]) -> int | None:
     """课程时长（秒）。
 
     - 上游课程：直接用上游 `duration`。上游可能是 null（如 MYSQL技术）——如实返回 None，
@@ -79,7 +77,9 @@ class SqlCourseCatalog:
             )
 
         total = int(
-            self._session.execute(select(func.count()).select_from(statement.subquery())).scalar_one()
+            self._session.execute(
+                select(func.count()).select_from(statement.subquery())
+            ).scalar_one()
         )
         rows = (
             self._session.execute(
@@ -90,9 +90,12 @@ class SqlCourseCatalog:
             .scalars()
             .all()
         )
+        return CoursePage(items=self._cards(rows), total=total, page=page, page_size=page_size)
 
+    def _cards(self, rows: list[CourseModel] | tuple[CourseModel, ...]) -> tuple[CourseCard, ...]:
+        """把课程行批量折算成卡片；聚合只查一次，避免逐行 N+1。"""
         chapter_counts, video_stats = self._aggregates([row.course_id for row in rows])
-        items = tuple(
+        return tuple(
             CourseCard(
                 course_id=row.course_id,
                 title=row.title,
@@ -101,9 +104,9 @@ class SqlCourseCatalog:
                 description=row.description,
                 cover_url=row.cover_url,
                 # 上游课程用上游的课时数；本地课程（没有上游字段）沿用视频条数
-                lesson_num=row.lesson_num if row.lesson_num is not None else video_stats.get(
-                    row.course_id, (0, 0)
-                )[0],
+                lesson_num=row.lesson_num
+                if row.lesson_num is not None
+                else video_stats.get(row.course_id, (0, 0))[0],
                 chapter_count=chapter_counts.get(row.course_id, 0),
                 video_count=video_stats.get(row.course_id, (0, 0))[0],
                 # 时长同理：上游优先，本地课程按视频时长聚合。
@@ -113,7 +116,24 @@ class SqlCourseCatalog:
             )
             for row in rows
         )
-        return CoursePage(items=items, total=total, page=page, page_size=page_size)
+
+    def list_all_listed_courses(self) -> tuple[CourseCard, ...]:
+        rows = (
+            self._session.execute(
+                select(CourseModel)
+                .where(CourseModel.listed.is_(True))
+                .order_by(CourseModel.course_id)
+            )
+            .scalars()
+            .all()
+        )
+        return self._cards(rows)
+
+    def get_course(self, *, course_id: str, include_unlisted: bool = True) -> CourseCard | None:
+        row = self._session.get(CourseModel, course_id)
+        if row is None or (not include_unlisted and not row.listed):
+            return None
+        return self._cards([row])[0]
 
     def _aggregates(
         self, course_ids: list[str]
@@ -166,9 +186,7 @@ class SqlCourseCatalog:
                 summary=video.summary,
                 chapter_id=video.chapter_id,
                 chapter_title=chapter_title,
-                has_content=bool(
-                    isinstance(video.content_md, str) and video.content_md.strip()
-                ),
+                has_content=bool(isinstance(video.content_md, str) and video.content_md.strip()),
             )
             for video, chapter_title in rows
         )

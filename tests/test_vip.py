@@ -75,7 +75,11 @@ def test_expiry_and_ownership(
     assert session.query(VipSubscription).count() == 1
     assert client.post(VIP, json={"planCode": "quarter"}).status_code == 409
     assert client.get("/api/v1/me/profile").json()["data"]["vipLevel"] == 1
-    assert client.get(COURSE + "/study").json()["data"]["source"] == "vip"
+    study = client.get(COURSE + "/study").json()["data"]
+    assert study["source"] == "vip"
+    # 学习页不再为拿课程卡片而翻页扫描目录。
+    assert study["course"]["courseId"] == "c1"
+    assert study["course"]["title"] == "Test"
     assert client.get(COURSE + "/purchase").json()["data"]["purchased"] is False
     assert client.post(COURSE + "/purchase").status_code == 200
     now = datetime(2028, 2, 29, 10)

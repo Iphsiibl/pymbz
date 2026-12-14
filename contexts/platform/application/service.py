@@ -14,13 +14,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from contexts.platform.domain.membership import study_source
 
+from contexts.platform.domain.membership import study_source
 from contexts.platform.domain.models import (
     DEMO_STUDENT_DISPLAY_NAME,
     DEMO_STUDENT_ID,
     DEMO_STUDENT_PASSWORD,
     CategoryNode,
+    CourseCard,
     CourseKnowledge,
     CoursePage,
     CoursePurchase,
@@ -28,6 +29,7 @@ from contexts.platform.domain.models import (
     CourseVideoItem,
     CourseVideoOutline,
     DemoAccountHint,
+    HomeCatalog,
     LoginSession,
     MyCoursePage,
     PracticeRecord,
@@ -130,6 +132,33 @@ class ListCategoriesUseCase:
         return self._catalog.list_categories()
 
 
+class GetCourseUseCase:
+    """按课程 id 直查课程卡片（详情页不再翻页扫描目录）。"""
+
+    def __init__(self, catalog: CourseCatalogPort) -> None:
+        self._catalog = catalog
+
+    def execute(self, *, course_id: str) -> CourseCard | None:
+        cleaned = (course_id or "").strip()
+        if not cleaned:
+            return None
+        return self._catalog.get_course(course_id=cleaned)
+
+
+class GetHomeCatalogUseCase:
+    """首页聚合：已上架课程一次取回，并带上一级分类胶囊。"""
+
+    def __init__(self, catalog: CourseCatalogPort) -> None:
+        self._catalog = catalog
+
+    def execute(self) -> HomeCatalog:
+        categories = self._catalog.list_categories()
+        return HomeCatalog(
+            items=self._catalog.list_all_listed_courses(),
+            subjects=tuple(category.level1 for category in categories),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class LoginCommand:
     """登录入参（决策 D-19：手机号 + 口令）。"""
@@ -217,11 +246,8 @@ class StudentRegisterUseCase:
         password = command.password or ""
         if not is_valid_cn_mobile(mobile):
             raise ValidationError("手机号格式不正确")
-        if (
-            not password.strip()
-            or not (
-                self.MIN_PASSWORD_LENGTH <= len(password) <= self.MAX_PASSWORD_LENGTH
-            )
+        if not password.strip() or not (
+            self.MIN_PASSWORD_LENGTH <= len(password) <= self.MAX_PASSWORD_LENGTH
         ):
             raise ValidationError(
                 f"密码长度须为 {self.MIN_PASSWORD_LENGTH}~{self.MAX_PASSWORD_LENGTH} 位"
@@ -380,6 +406,7 @@ class GetMyProfileUseCase:
             snapshot=snapshot,
         )
 
+
 class ListCourseVideosUseCase:
     """某门课的视频目录 + 我的观看进度（单课或有效 VIP）。
 
@@ -403,9 +430,7 @@ class ListCourseVideosUseCase:
     def execute(self, *, student_id: str, course_id: str) -> CourseVideoOutline:
         cleaned_course_id = (course_id or "").strip()
         if not study_source(self._purchases, student_id, cleaned_course_id):
-            raise NotFoundError(
-                "该课程没有有效的学习权限", code=ErrorCode.PURCHASE_NOT_FOUND
-            )
+            raise NotFoundError("该课程没有有效的学习权限", code=ErrorCode.PURCHASE_NOT_FOUND)
 
         knowledge = self._catalog.list_knowledge_points(course_id=cleaned_course_id)
         progress_map = self._learning.list_video_progress(
@@ -473,9 +498,7 @@ class SaveVideoProgressUseCase:
         if course_id is None:
             raise NotFoundError("视频不存在", code=ErrorCode.VIDEO_NOT_FOUND)
         if not study_source(self._purchases, student_id, course_id):
-            raise NotFoundError(
-                "该课程没有有效的学习权限", code=ErrorCode.PURCHASE_NOT_FOUND
-            )
+            raise NotFoundError("该课程没有有效的学习权限", code=ErrorCode.PURCHASE_NOT_FOUND)
         outcome = self._learning.save_video_progress(
             student_id=student_id,
             video_id=cleaned_video_id,

@@ -9,6 +9,8 @@ import pytest
 
 from contexts.platform.application.service import (
     CourseQuery,
+    GetCourseUseCase,
+    GetHomeCatalogUseCase,
     ListCategoriesUseCase,
     ListCoursesUseCase,
     ListDemoAccountsUseCase,
@@ -17,7 +19,13 @@ from contexts.platform.application.service import (
     StudentLoginUseCase,
     StudentRegisterUseCase,
 )
-from contexts.platform.domain.models import CategoryNode, CourseCard, CoursePage, StudentAccount
+from contexts.platform.domain.models import (
+    CategoryNode,
+    CourseCard,
+    CoursePage,
+    HomeCatalog,
+    StudentAccount,
+)
 from contexts.platform.infrastructure.auth_tokens import JwtAuthTokenAdapter
 from shared.common.exception.codes import ErrorCode
 from shared.common.exception.exceptions import (
@@ -35,6 +43,9 @@ class FakeCatalog:
         self.calls: list[dict] = []
         self.page = CoursePage(items=(), total=0, page=1, page_size=9)
         self.categories = (CategoryNode(level1="人工智能", children=("机器学习",)),)
+        self.all_courses: tuple[CourseCard, ...] = ()
+        self.course: CourseCard | None = None
+        self.course_ids: list[str] = []
 
     def list_courses(self, **kwargs) -> CoursePage:
         self.calls.append(kwargs)
@@ -42,6 +53,13 @@ class FakeCatalog:
 
     def list_categories(self) -> tuple[CategoryNode, ...]:
         return self.categories
+
+    def list_all_listed_courses(self) -> tuple[CourseCard, ...]:
+        return self.all_courses
+
+    def get_course(self, *, course_id: str, include_unlisted: bool = True) -> CourseCard | None:
+        self.course_ids.append(course_id)
+        return self.course
 
 
 class FakeAccounts:
@@ -98,9 +116,7 @@ class FakeTokens:
         self.issued: list[dict] = []
 
     def issue(self, *, student_id: str, role: str, ttl_seconds: int) -> str:
-        self.issued.append(
-            {"student_id": student_id, "role": role, "ttl_seconds": ttl_seconds}
-        )
+        self.issued.append({"student_id": student_id, "role": role, "ttl_seconds": ttl_seconds})
         return f"token-for-{student_id}"
 
 
@@ -139,6 +155,43 @@ def test_list_categories_use_case_returns_catalog_categories() -> None:
     catalog = FakeCatalog()
 
     assert ListCategoriesUseCase(catalog).execute() == catalog.categories
+
+
+def test_get_home_catalog_aggregates_courses_and_level1_subjects() -> None:
+    catalog = FakeCatalog()
+    catalog.all_courses = (
+        CourseCard(course_id="c1", title="课程一"),
+        CourseCard(course_id="c2", title="课程二"),
+    )
+    catalog.categories = (
+        CategoryNode(level1="人工智能", children=("机器学习",)),
+        CategoryNode(level1="后端开发", children=()),
+    )
+
+    result = GetHomeCatalogUseCase(catalog).execute()
+
+    assert result == HomeCatalog(items=catalog.all_courses, subjects=("人工智能", "后端开发"))
+    assert result.to_api() == {
+        "items": [item.to_api() for item in catalog.all_courses],
+        "subjects": ["人工智能", "后端开发"],
+    }
+
+
+def test_get_course_trims_id_and_returns_card() -> None:
+    catalog = FakeCatalog()
+    catalog.course = CourseCard(course_id="c1", title="课程一")
+
+    result = GetCourseUseCase(catalog).execute(course_id="  c1  ")
+
+    assert result == catalog.course
+    assert catalog.course_ids == ["c1"]
+
+
+def test_get_course_returns_none_without_hitting_catalog_for_blank_id() -> None:
+    catalog = FakeCatalog()
+
+    assert GetCourseUseCase(catalog).execute(course_id="   ") is None
+    assert catalog.course_ids == []
 
 
 def test_course_page_total_pages_rounds_up() -> None:
@@ -233,9 +286,7 @@ def test_register_issues_token_and_creates_account() -> None:
     tokens = FakeTokens()
     use_case = StudentRegisterUseCase(accounts=accounts, tokens=tokens)
 
-    session = use_case.execute(
-        RegisterCommand(mobile=" 13911112222 ", password="secret6")
-    )
+    session = use_case.execute(RegisterCommand(mobile=" 13911112222 ", password="secret6"))
 
     assert session.token == "token-for-stu_1002"
     assert session.student.mobile == "13911112222"
