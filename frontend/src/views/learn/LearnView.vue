@@ -10,6 +10,7 @@ import { duration } from '@/utils/courses'
 import Icon from '@/components/Icon.vue'
 import ChapterList from '@/components/ChapterList.vue'
 import RequestState from '@/components/RequestState.vue'
+import { createProgressReporter, resumePosition } from './progress.js'
 import LessonNotes from './LessonNotes.vue'
 
 const route = useRoute(),
@@ -31,10 +32,14 @@ const current = computed(() => data.value?.items[index.value])
 // —— 假视频播放（引擎：/fake-video-engine.js，零媒体文件） ——
 // 观看进度双写：后端 student_video_progress（学情 / 考试联动的唯一数据源）
 // + 本机镜像（观看记录面板离线兜底）。
-const ENGINE_SRC = '/fake-video-engine.js'
+const ENGINE_SRC = '/fake-video-engine.js?v=1.2.0'
 let enginePromise = null
 let engineInstance = null
-let lastPosT = 0
+const report = createProgressReporter(reportVideoProgress, () =>
+  auth.token === localStorage.getItem('mbz_token') ? auth.token : null,
+)
+const syncStatus = ref('')
+let latestReport = 0
 const videoOpen = ref(false)
 const playerHost = ref(null)
 const resumeNote = ref('')
@@ -49,8 +54,12 @@ function loadEngineLib() {
     enginePromise = new Promise((resolve, reject) => {
       const script = document.createElement('script')
       script.src = ENGINE_SRC
-      script.onload = resolve
-      script.onerror = () => reject(new Error('假视频引擎加载失败'))
+      script.onload = () => window.FakeVideoEngine ? resolve() : script.onerror()
+      script.onerror = () => {
+        script.remove()
+        enginePromise = null
+        reject(new Error('播放器加载失败，请重试'))
+      }
       document.head.appendChild(script)
     })
   }
@@ -98,13 +107,18 @@ function saveRecord(lesson, patch) {
   writeStore(map)
   refreshLog()
   // 后端上报（契约 §2.23）：写入 student_video_progress，学情 / 考试即联动。
-  // 失败静默——本机镜像已兜底，网络恢复后下次上报会补上位置。
   // 播放器给的是小数秒，这里取整再报（库里记的是整秒）。
-  reportVideoProgress(lesson.videoId, {
+  const version = ++latestReport
+  syncStatus.value = '同步中…'
+  report(lesson.videoId, {
     positionSeconds: Math.round(patch.pos ?? 0),
     watchedDeltaSeconds: Math.round(patch.watchedDelta || 0),
     completed: Boolean(patch.completedAt),
+  }).then(result => {
+    if (version !== latestReport || current.value !== lesson) return
+    syncStatus.value = result?.videoId === lesson.videoId ? '已同步' : '未同步'
   }).catch(error => {
+    if (version === latestReport && current.value === lesson) syncStatus.value = '同步失败'
     if (error?.code === 70007 && current.value === lesson) retry()
   })
 }
@@ -188,7 +202,7 @@ async function openVideo() {
   const total = Math.max(30, lesson.durationSeconds || 600)
   const hue = (210 + chapterIndexOf(lesson) * 67) % 360
   const record = recordFor(lesson)
-  lastPosT = 0
+  syncStatus.value = ''
   engineInstance = new window.FakeVideoEngine(playerHost.value, {
     title: data.value.course.title,
     subtitle: `${chapterTitleOf(lesson)} · ${lesson.title}`,
@@ -196,27 +210,21 @@ async function openVideo() {
     sceneCount: 1,
     palette: [{ c1: `hsl(${hue} 45% 20%)`, c2: `hsl(${hue} 55% 36%)` }],
     autoplay: true,
-    onProgress: (t) => {
-      saveRecord(lesson, { pos: t, watchedDelta: Math.max(0, t - lastPosT) })
-      lastPosT = t
-    },
-    onEnded: () => {
+    onProgress: (pos, watchedDelta) => saveRecord(lesson, { pos, watchedDelta }),
+    onEnded: (watchedDelta) => {
       saveRecord(lesson, {
         pos: total,
-        watchedDelta: Math.max(0, total - lastPosT),
+        watchedDelta,
         completedAt: new Date().toISOString(),
       })
-      lastPosT = total
-      resumeNote.value = '本节视频已完成 ✓ 进度已同步'
+      resumeNote.value = '本节视频已看完'
     },
   })
   // 续播位置：服务端与本机取更新的一方（换设备也能接着看）
   const server = serverProgress.value[lesson.videoId]
-  const serverNewer = server && (!record || (server.lastWatchedAt || '') >= (record.lastAt || ''))
-  const resumePos = serverNewer ? server.positionSeconds : record?.pos
+  const resumePos = resumePosition(server, record)
   if (resumePos > 15 && resumePos < total * 0.95) {
-    engineInstance.seek(resumePos)
-    lastPosT = resumePos
+    engineInstance.seek(resumePos, { silent: true })
     resumeNote.value = `已从上次位置 ${fmtSec(resumePos)} 继续播放`
   } else {
     resumeNote.value = ''
@@ -317,7 +325,7 @@ onUnmounted(() => {
           <section v-if="videoOpen" class="panel video-panel">
             <div ref="playerHost" class="player-host"></div>
             <div class="line spread video-foot">
-              <span>假视频占位 · 观看进度已同步到学习记录表（学情 / 考试联动）</span>
+              <span>模拟视频<span v-if="syncStatus"> · 进度{{ syncStatus }}</span></span>
               <button class="chip-option" type="button" @click="markCompleted">标记看完</button>
             </div>
           </section>
@@ -404,7 +412,7 @@ onUnmounted(() => {
           </section>
           <section class="panel stack">
             <h2>观看记录</h2>
-            <p class="muted note-small">观看进度已写入学习记录表；本机记录为离线兜底镜像。</p>
+            <p class="muted note-small">这里显示本机记录，学情和考试以已同步的进度为准。</p>
             <ol v-if="watchLog.length" class="watch-log">
               <li v-for="record in watchLog" :key="record.videoId">
                 <span class="wl-title" :title="record.chapterTitle + ' · ' + record.videoTitle">{{

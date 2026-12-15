@@ -2,23 +2,26 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 
-// 首屏与常用后续页面的按需分包。提取成常量，路由跳转与空闲预加载共用同一个
-// import()（浏览器会复用模块请求，不会重复下载）。
-const HomeView = () => import('@/views/home/HomeView.vue')
+// 首页直接随入口加载，避免等入口执行后再串行拉取首页组件。
+import HomeView from '@/views/home/HomeView.vue'
+
 const CatalogView = () => import('@/views/home/CatalogView.vue')
 const CourseDetailView = () => import('@/views/home/CourseDetailView.vue')
 const LearnView = () => import('@/views/learn/LearnView.vue')
 const MyCoursesView = () => import('@/views/mycourses/MyCoursesView.vue')
 
+const PracticeView = () => import('@/views/practice/PracticeView.vue')
+const ExamView = () => import('@/views/exam/ExamView.vue')
 const preloadable = {
-  home: HomeView,
+  practice: PracticeView,
+  exam: ExamView,
   courses: CatalogView,
   'course-detail': CourseDetailView,
   learn: LearnView,
   'my-courses': MyCoursesView,
 }
 
-/** 空闲预加载某个热点页面；失败静默，真正跳转时仍会正常加载并展示路由错误。 */
+/** 按访问意图预加载某个热点页面；失败静默，真正跳转时仍会正常加载并展示路由错误。 */
 export function preloadRoute(name) {
   return preloadable[name]?.().catch(() => {}) || Promise.resolve()
 }
@@ -102,13 +105,13 @@ const routes = [
   {
     path: '/practice',
     name: 'practice',
-    component: () => import('@/views/practice/PracticeView.vue'),
+    component: PracticeView,
     meta: { requiresAuth: true },
   },
   {
     path: '/exam',
     name: 'exam',
-    component: () => import('@/views/exam/ExamView.vue'),
+    component: ExamView,
     meta: { requiresAuth: true },
   },
   {

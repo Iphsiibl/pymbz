@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/layouts/AppLayout.vue'
 import AuthLayout from '@/layouts/AuthLayout.vue'
 import { preloadRoute } from '@/router'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,24 +19,25 @@ const waiting = ref(false)
 const failed = ref('')
 let pending
 let timer
+// 仅在用户接近链接时预热。访客不下载受保护的学习页，弱网保留带宽给当前页。
+const auth = useAuthStore()
 let preloadTimer
-const nextPages = {
-  login: ['home', 'courses', 'my-courses'],
-  register: ['home', 'courses', 'my-courses'],
-  home: ['courses', 'course-detail', 'learn'],
-  courses: ['course-detail', 'learn'],
-  'course-detail': ['learn'],
-  'my-courses': ['learn'],
-}
-function schedulePreload(name) {
+function prepareLink(event) {
+  const link = event.target.closest?.('a[href]')
+  if (!link || link.origin !== location.origin || link.target || link.hasAttribute('download')) return
+  const network = navigator.connection
+  if (network?.saveData || ['slow-2g', '2g'].includes(network?.effectiveType)) return
+  const target = router.resolve(link.pathname)
+  if (target.name === route.name || (target.meta.requiresAuth && !auth.isLoggedIn)) return
   clearTimeout(preloadTimer)
-  const names = nextPages[name]
-  if (!names) return
-  // 等首屏数据与图片先开始加载；预取只影响下一次跳转，不占用首屏关键路径。
-  preloadTimer = setTimeout(() => {
-    for (const next of names) preloadRoute(next)
-  }, 1200)
+  if (event.type === 'pointerover') {
+    preloadTimer = setTimeout(() => {
+      if (link.matches(':hover')) preloadRoute(target.name)
+    }, 100)
+  } else preloadRoute(target.name)
 }
+const intents = ['pointerover', 'focusin', 'pointerdown']
+for (const type of intents) document.addEventListener(type, prepareLink)
 function finish(to) {
   if (pending && pending !== to) return
   clearTimeout(timer)
@@ -49,7 +51,6 @@ const before = router.beforeEach((to) => {
   timer = setTimeout(() => (waiting.value = true), 160)
 })
 const after = router.afterEach(finish)
-const afterPreload = router.afterEach((to) => schedulePreload(to.name))
 const onError = router.onError((error, to) => {
   finish(to)
   if (!pending) failed.value = router.resolve(to).href
@@ -59,10 +60,9 @@ onUnmounted(() => {
   clearTimeout(preloadTimer)
   before()
   after()
-  afterPreload()
+  for (const type of intents) document.removeEventListener(type, prepareLink)
   onError()
 })
-router.isReady().then(() => schedulePreload(router.currentRoute.value.name))
 const layout = computed(() => (route.meta.layout === 'auth' ? AuthLayout : AppLayout))
 </script>
 

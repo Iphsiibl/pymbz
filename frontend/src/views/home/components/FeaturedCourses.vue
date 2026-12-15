@@ -1,4 +1,5 @@
 <script setup>
+import { vNearImage } from '../nearImage.js'
 import Icon from '@/components/Icon.vue'
 import CourseMeta from '@/components/CourseMeta.vue'
 import { cover } from '@/utils/courses'
@@ -31,7 +32,7 @@ defineProps({
         >
           <div class="art">
             <img
-              :src="cover(main)"
+              v-near-image="cover(main)"
               width="640"
               height="360"
               loading="lazy"
@@ -60,7 +61,7 @@ defineProps({
           >
             <div class="thumb">
               <img
-                :src="cover(course)"
+                v-near-image="cover(course)"
                 width="640"
                 height="360"
                 loading="lazy"

@@ -1,4 +1,5 @@
 <script setup>
+import { vNearImage } from '../nearImage.js'
 import Icon from '@/components/Icon.vue'
 
 defineProps({
@@ -28,7 +29,7 @@ defineProps({
         </div>
         <figure class="art">
           <img
-            src="/images/home/closing-xiaoma.webp"
+            v-near-image="'/images/home/closing-xiaoma.webp'"
             width="820"
             height="598"
             loading="lazy"

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chapters, cover, duration, featuredCourses, isActivePurchase } from '../src/utils/courses.js'
+import { chapters, courseActionState, cover, duration, featuredCourses, isActivePurchase } from '../src/utils/courses.js'
 
 test('选课卡片将原始已购课程封面映射为统一插画，保留新课自带封面', () => {
   assert.equal(cover({ coverUrl: '/covers/upstream/c8-java-oop-prep.jpg' }), '/images/c8.webp')
@@ -52,4 +52,15 @@ test('缺失时长不补零，整小时省略分钟', () => {
   assert.equal(duration(3600), '1 小时')
   assert.equal(duration(90 * 60), '1 小时 30 分钟')
   assert.equal(duration(null), '')
+})
+
+test('单课和 VIP 响应不同步时不误导购买，永久课程不依赖会员查询成功', () => {
+  assert.equal(courseActionState({ vipLoading: true }), 'loading')
+  assert.equal(courseActionState({ vipError: new Error() }), 'error')
+  assert.equal(courseActionState({ vipActive: true }), 'learn')
+  assert.equal(courseActionState({ owned: true, vipError: new Error() }), 'learn')
+  assert.equal(courseActionState({ owned: true, vipLoading: true }), 'learn')
+  assert.equal(courseActionState({ loading: true, vipActive: true }), 'loading')
+  assert.equal(courseActionState({ error: new Error() }), 'error')
+  assert.equal(courseActionState({ owned: false, vipActive: false }), 'buy')
 })
