@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { answerText, isSubmittedPaper, submittedTime } from '../src/views/practice/review.js'
+import { answerText, isSubmittedPaper, paperToMarkdown, submittedTime } from '../src/views/practice/review.js'
 
 test('仅允许回顾与选中记录编号、类型一致的已提交试卷', () => {
   for (const sessionType of ['practice', 'chapter_exam']) {
@@ -38,4 +38,92 @@ test('代码填空保留空位编号，主观题支持原文、参考要点和�
 test('提交时间沿用接口返回的北京时间，缺少时间时不伪造日期', () => {
   assert.equal(submittedTime('2026-12-12T05:15:00+08:00'), '2026-12-12 05:15')
   assert.equal(submittedTime(null), '—')
+})
+
+test('试卷导出为包含成绩摘要与逐题作答解析的 Markdown', () => {
+  const paper = {
+    practiceId: 'pr_01',
+    sessionType: 'chapter_exam',
+    courseTitle: '机器学习入门',
+    status: 'submitted',
+    submittedAt: '2026-12-12T05:15:00+08:00',
+    totalScore: 22.5,
+    fullScore: 27,
+    correctCount: 1,
+    questionCount: 2,
+    questions: [
+      {
+        questionId: 'q1',
+        type: 'indefinite',
+        stem: '下列哪些属于监督学习？',
+        options: [
+          { label: 'A', text: '回归' },
+          { label: 'B', text: '聚类' },
+        ],
+        myAnswer: [0],
+        referenceAnswer: { answer: [0] },
+        isCorrect: true,
+        score: 1.5,
+        feedback: '回答正确',
+        explanation: '回归有标签，聚类无标签。',
+      },
+      {
+        questionId: 'q2',
+        type: 'essay',
+        stem: '谈谈你对正则化的理解',
+        myAnswer: 'L2 通过惩罚大权重抑制过拟合',
+        isCorrect: null,
+      },
+    ],
+  }
+  const record = { practiceId: 'pr_01', sessionType: 'chapter_exam', courseTitle: '机器学习入门' }
+  const md = paperToMarkdown(paper, record)
+
+  assert.ok(md.includes('# 机器学习入门 · 章节考试回顾'))
+  assert.ok(md.includes('- 提交时间：2026-12-12 05:15'))
+  assert.ok(md.includes('- 得分：22.5 / 27 分'))
+  assert.ok(md.includes('- 答对：1 / 2 题'))
+  assert.ok(md.includes('## 第 1 题 · 不定项选择题（正确，1.5 分）'))
+  assert.ok(md.includes('- **A.** 回归'))
+  assert.ok(md.includes('**我的作答：** A'))
+  assert.ok(md.includes('**参考答案：** A'))
+  assert.ok(md.includes('**解析：** 回归有标签，聚类无标签。'))
+  assert.ok(md.includes('## 第 2 题 · 论述题（待批改）'))
+  assert.ok(md.includes('**我的作答：** L2 通过惩罚大权重抑制过拟合'))
+  assert.ok(!md.split('## 第 2 题')[1].includes('参考答案'))
+})
+
+test('场景与代码题导出保留场景引用和代码围栏，空缺字段不编造', () => {
+  const paper = {
+    sessionType: 'practice',
+    courseTitle: '课程 A',
+    status: 'submitted',
+    submittedAt: null,
+    totalScore: null,
+    fullScore: null,
+    correctCount: null,
+    questionCount: 1,
+    questions: [
+      {
+        questionId: 'q3',
+        type: 'code',
+        scenario: '先阅读这段代码再作答',
+        stem: '补全函数使其返回 1',
+        code: 'def f():\n    pass',
+        myAnswer: ['return 1'],
+        referenceAnswer: { answer: ['return 1'] },
+        isCorrect: true,
+        score: 5,
+      },
+    ],
+  }
+  const md = paperToMarkdown(paper, null)
+
+  assert.ok(md.includes('# 课程 A · 自主练习回顾'))
+  assert.ok(md.includes('- 提交时间：—'))
+  assert.ok(md.includes('- 得分：— / — 分'))
+  assert.ok(md.includes('> 场景：先阅读这段代码再作答'))
+  assert.ok(md.includes('```'))
+  assert.ok(md.includes('def f():'))
+  assert.ok(md.includes('## 第 1 题 · 代码填空题（正确，5 分）'))
 })

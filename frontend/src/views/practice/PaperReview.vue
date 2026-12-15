@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { fetchPracticeDetail } from '@/api/practice'
 import RequestState from '@/components/RequestState.vue'
 import { useRequest } from '@/composables/useRequest'
-import { answerText, isSubmittedPaper, submittedTime, typeNames } from './review.js'
+import { answerText, exportPaperMarkdown, isSubmittedPaper, submittedTime, typeNames } from './review.js'
 
 const props = defineProps({ record: { type: Object, required: true } })
 const { data: paper, loading, error, retry } = useRequest(
@@ -26,7 +26,16 @@ const rows = computed(() => {
   <RequestState v-else-if="!canReview" empty="这份试卷暂时无法回顾，请返回记录列表。" />
   <section v-else class="review" aria-label="试卷详情">
     <header class="summary">
-      <h3>{{ paper.courseTitle || record.courseTitle || '未命名课程' }}</h3>
+      <div class="line spread">
+        <h3>{{ paper.courseTitle || record.courseTitle || '未命名课程' }}</h3>
+        <button
+          type="button"
+          class="action secondary"
+          @click="exportPaperMarkdown(paper, record)"
+        >
+          导出 Markdown
+        </button>
+      </div>
       <div>
         <span v-if="paper.practiceId.startsWith('demo_an_')">演示记录 · </span>
         提交于 {{ submittedTime(paper.submittedAt) }}
@@ -89,6 +98,7 @@ const rows = computed(() => {
 .summary { background: var(--mbz-brand-soft); color: var(--mbz-muted); }
 .summary h3 { margin: 0; color: var(--mbz-ink); font-size: 18px; }
 .summary .line { margin-top: 10px; }
+.summary .spread { align-items: center; margin-top: 0; }
 .summary strong { color: var(--mbz-brand-dark); font-size: 18px; }
 .question { border: 1px solid var(--mbz-line); }
 .question header { font-size: 13px; gap: 8px; }
