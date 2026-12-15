@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useRequest } from '@/composables/useRequest'
 import { duration } from '@/utils/courses'
 import RequestState from '@/components/RequestState.vue'
+import { createProgressReporter } from './progress.js'
 import LessonNotes from './LessonNotes.vue'
 import LearnTopBar from './components/LearnTopBar.vue'
 import LearnPlayer from './components/LearnPlayer.vue'
@@ -54,11 +55,13 @@ const readingFontSizes = [16, 18, 20, 22, 24]
 const readingFontSize = computed(() => readingFontSizes[readingFontIndex.value])
 const progressMap = ref({})
 const resumeNote = ref('')
-const syncState = ref('idle')
-const syncErrorVideoId = ref('')
-const syncQueue = []
-let syncRunning = false
-let lastPosT = 0
+const syncByVideo = ref(new Map())
+const syncState = computed(() => syncByVideo.value.get(selected.value)?.state || 'idle')
+const failedReports = new Map()
+const sessionToken = auth.token
+const report = createProgressReporter(sendProgress, () =>
+  auth.token === sessionToken && localStorage.getItem('mbz_token') === sessionToken ? sessionToken : null,
+)
 let narrowQuery = null
 let theaterPrevOverflow = null
 const playerRef = ref(null)
@@ -167,60 +170,49 @@ function mergePayloads(first, second) {
   }
 }
 
-async function drainSync() {
-  if (syncRunning) return
-  syncRunning = true
+// 同课时由主分支的 reporter 串行发送，跨课时互不阻塞。重试仅补发尚未同步的增量。
+async function sendProgress(videoId, payload) {
+  const failed = failedReports.get(videoId)
+  const next = failed ? mergePayloads(failed, payload) : payload
+  failedReports.delete(videoId)
   try {
-    while (syncQueue.length) {
-      const item = syncQueue.shift()
-      syncState.value = 'saving'
-      try {
-        await reportVideoProgress(item.videoId, item.payload)
-        if (syncErrorVideoId.value === item.videoId) syncErrorVideoId.value = ''
-        if (!syncQueue.length) syncState.value = 'saved'
-      } catch (syncError) {
-        const pending = syncQueue.find((queued) => queued.videoId === item.videoId)
-        if (pending) {
-          pending.payload = mergePayloads(item.payload, pending.payload)
-          pending.lesson = pending.lesson || item.lesson
-        } else {
-          syncQueue.unshift(item)
-        }
-        syncState.value = 'error'
-        syncErrorVideoId.value = item.videoId
-        if (syncError?.code === 70007) retry()
-        break
-      }
-    }
-  } finally {
-    syncRunning = false
+    const result = await reportVideoProgress(videoId, next)
+    if (result?.videoId !== videoId) throw new Error('进度同步响应不匹配')
+    return result
+  } catch (error) {
+    if (error?.code !== 70007) failedReports.set(videoId, next)
+    throw error
   }
 }
 
-function enqueueProgress(lesson, payload) {
-  if (!lesson) return
-  const existing = syncQueue.find((item) => item.videoId === lesson.videoId)
-  if (existing) {
-    existing.payload = mergePayloads(existing.payload, payload)
-    existing.lesson = lesson
-  } else {
-    syncQueue.push({ lesson, videoId: lesson.videoId, payload })
+async function enqueueProgress(lesson, payload) {
+  const videoId = lesson.videoId
+  const request = report(videoId, payload)
+  syncByVideo.value.set(videoId, { state: 'saving', request })
+  try {
+    const result = await request
+    if (syncByVideo.value.get(videoId)?.request !== request) return
+    syncByVideo.value.set(videoId, { state: result ? 'saved' : 'idle' })
+  } catch (error) {
+    if (syncByVideo.value.get(videoId)?.request !== request) return
+    if (error?.code === 70007) {
+      syncByVideo.value.delete(videoId)
+      if (current.value === lesson) retry()
+    } else {
+      syncByVideo.value.set(videoId, { state: 'error' })
+    }
   }
-  drainSync()
 }
 
 function retrySync() {
-  if (syncRunning || !syncQueue.length) return
-  syncErrorVideoId.value = ''
-  syncState.value = 'saving'
-  drainSync()
+  if (current.value && syncState.value === 'error') enqueueProgress(current.value, {})
 }
 
 function recordProgress(
   lesson,
   { positionSeconds = 0, watchedDeltaSeconds = 0, completedAt = null, completed = false, send = true } = {},
 ) {
-  if (!lesson || !data.value) return
+  if (!lesson || !data.value || auth.token !== sessionToken) return
   const now = new Date().toISOString()
   const position = Math.max(0, Math.round(Number(positionSeconds) || 0))
   const delta = Math.max(0, Math.round(Number(watchedDeltaSeconds) || 0))
@@ -265,48 +257,41 @@ function recordProgress(
 function prepareLesson(lessonId) {
   const lesson = items.value.find((item) => item.videoId === lessonId)
   if (!lesson) {
-    lastPosT = 0
     resumeNote.value = ''
     return
   }
   const progress = progressMap.value[lessonId]
   if (progress?.completed) {
-    lastPosT = 0
     resumeNote.value = '本节已看完'
     return
   }
   const total = Number(lesson.durationSeconds) || 0
   const position = Number(progress?.positionSeconds) || 0
   if (position > 15 && position < total * 0.95) {
-    lastPosT = position
     resumeNote.value = `已从上次位置 ${formatClock(position)} 继续播放`
   } else {
-    lastPosT = 0
     resumeNote.value = position > 0 ? `上次看到 ${formatClock(position)}` : ''
   }
 }
 
 watch(selected, (lessonId) => prepareLesson(lessonId), { flush: 'sync' })
 
-function onProgress(value) {
+function onProgress(value, watchedDeltaSeconds) {
   const lesson = current.value
   if (!lesson) return
   const total = lessonDuration(lesson)
   const position = Math.min(total, Math.max(0, Number(value) || 0))
-  const delta = Math.max(0, position - lastPosT)
-  lastPosT = position
   if (resumeNote.value.startsWith('已从上次位置')) resumeNote.value = ''
-  recordProgress(lesson, { positionSeconds: position, watchedDeltaSeconds: delta })
+  recordProgress(lesson, { positionSeconds: position, watchedDeltaSeconds })
 }
 
-function onEnded() {
+function onEnded(watchedDeltaSeconds = 0) {
   const lesson = current.value
   if (!lesson) return
   const total = lessonDuration(lesson)
-  lastPosT = total
   recordProgress(lesson, {
     positionSeconds: total,
-    watchedDeltaSeconds: 0,
+    watchedDeltaSeconds,
     completedAt: new Date().toISOString(),
     completed: true,
   })
@@ -316,15 +301,8 @@ function onEnded() {
 function markCompleted() {
   const lesson = current.value
   if (!lesson || isCompleted.value) return
-  const total = lessonDuration(lesson)
-  playerRef.value?.completeVisual()
-  lastPosT = total
-  recordProgress(lesson, {
-    positionSeconds: total,
-    watchedDeltaSeconds: 0,
-    completedAt: new Date().toISOString(),
-    completed: true,
-  })
+  // 新版引擎跳到结尾会触发 ended。仅引擎尚未就绪时由页面补记一次。
+  if (!playerRef.value?.completeVisual()) onEnded()
   resumeNote.value = '已标记完成'
 }
 
@@ -447,7 +425,6 @@ watch(
       selected.value = ''
       progressMap.value = {}
       resumeNote.value = ''
-      lastPosT = 0
       outlineDrawerOpen.value = false
       readingFocus.value = false
       return

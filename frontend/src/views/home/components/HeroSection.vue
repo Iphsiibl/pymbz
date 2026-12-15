@@ -95,10 +95,10 @@ function scrollToDirections(event) {
           <code class="dim">▸ Hello, World!</code>
         </div>
 
-        <RouterLink class="chip ask" to="/teaching">
-          <span class="face" aria-hidden="true"><i></i><i></i></span>
+        <span class="chip ask" aria-hidden="true">
+          <span class="face"><i></i><i></i></span>
           <span>嗨，我是小码！</span>
-        </RouterLink>
+        </span>
       </div>
     </div>
   </section>
@@ -327,11 +327,6 @@ function scrollToDirections(event) {
   color: var(--h-ink);
   font-size: 14px;
   font-weight: 700;
-  transition: transform 0.24s var(--h-ease);
-}
-
-.ask:hover {
-  transform: translateY(-2px);
 }
 
 .face {

@@ -16,7 +16,7 @@ const props = defineProps({
 
 const emit = defineEmits(['progress', 'ended', 'ready', 'error'])
 
-const ENGINE_SRC = '/fake-video-engine.js'
+const ENGINE_SRC = '/fake-video-engine.js?v=1.2.0'
 
 const host = ref(null)
 const status = ref('loading')
@@ -145,11 +145,11 @@ async function setup() {
       showTimecode: false,
       // 不自动播放：视频优先展示，由学习者主动开始，避免打开页面就消耗进度。
       autoplay: false,
-      onProgress: (t) => {
-        if (!suppressProgress && token === setupToken) emit('progress', t)
+      onProgress: (t, watchedDelta) => {
+        if (!suppressProgress && token === setupToken) emit('progress', t, watchedDelta)
       },
-      onEnded: () => {
-        if (!suppressProgress && token === setupToken) emit('ended')
+      onEnded: (watchedDelta) => {
+        if (!suppressProgress && token === setupToken) emit('ended', watchedDelta)
       },
     })
     const badge = host.value.querySelector('.fve-badge')
@@ -160,7 +160,7 @@ async function setup() {
     )
     // 续播位置由父页面根据服务端/本机较新的进度算出；初始 seek 不重复上报 watchedDelta。
     if (props.resumePosition > 0 && props.resumePosition < total * 0.95) {
-      engine.seek(props.resumePosition)
+      engine.seek(props.resumePosition, { silent: true })
     }
     suppressProgress = false
     status.value = 'ready'
@@ -197,8 +197,7 @@ onBeforeUnmount(() => {
 })
 
 function pause() {
-  if (!engine) return
-  engine.pause()
+  if (engine?.playing) engine.pause()
 }
 
 function play() {
@@ -211,19 +210,13 @@ function seek(seconds) {
 
 /** 不改变播放状态，立即把当前播放位置交给父页面（用于切后台/离页补报）。 */
 function flush() {
-  if (engine && typeof engine._report === 'function') engine._report()
+  if (engine?.playing && engine.t !== engine._lastReport) engine._report()
 }
 
-/** 标记完成时把画面停在结尾，同时抑制一次多余进度事件，由父页面统一落完成态。 */
 function completeVisual() {
-  if (!engine) return
-  suppressProgress = true
-  try {
-    engine.pause()
-    engine.seek(engine.cfg.duration)
-  } finally {
-    suppressProgress = false
-  }
+  if (!engine) return false
+  engine.seek(engine.cfg.duration)
+  return true
 }
 
 function position() {

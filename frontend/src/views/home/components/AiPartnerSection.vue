@@ -1,4 +1,5 @@
 <script setup>
+import { vNearImage } from '../nearImage.js'
 import { computed, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 
@@ -31,7 +32,7 @@ const ranked = computed(() =>
         </div>
         <img
           class="mascot"
-          src="/images/home/ai-partner.webp"
+          v-near-image="'/images/home/ai-partner.webp'"
           width="660"
           height="630"
           loading="lazy"

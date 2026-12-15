@@ -19,7 +19,7 @@
  *     palette: [{c1,c2}, ...],              // 每章渐变配色
  *     renderer: (ctx, w, h, t, info) => {}, // 自定义画面（可选）
  *     onEnded: () => {},                    // 播到结尾（一次性）
- *     onProgress: (t) => {},                // 播放中每 ≥5 秒 / 暂停 / seek 后回调
+ *     onProgress: (t, watchedDelta) => {},                // 播放中每 ≥5 秒 / 暂停 / seek 后回调
  *   })
  *   v.play(); v.seek(30); v.destroy();
  */
@@ -161,7 +161,7 @@
         <div class="fve-stage">
           <canvas class="fve-screen" width="960" height="540"></canvas>
           <div class="fve-top">
-            <div class="fve-top-text"><b>${this.cfg.title}</b>${this.cfg.subtitle ? `<span>${this.cfg.subtitle}</span>` : ''}</div>
+            <div class="fve-top-text"><b></b><span></span></div>
             <span class="fve-badge">假视频 · 测试占位</span>
           </div>
           <div class="fve-center">
@@ -191,7 +191,8 @@
       this.stage = root.querySelector('.fve-stage')
       this.canvas = root.querySelector('.fve-screen')
       this.ctx = this.canvas.getContext('2d')
-      this.topText = root.querySelector('.fve-top-text span')
+      root.querySelector('.fve-top-text b').textContent = this.cfg.title
+      root.querySelector('.fve-top-text span').textContent = this.cfg.subtitle
       this.center = root.querySelector('.fve-center')
       this.bigPlay = root.querySelector('.fve-bigplay')
       this.spinner = root.querySelector('.fve-spinner')
@@ -287,7 +288,8 @@
         this.bar.setPointerCapture(e.pointerId)
         this._dragging = true
         this._wasPlaying = this.playing
-        this._setPlaying(false)
+        const played = Math.max(0, this._nowT() - this._lastReport)
+        this._setPlaying(false, false)
         this.seek(this._barTime(e))
         const move = (ev) => this.seek(this._barTime(ev))
         const up = () => {
@@ -295,7 +297,7 @@
           this.bar.removeEventListener('pointerup', up)
           this.bar.removeEventListener('pointercancel', up)
           this._dragging = false
-          this._report()
+          this._commitSeek(played)
           if (this._wasPlaying && this.t < this.cfg.duration) this._setPlaying(true)
         }
         this.bar.addEventListener('pointermove', move)
@@ -335,11 +337,11 @@
       setTimeout(() => this.spinner.classList.remove('on'), ms)
     }
 
-    _report() {
+    _report(played = Math.max(0, this.t - this._lastReport)) {
       if (typeof this.cfg.onProgress !== 'function') return
       this._lastReport = this.t
       try {
-        this.cfg.onProgress(this.t)
+        this.cfg.onProgress(this.t, played)
       } catch {
         /* 业务回调异常不影响播放器 */
       }
@@ -375,29 +377,29 @@
     }
 
     _maybeProgress() {
-      if (typeof this.cfg.onProgress === 'function' && this.t - this._lastReport >= 5) {
+      if (this.t < this.cfg.duration && this.t - this._lastReport >= 5) {
         this._report()
       }
     }
 
-    _finish() {
+    _finish(played = Math.max(0, this.cfg.duration - this._lastReport)) {
       this.t = this.cfg.duration
       this._render()
-      this._setPlaying(false)
-      if (!this.ended) {
-        this.ended = true
-        this._report()
-        if (typeof this.cfg.onEnded === 'function') {
-          try {
-            this.cfg.onEnded()
-          } catch {
-            /* 业务回调异常不影响播放器 */
-          }
-        }
+      this._setPlaying(false, false)
+      if (this.ended) return
+      this.ended = true
+      this._lastReport = this.t
+      // 结尾只发一次，避免暂停、进度、完成三个并发请求互相覆盖。
+      if (typeof this.cfg.onEnded !== 'function') return this._report(played)
+      try {
+        this.cfg.onEnded(played)
+      } catch {
+        /* 业务回调异常不影响播放器 */
       }
     }
 
-    _setPlaying(on) {
+    _setPlaying(on, report = true) {
+      if (!on) this.t = this._nowT()
       this.playing = on
       this.playBtn.textContent = on ? '❚❚' : '▶'
       this.playBtn.setAttribute('aria-label', on ? '暂停' : '播放')
@@ -410,10 +412,9 @@
         this._wake()
         this.rafId = requestAnimationFrame(() => this._tick())
       } else {
-        this.t = this._nowT()
         this.root.classList.remove('fve-idle')
         clearTimeout(this.idleTimer)
-        this._report()
+        if (report) this._report()
       }
     }
 
@@ -511,6 +512,7 @@
     play() {
       if (this.t >= this.cfg.duration) {
         this.t = 0
+        this._lastReport = 0
         this.ended = false
       }
       this._buffer(260)
@@ -536,11 +538,17 @@
         b.setAttribute('aria-checked', String(b.textContent === r + '×'))
       }
     }
-    seek(v) {
+    _commitSeek(played) {
+      if (this.t >= this.cfg.duration) this._finish(played)
+      else this._report(played)
+    }
+    seek(v, { silent = false } = {}) {
+      // 跳过的区间不算观看时长。拖动期间只预览，松开时统一上报。
+      const played = Math.max(0, this._nowT() - this._lastReport)
       const nv = Number(v)
       if (!Number.isFinite(nv)) return
       const target = Math.min(this.cfg.duration, Math.max(0, nv))
-      if (Math.abs(target - this.t) > 10) this._buffer()
+      if (!this._dragging && Math.abs(target - this.t) > 10) this._buffer()
       this.t = target
       this.ended = this.t >= this.cfg.duration ? this.ended : false
       if (this.playing) {
@@ -548,7 +556,8 @@
         this.anchorT = this.t
       }
       this._render()
-      this._report()
+      if (silent) this._lastReport = target
+      else if (!this._dragging) this._commitSeek(played)
     }
     nudge(d) {
       this.seek(this.t + d)
@@ -561,6 +570,10 @@
       cancelAnimationFrame(this.rafId)
       clearTimeout(this.idleTimer)
       instances.delete(this)
+      if (!instances.size) {
+        clearInterval(watchdog)
+        watchdog = 0
+      }
       this.bigPlay.removeEventListener('click', this._onBig)
       this.playBtn.removeEventListener('click', this._onPlayBtn)
       this.canvas.removeEventListener('click', this._onCanvas)
@@ -579,7 +592,7 @@
     }
   }
 
-  FakeVideoEngine.version = '1.1.0'
+  FakeVideoEngine.version = '1.2.0'
   global.FakeVideoEngine = FakeVideoEngine
   if (typeof module !== 'undefined' && module.exports) module.exports = FakeVideoEngine
 })(typeof window !== 'undefined' ? window : globalThis)

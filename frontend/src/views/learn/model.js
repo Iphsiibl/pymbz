@@ -8,6 +8,8 @@
  *
  * 不依赖 Vue / DOM，方便 node:test 直接覆盖。
  */
+import { preferServerProgress, resumePosition } from './progress.js'
+
 export const EXAM_WATCH_THRESHOLD = 80
 export const RESUME_MIN_SECONDS = 15
 export const RESUME_MAX_RATIO = 0.95
@@ -71,14 +73,7 @@ export function lessonState(progress) {
  */
 export function pickResume(server, local, durationSeconds) {
   const total = Number(durationSeconds) || 0
-  const serverTime = server?.lastWatchedAt || ''
-  const localTime = local?.lastAt || ''
-  const serverNewer = Boolean(server) && (!local || serverTime >= localTime)
-  const serverPos = Number(server?.positionSeconds)
-  const localPos = Number(local?.pos)
-  let raw = 0
-  if (serverNewer) raw = Number.isFinite(serverPos) ? serverPos : 0
-  else raw = Number.isFinite(localPos) ? localPos : 0
+  const raw = Number(resumePosition(server, local)) || 0
   const completed = Boolean(server?.completed || local?.completedAt)
   if (completed || total <= 0) return { position: 0, resumable: false }
   if (raw > RESUME_MIN_SECONDS && raw < total * RESUME_MAX_RATIO) {
@@ -104,12 +99,8 @@ export function buildProgressMap(items = [], outlineChapters = [], localMap = {}
     const outlineVideo = outlineByVideo.get(lesson.videoId)
     const server = outlineVideo?.progress || null
     const local = localMap?.[lesson.videoId] || null
-    const serverTime = server?.lastWatchedAt || ''
-    const localTime = local?.lastAt || ''
-    const serverNewer = Boolean(server) && (!local || serverTime >= localTime)
-    const rawPosition = serverNewer
-      ? Number(server?.positionSeconds ?? 0)
-      : Number(local?.pos ?? server?.positionSeconds ?? 0)
+    const serverNewer = preferServerProgress(server, local)
+    const rawPosition = Number(resumePosition(server, local) ?? 0)
     const positionSeconds = Math.max(0, Math.round(Number.isFinite(rawPosition) ? rawPosition : 0))
     const completedAt = server?.completedAt || local?.completedAt || null
     const completed =

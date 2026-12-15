@@ -105,6 +105,20 @@ test('课程学习：续播位置取较新一方并遵守 15 秒 / 95% 边界', 
   assert.deepEqual(pickResume(null, null, 600), { position: 0, resumable: false })
 })
 
+test('学习页目录与播放器按同一时间轴续播，切换时区不会覆盖更新的本机记录', () => {
+  const server = { positionSeconds: 250, lastWatchedAt: '2026-12-15T09:00:00+08:00' }
+  const local = { pos: 60, lastAt: '2026-12-15T01:01:00Z' }
+  const items = [{ videoId: 'v', durationSeconds: 300 }]
+  const outline = [{ videos: [{ videoId: 'v', progress: server }] }]
+  const { v } = buildProgressMap(items, outline, { v: local })
+  assert.equal(v.positionSeconds, 60)
+  assert.equal(v.lastWatchedAt, local.lastAt)
+  assert.equal(v.examReady, false)
+  assert.deepEqual(pickResume(server, local, 300), { position: 60, resumable: true })
+  server.lastWatchedAt = '2026-12-15T09:02:00+08:00'
+  assert.equal(buildProgressMap(items, outline, { v: local }).v.positionSeconds, 250)
+})
+
 test('课程学习：进度合并优先较新的服务端记录，并保留完成与考试达标', () => {
   const items = [
     { videoId: 'v1', durationSeconds: 100 },
