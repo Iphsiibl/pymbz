@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import * as catalog from '@/api/catalog'
 import { fetchLearningCourses } from '@/api/vip'
 import { useAuthStore } from '@/stores/auth'
-import { directionStats, loadHomeCourses, toolCourses } from './home.js'
+import { directionStats, loadHomePage, toolCourses } from './home.js'
 import { useRequest } from '@/composables/useRequest'
 import { useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
 import HeroSection from './components/HeroSection.vue'
@@ -17,9 +17,10 @@ const root = ref(null)
 
 const { data, loading, error, retry } = useRequest(
   () => null,
-  () => loadHomeCourses(catalog),
+  () => loadHomePage(catalog),
 )
-const courses = computed(() => data.value || [])
+const courses = computed(() => data.value?.items || [])
+const subjects = computed(() => data.value?.subjects || [])
 const stats = computed(() => directionStats(courses.value))
 const tools = computed(() => toolCourses(courses.value))
 
@@ -60,6 +61,7 @@ onBeforeUnmount(() => observer?.disconnect())
         :loading="loading"
         :error="!!error"
         :stats="stats"
+        :subjects="subjects"
         :tools="tools"
         @retry="retry"
       />
@@ -72,5 +74,27 @@ onBeforeUnmount(() => observer?.disconnect())
     <div class="home-reveal">
       <LearningFlow />
     </div>
+
+    <div v-if="!auth.isLoggedIn" class="home-wrap home-join">
+      还没有账号？<RouterLink to="/register">免费注册</RouterLink>，或<RouterLink to="/login"
+        >登录</RouterLink
+      >后开始学习，进度会自动保存。
+    </div>
   </div>
 </template>
+
+<style scoped>
+.home-join {
+  margin: 0 auto clamp(36px, 4.5vw, 64px);
+  text-align: center;
+  color: var(--h-ink-soft);
+  font-size: 14px;
+}
+
+.home-join a {
+  color: var(--h-brand-deep);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+</style>

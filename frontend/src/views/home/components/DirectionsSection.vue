@@ -1,11 +1,14 @@
 <script setup>
+import { computed } from 'vue'
 import Icon from '@/components/Icon.vue'
+import { extraSubjects } from '../home.js'
 
 const props = defineProps({
   loaded: Boolean,
   loading: Boolean,
   error: Boolean,
   stats: { type: Object, default: () => ({}) },
+  subjects: { type: Array, default: () => [] },
   tools: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['retry'])
@@ -64,6 +67,8 @@ const directions = [
 
 // 四张方向卡固定展示：课程目录加载前后不增删卡片，避免首屏布局跳动。
 // 数据没回来就先不显示课程数；加载失败给出重试入口，而不是静默降级。
+const known = directions.map((dir) => dir.level1)
+const extra = computed(() => extraSubjects(props.subjects, known))
 </script>
 
 <template>
@@ -131,6 +136,17 @@ const directions = [
           </ul>
         </div>
       </div>
+
+      <p v-if="extra.length" class="more-dirs">
+        <span>更多方向</span>
+        <RouterLink
+          v-for="name in extra"
+          :key="name"
+          :to="{ path: '/courses', query: { level1: name } }"
+        >
+          {{ name }}<Icon name="next" :size="14" />
+        </RouterLink>
+      </p>
     </div>
   </section>
 </template>
@@ -160,6 +176,40 @@ const directions = [
   font-weight: 700;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.more-dirs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: clamp(14px, 1.6vw, 22px);
+  font-size: 14px;
+}
+
+.more-dirs span {
+  color: var(--h-ink-soft);
+}
+
+.more-dirs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--h-line);
+  background: #fff;
+  color: var(--h-ink);
+  font-weight: 700;
+  transition:
+    border-color 0.2s,
+    transform 0.24s var(--h-ease);
+}
+
+.more-dirs a:hover {
+  border-color: var(--h-brand);
+  transform: translateY(-2px);
 }
 
 .bento {
