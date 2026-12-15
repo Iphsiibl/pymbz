@@ -1,8 +1,9 @@
 /**
  * 课程学习工作台的纯函数模型。
  *
- * 这里的规则与后端契约保持同一口径（docs/契约/API契约.md §2.22 / §2.23）：
+ * 这里的规则与后端契约保持同一口径（docs/契约/API契约.md §2.22 / §2.23，决策 D-23）：
  * - watchedPercent：完成记 100，否则按 position / duration 四舍五入；时长未知为 0；
+ * - 看完：播放位置四舍五入后 ≥80% 即视同看完，与后端落 completed_at 同尺；
  * - examReady：先取整再比较，watchedPercent >= 80 视为达到出题/考试观看门槛；
  * - 续播：服务端与本机镜像取较新的一方，只对 15 秒之后、95% 之前的位置做续播。
  *
@@ -35,6 +36,14 @@ export function computeWatchedPercent(positionSeconds, durationSeconds, complete
 
 export function isExamReady(watchedPercent) {
   return Number(watchedPercent) >= EXAM_WATCH_THRESHOLD
+}
+
+/** 看完判定与后端同尺（D-23）：四舍五入后 ≥80% 即视同看完；时长未知不算。 */
+export function isWatchCompleted(positionSeconds, durationSeconds) {
+  const total = Number(durationSeconds)
+  const position = Number(positionSeconds)
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(position)) return false
+  return Math.round((position / total) * 100) >= EXAM_WATCH_THRESHOLD
 }
 
 /** 按章节顺序分组课时，保留接口返回的原始顺序。 */
@@ -105,7 +114,7 @@ export function buildProgressMap(items = [], outlineChapters = [], localMap = {}
     const completedAt = server?.completedAt || local?.completedAt || null
     const completed =
       Boolean(server?.completed || completedAt) ||
-      (Number(lesson.durationSeconds) > 0 && positionSeconds >= Number(lesson.durationSeconds))
+      isWatchCompleted(positionSeconds, lesson.durationSeconds)
     const totalWatchSeconds = Math.max(
       Number(server?.totalWatchSeconds) || 0,
       Math.round(Number(local?.watched) || 0),
@@ -139,7 +148,7 @@ export function withLocalProgress(prev, lesson, patch, nowIso = new Date().toISO
   const totalWatchSeconds = Math.max(0, Math.round((Number(prev?.totalWatchSeconds) || 0) + delta))
   const completedAt = patch.completedAt || prev?.completedAt || null
   const duration = Number(lesson?.durationSeconds) || 0
-  const completed = Boolean(completedAt) || (duration > 0 && positionSeconds >= duration)
+  const completed = Boolean(completedAt) || isWatchCompleted(positionSeconds, duration)
   const watchedPercent = computeWatchedPercent(positionSeconds, duration, completed)
   return {
     videoId: lesson?.videoId || prev?.videoId || '',

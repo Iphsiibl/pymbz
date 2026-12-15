@@ -92,6 +92,42 @@ export async function reportVideoProgress(videoId, payload) {
 }
 
 /**
+ * 读取一节小节的笔记（契约 §2.26，决策 D-24）。登录即可，不查购课 / VIP。
+ * 从未写过 → `contentMd` 为 null（前端渲染空编辑器）。
+ * @param {string} videoId
+ * @returns {Promise<{videoId: string, chapterId: string|null, contentMd: string|null, updatedAt: string|null}>}
+ */
+export async function fetchLessonNote(videoId) {
+  return http.get(`/me/videos/${encodeURIComponent(videoId)}/note`, {
+    headers: authHeaders(),
+  })
+}
+
+/**
+ * 保存一节小节的笔记（契约 §2.27，决策 D-24）。**每一小节一条**（upsert）；
+ * `contentMd` 为 Markdown 源文本（Tiptap 双向转换），空串表示清空。
+ * @param {string} videoId
+ * @param {string} contentMd
+ * @returns {Promise<{videoId: string, chapterId: string|null, contentMd: string|null, updatedAt: string|null}>}
+ */
+export async function saveLessonNote(videoId, contentMd) {
+  return http.put(
+    `/me/videos/${encodeURIComponent(videoId)}/note`,
+    { contentMd },
+    { headers: authHeaders() },
+  )
+}
+
+/**
+ * 我的全部笔记（契约 §2.28，个人中心「我的笔记」，决策 D-24）。
+ * 登录即可——VIP 到期或退课后仍可查看与导出；按更新时间倒序。
+ * @returns {Promise<{items: Array<{videoId: string, videoTitle: string, chapterId: string, chapterTitle: string, courseId: string, courseTitle: string, contentMd: string, updatedAt: string|null}>, total: number}>}
+ */
+export async function fetchMyNotes() {
+  return http.get('/me/notes', { headers: authHeaders() })
+}
+
+/**
  * 个人中心：账号信息 + 本地学习事实。
  * 手机号 / 班级 / 学校学号 / VIP 等本地没有数据源时为 null，前端显示「未绑定 / 未填写」。
  * @returns {Promise<Object>}

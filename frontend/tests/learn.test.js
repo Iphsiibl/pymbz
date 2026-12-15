@@ -156,7 +156,9 @@ test('课程学习：进度合并优先较新的服务端记录，并保留完�
   const map = buildProgressMap(items, outline, local)
   assert.equal(map.v1.positionSeconds, 80)
   assert.equal(map.v1.totalWatchSeconds, 300)
-  assert.equal(map.v1.watchedPercent, 80)
+  // 80% 已达看完门槛（D-23）：completed 翻真，百分比随之记 100
+  assert.equal(map.v1.completed, true)
+  assert.equal(map.v1.watchedPercent, 100)
   assert.equal(map.v1.examReady, true)
   assert.equal(map.v2.positionSeconds, 100)
   assert.equal(map.v2.completed, true)
@@ -166,7 +168,7 @@ test('课程学习：进度合并优先较新的服务端记录，并保留完�
   assert.equal(map.v3.completed, false)
 })
 
-test('课程学习：本地进度更新累加观看时长并在到达总时长时完成', () => {
+test('课程学习：本地进度更新累加观看时长并在达到看完门槛（80%）时完成', () => {
   const lesson = { videoId: 'v1', durationSeconds: 100 }
   const prev = {
     videoId: 'v1',
@@ -186,6 +188,15 @@ test('课程学习：本地进度更新累加观看时长并在到达总时长�
   assert.equal(patched.watchedPercent, 100)
   assert.equal(patched.examReady, true)
   assert.equal(patched.completedAt, null)
+
+  // 看完门槛 80%（D-23）：80% 即完成，79% 未完成
+  const atThreshold = withLocalProgress(prev, lesson, { positionSeconds: 80, watchedDeltaSeconds: 20 })
+  assert.equal(atThreshold.completed, true)
+  assert.equal(atThreshold.watchedPercent, 100)
+  assert.equal(atThreshold.completedAt, null) // 本机镜像不造完成时间，等服务端回填
+  const below = withLocalProgress(prev, lesson, { positionSeconds: 79, watchedDeltaSeconds: 19 })
+  assert.equal(below.completed, false)
+  assert.equal(below.watchedPercent, 79)
 
   const completed = withLocalProgress(prev, lesson, {
     positionSeconds: 40,
