@@ -13,7 +13,11 @@ export default defineConfig({
     },
   },
   server: {
+    // 固定绑 IPv4 回环：部分 Windows + 新版 Node 下 vite 默认只绑 [::1]，
+    // 浏览器走 127.0.0.1 会被拒（ERR_CONNECTION_REFUSED）
+    host: '127.0.0.1',
     port: 5173,
+    strictPort: true,
     // 开发期把 /api 代理到本地后端，避免跨域
     proxy: {
       '/api': {
