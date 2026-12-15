@@ -1,8 +1,18 @@
 <script setup>
-import { nextTick, ref, watch } from 'vue'
-import { askTeaching, sourcePdfUrl } from '@/api/teaching'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+
+import TeachingSourceSheet from '@/components/TeachingSourceSheet.vue'
+import { askTeaching } from '@/api/teaching'
+import { useTeachingChat } from '@/composables/useTeachingChat'
 import { useSessionStore } from '@/stores/session'
-import { dedupeSources, renderMarkdown } from '../markdown'
+import assistantAvatar from '@/views/chat/ta-avatar.jpg'
+import {
+  buildLessonContext,
+  buildLessonQuestion,
+  excerptSnippet,
+  renderMarkdown,
+  sourceLabel,
+} from '@/utils/teaching'
 import LearnIcon from './LearnIcon.vue'
 
 const props = defineProps({
@@ -21,129 +31,160 @@ const QUICK_PROMPTS = [
 ]
 
 const session = useSessionStore()
-const conversationId = ref(session.newConversationId('teaching'))
-const messages = ref([])
-const loading = ref(false)
-const errorText = ref('')
-const failedQuestion = ref('')
+const contextText = computed(() =>
+  buildLessonContext({
+    courseTitle: props.courseTitle,
+    chapterTitle: props.chapterTitle,
+    lessonTitle: props.lessonTitle,
+    lessonSummary: props.lessonSummary,
+  }),
+)
+const chat = useTeachingChat({
+  session,
+  ask: askTeaching,
+  withHistory: false,
+  buildQuestion: (question) => buildLessonQuestion(question, contextText.value),
+})
+const { messages, loading, errorText, failedQuestion, send, retry, reset, dispose } = chat
+
 const input = ref('')
+const textareaRef = ref(null)
 const listRef = ref(null)
-let requestSeq = 0
+const stickToBottom = ref(true)
+const showJump = ref(false)
+const copiedId = ref('')
+let copyTimer = null
+const sourceSheetOpen = ref(false)
+const activeSource = ref(null)
 
-function scrollToBottom() {
-  nextTick(() => {
-    if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
-  })
+function updateScrollState() {
+  const el = listRef.value
+  if (!el) return
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+  stickToBottom.value = distance < 64
+  showJump.value = distance > 120 && messages.value.length > 0
 }
 
-function contextText() {
-  const parts = []
-  if (props.courseTitle) parts.push(`课程《${props.courseTitle}》`)
-  if (props.chapterTitle) parts.push(`章节《${props.chapterTitle}》`)
-  if (props.lessonTitle) parts.push(`课时《${props.lessonTitle}》`)
-  const where = parts.length ? `我正在学习${parts.join('、')}。` : ''
-  const summary = props.lessonSummary ? `本课时简介：${props.lessonSummary} ` : ''
-  return `${where}${summary}`
+function scrollToBottom(behavior = 'auto') {
+  const el = listRef.value
+  if (!el) return
+  el.scrollTo?.({ top: el.scrollHeight, behavior })
+  stickToBottom.value = true
+  showJump.value = false
 }
 
-async function send(text, clearInput = false) {
+function autoResize() {
+  const el = textareaRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight || 44, 120)}px`
+}
+
+function sendText(text) {
   const question = String(text ?? '').trim()
   if (!question || loading.value) return
-  if (clearInput) input.value = ''
-  errorText.value = ''
-  failedQuestion.value = ''
-  const seq = ++requestSeq
-  messages.value.push({ role: 'user', content: question, sources: [] })
-  loading.value = true
-  scrollToBottom()
-  try {
-    const data = await askTeaching({
-      conversationId: conversationId.value,
-      ...(session.studentId ? { studentId: session.studentId } : {}),
-      question: `${contextText()}我的问题是：${question}`,
-    })
-    if (seq !== requestSeq) return
-    if (data?.conversationId) conversationId.value = data.conversationId
-    messages.value.push({
-      role: 'assistant',
-      content: data?.answer || '（无回答）',
-      sources: dedupeSources(data?.sources || []),
-      hasEvidence: data?.hasEvidence,
-    })
-  } catch (error) {
-    if (seq !== requestSeq) return
-    errorText.value = error?.message || '答疑服务暂时不可用，请稍后重试'
-    failedQuestion.value = question
-  } finally {
-    if (seq === requestSeq) {
-      loading.value = false
-      scrollToBottom()
-    }
-  }
+  stickToBottom.value = true
+  return send(question)
 }
 
 function submit() {
-  send(input.value, true)
+  const question = input.value.trim()
+  if (!question || loading.value) return
+  input.value = ''
+  nextTick(autoResize)
+  sendText(question)
 }
 
 function onEnter(event) {
-  if (event.isComposing) return
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.shiftKey) return
+  if (loading.value) return
   event.preventDefault()
   submit()
 }
 
-function retry() {
-  const question = failedQuestion.value
-  if (!question || loading.value) return
-  const last = messages.value[messages.value.length - 1]
-  if (last?.role === 'user' && last.content === question) messages.value.pop()
-  errorText.value = ''
-  failedQuestion.value = ''
-  send(question)
+function startNew() {
+  reset()
+  input.value = ''
+  stickToBottom.value = true
+  showJump.value = false
+  sourceSheetOpen.value = false
+  activeSource.value = null
+  nextTick(() => {
+    autoResize()
+    if (listRef.value) listRef.value.scrollTop = 0
+  })
 }
 
-function reset() {
-  requestSeq += 1
-  messages.value = []
-  loading.value = false
-  errorText.value = ''
-  failedQuestion.value = ''
-  input.value = ''
-  conversationId.value = session.newConversationId('teaching')
+async function copyMessage(message) {
+  try {
+    if (!navigator.clipboard?.writeText) return
+    await navigator.clipboard.writeText(message.content || '')
+    copiedId.value = message.id
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      copiedId.value = ''
+      copyTimer = null
+    }, 1600)
+  } catch {
+    /* 剪贴板不可用时保持静默 */
+  }
 }
 
 function openSource(source) {
-  const docId = source?.docTitle || source?.chapterId || ''
-  if (!docId) return
-  window.open(sourcePdfUrl(docId, source?.anchor || ''), '_blank', 'noopener,noreferrer')
+  activeSource.value = source
+  sourceSheetOpen.value = true
 }
 
-function sourceLabel(source) {
-  const name = source?.docTitle || source?.chapterTitle || '课件'
-  return source?.anchor ? `${name} · ${source.anchor}` : name
+function closeSourceSheet() {
+  sourceSheetOpen.value = false
 }
 
+watch(input, () => nextTick(autoResize))
 watch(
   () => props.lessonId,
-  () => reset(),
+  () => {
+    startNew()
+    nextTick(autoResize)
+  },
 )
 watch(
-  () => [messages.value.length, loading.value],
-  () => scrollToBottom(),
+  () => messages.value.length,
+  async () => {
+    await nextTick()
+    const last = messages.value[messages.value.length - 1]
+    if (last?.role === 'user' || stickToBottom.value) scrollToBottom()
+    else updateScrollState()
+  },
 )
+watch(loading, (value) => {
+  if (value && stickToBottom.value) nextTick(() => scrollToBottom())
+})
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+  dispose()
+})
 </script>
 
 <template>
   <div class="copilot">
     <div class="copilot-head">
       <div class="copilot-identity">
-        <span class="copilot-avatar" aria-hidden="true"><LearnIcon name="sparkle" :size="18" /></span>
+        <img :src="assistantAvatar" alt="" class="copilot-avatar" aria-hidden="true" />
         <div>
           <h3 class="aux-title">AI 助教</h3>
-          <p class="aux-sub">基于课程课件知识库回答，不读取播放画面与字幕，也无法判断你看到的具体时间点。</p>
+          <p class="aux-sub">
+            基于课程课件知识库回答，不读取播放画面与字幕，也无法判断你看到的具体时间点。
+          </p>
         </div>
       </div>
-      <button v-if="messages.length" type="button" class="lp-btn lp-btn--ghost lp-btn--sm" @click="reset">
+      <button
+        v-if="messages.length"
+        type="button"
+        class="lp-btn lp-btn--ghost lp-btn--sm"
+        @click="startNew"
+      >
         <LearnIcon name="refresh" :size="14" />新对话
       </button>
     </div>
@@ -158,52 +199,92 @@ watch(
           :key="question"
           type="button"
           class="copilot-prompt"
-          @click="send(question)"
+          @click="sendText(question)"
         >
           <LearnIcon name="sparkle" :size="14" />{{ question }}
         </button>
       </div>
     </div>
 
-    <div
-      v-if="messages.length || loading"
-      ref="listRef"
-      class="copilot-messages"
-      aria-live="polite"
-      aria-label="AI 助教对话记录"
-    >
-      <div v-for="(message, index) in messages" :key="index" class="copilot-msg" :class="message.role">
+    <div v-if="messages.length || loading" class="copilot-thread">
+      <div
+        ref="listRef"
+        class="copilot-messages"
+        role="log"
+        aria-label="AI 助教对话记录"
+        @scroll.passive="updateScrollState"
+      >
         <div
-          v-if="message.role === 'assistant'"
-          class="copilot-bubble is-md"
-          v-html="renderMarkdown(message.content)"
-        ></div>
-        <div v-else class="copilot-bubble">{{ message.content }}</div>
-        <div v-if="message.role === 'assistant' && message.sources?.length" class="copilot-sources">
-          <span class="copilot-sources__label">课件依据</span>
-          <button
-            v-for="(source, sourceIndex) in message.sources"
-            :key="sourceIndex"
-            type="button"
-            class="copilot-source"
-            :title="source.excerpt || '打开课件原文'"
-            @click="openSource(source)"
-          >
-            <LearnIcon name="link" :size="13" />{{ sourceLabel(source) }}
-          </button>
-        </div>
-        <p
-          v-else-if="message.role === 'assistant' && message.hasEvidence === false"
-          class="copilot-nosource"
+          v-for="message in messages"
+          :key="message.id"
+          class="copilot-msg"
+          :class="message.role"
         >
-          课件中未找到直接依据，回答仅供参考，请以课程内容为准。
-        </p>
-      </div>
+          <div class="copilot-msg-head">
+            <span>{{ message.role === 'assistant' ? 'AI 助教' : '我' }}</span>
+            <button
+              v-if="message.role === 'assistant'"
+              type="button"
+              class="copilot-copy"
+              :aria-label="copiedId === message.id ? '已复制回答' : '复制回答'"
+              @click="copyMessage(message)"
+            >
+              {{ copiedId === message.id ? '已复制' : '复制' }}
+            </button>
+          </div>
+          <div
+            v-if="message.role === 'assistant'"
+            class="copilot-bubble is-md"
+            v-html="renderMarkdown(message.content)"
+          ></div>
+          <div v-else class="copilot-bubble">{{ message.content }}</div>
 
-      <div v-if="loading" class="copilot-thinking" role="status">
-        <span class="copilot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-        正在查阅课件并组织回答…
+          <div
+            v-if="message.role === 'assistant' && message.sources?.length"
+            class="copilot-sources"
+          >
+            <p class="copilot-sources__label">
+              <LearnIcon name="book" :size="14" />
+              课件依据
+              <span>{{ message.sources.length }}</span>
+            </p>
+            <button
+              v-for="(source, sourceIndex) in message.sources"
+              :key="`${message.id}-${sourceIndex}`"
+              type="button"
+              class="copilot-source"
+              :title="source.excerpt || '查看课件来源'"
+              @click="openSource(source)"
+            >
+              <span class="copilot-source-index">{{ sourceIndex + 1 }}</span>
+              <span class="copilot-source-body">
+                <strong>{{ sourceLabel(source) }}</strong>
+                <small v-if="source.excerpt">{{ excerptSnippet(source.excerpt, 80) }}</small>
+              </span>
+              <LearnIcon name="next" :size="13" />
+            </button>
+          </div>
+          <p
+            v-else-if="message.role === 'assistant' && message.hasEvidence === false"
+            class="copilot-nosource"
+          >
+            课件中未找到直接依据，回答仅供参考，请以课程内容为准。
+          </p>
+        </div>
+
+        <div v-if="loading" class="copilot-thinking" role="status" aria-live="polite">
+          <span class="copilot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          正在查阅课件并组织回答…
+        </div>
       </div>
+      <button
+        v-if="showJump"
+        type="button"
+        class="copilot-jump"
+        @click="scrollToBottom('smooth')"
+      >
+        回到最新
+      </button>
     </div>
 
     <div v-if="messages.length" class="copilot-quickbar" aria-label="快捷提问">
@@ -213,7 +294,7 @@ watch(
         type="button"
         class="copilot-quick"
         :disabled="loading"
-        @click="send(question)"
+        @click="sendText(question)"
       >
         {{ question }}
       </button>
@@ -221,19 +302,35 @@ watch(
 
     <div v-if="errorText" class="copilot-error" role="alert">
       <span>{{ errorText }}</span>
-      <button type="button" class="lp-btn lp-btn--ghost lp-btn--sm" @click="retry">重试</button>
+      <button
+        v-if="failedQuestion"
+        type="button"
+        class="lp-btn lp-btn--ghost lp-btn--sm"
+        :disabled="loading"
+        @click="retry"
+      >
+        重试
+      </button>
     </div>
 
     <form class="copilot-input" @submit.prevent="submit">
+      <label for="learn-copilot-input" class="copilot-sr-only">向 AI 助教提问</label>
       <textarea
+        id="learn-copilot-input"
+        ref="textareaRef"
         v-model="input"
         rows="2"
         maxlength="500"
-        :disabled="loading"
-        :placeholder="lessonTitle ? `就《${lessonTitle}》提问…` : '输入你的问题…'"
+        :placeholder="
+          loading
+            ? '正在生成回答，可先输入下一个问题…'
+            : lessonTitle
+              ? `就《${lessonTitle}》提问…`
+              : '输入你的问题…'
+        "
         aria-label="向 AI 助教提问"
         @keydown.enter.exact="onEnter"
-      />
+      ></textarea>
       <button
         type="submit"
         class="copilot-send"
@@ -243,6 +340,211 @@ watch(
         <LearnIcon name="send" :size="18" />
       </button>
     </form>
-    <p class="copilot-foot">回答由 AI 基于课程课件与本节学习上下文生成，仅供学习参考；请以课件原文为准。</p>
+    <p class="copilot-foot">
+      回答由 AI 基于课程课件与本节学习上下文生成，仅供学习参考；请以课件原文为准。
+    </p>
+
+    <TeachingSourceSheet
+      :open="sourceSheetOpen"
+      :source="activeSource"
+      @close="closeSourceSheet"
+    />
   </div>
 </template>
+
+<style scoped>
+.copilot-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.copilot-thread {
+  position: relative;
+}
+.copilot-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--lp-muted, #606779);
+}
+.copilot-msg.user .copilot-msg-head {
+  justify-content: flex-end;
+}
+.copilot-copy {
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lp-muted, #606779);
+  font-size: 11px;
+  line-height: 1.5;
+  transition: background 0.16s, color 0.16s;
+}
+.copilot-copy:hover {
+  background: #f1f2f5;
+  color: var(--lp-ink, #1c202c);
+}
+.copilot-bubble.is-md :deep(h4),
+.copilot-bubble.is-md :deep(.md-heading) {
+  margin: 10px 0 4px;
+  font-size: 13.5px;
+  font-weight: 750;
+  line-height: 1.5;
+  color: var(--lp-ink, #1c202c);
+}
+.copilot-bubble.is-md :deep(h4:first-child) {
+  margin-top: 0;
+}
+.copilot-bubble.is-md :deep(p) {
+  margin: 0 0 8px;
+}
+.copilot-bubble.is-md :deep(p:last-child) {
+  margin-bottom: 0;
+}
+.copilot-bubble.is-md :deep(ul),
+.copilot-bubble.is-md :deep(ol) {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+.copilot-bubble.is-md :deep(li) {
+  margin: 2px 0;
+}
+.copilot-bubble.is-md :deep(strong) {
+  font-weight: 700;
+  color: var(--lp-ink, #1c202c);
+}
+.copilot-bubble.is-md :deep(code) {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #eef0f4;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+}
+.copilot-bubble.is-md :deep(pre) {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  overflow-x: auto;
+  white-space: pre;
+}
+.copilot-bubble.is-md :deep(pre code) {
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+}
+
+.copilot-sources {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 100%;
+}
+.copilot-sources__label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--lp-muted, #606779);
+}
+.copilot-sources__label span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f0f2f5;
+  color: #6f7686;
+  font-size: 10px;
+  font-weight: 600;
+}
+.copilot-source {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--lp-border, #e7e9ef);
+  border-radius: 9px;
+  background: #fbfcfd;
+  color: var(--lp-text, #303543);
+  text-align: left;
+  transition: background 0.16s, border-color 0.16s;
+}
+.copilot-source:hover {
+  border-color: #ffc6a3;
+  background: #fffaf6;
+}
+.copilot-source-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border-radius: 5px;
+  background: var(--lp-brand-soft, #fff0e6);
+  color: var(--lp-brand-hover, #c34109);
+  font-size: 10px;
+  font-weight: 700;
+}
+.copilot-source-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.copilot-source-body strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.copilot-source-body small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--lp-muted, #606779);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.copilot-source > :deep(svg) {
+  flex: none;
+  margin-top: 2px;
+  color: #a5abb7;
+}
+.copilot-jump {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--lp-border, #e7e9ef);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #5f6677;
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: 0 4px 12px rgba(27, 34, 52, 0.1);
+}
+.copilot-jump:hover {
+  color: var(--lp-brand-hover, #c34109);
+  border-color: #ffc6a3;
+}
+</style>

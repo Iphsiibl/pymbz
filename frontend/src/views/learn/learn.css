@@ -948,11 +948,11 @@ body.notes-fullscreen-open {
   height: 34px;
   border-radius: 10px;
   flex: none;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(135deg, #fff1e6, #ffe4d1);
-  color: var(--lp-brand-hover);
+  display: block;
+  object-fit: cover;
+  background: #fff;
   border: 1px solid #ffd9bf;
+  box-shadow: 0 3px 8px rgba(27, 34, 52, 0.12);
 }
 .copilot-empty {
   border: 1px dashed var(--lp-border-strong);

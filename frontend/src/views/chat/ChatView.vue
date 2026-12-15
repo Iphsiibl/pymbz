@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
 import SalesAdmin from './SalesAdmin.vue'
@@ -13,23 +13,18 @@ import TeachingChat from './teaching.vue'
  */
 const route = useRoute()
 const isAdmin = computed(() => route.query.admin === '1')
-const activeTab = ref('teaching')
 </script>
 
 <template>
   <div class="chat-view" :class="{ 'chat-view--wide': isAdmin }">
     <SalesAdmin v-if="isAdmin" />
-    <el-tabs v-else v-model="activeTab">
-      <el-tab-pane label="课后答疑（助教）" name="teaching">
-        <TeachingChat v-if="activeTab === 'teaching'" />
-      </el-tab-pane>
-    </el-tabs>
+    <TeachingChat v-else />
   </div>
 </template>
 
 <style scoped>
 .chat-view {
-  max-width: 900px;
+  max-width: 1280px;
   margin: 0 auto;
 }
 .chat-view--wide {

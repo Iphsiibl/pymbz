@@ -8,13 +8,20 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from sqlalchemy.orm import Session
+
+from shared.infrastructure.db.models import Chapter, Video
+from shared.infrastructure.db.session import get_session
 from shared.infrastructure.web.response import ok
 
 from contexts.teaching_assistant.application.ask_service import AskService
 from contexts.teaching_assistant.infrastructure.document_store import (
+    extract_paragraph,
     locate_pdf_page,
     read_markdown,
     resolve_pdf,
+    resolve_markdown,
+    safe_doc_id,
 )
 from contexts.teaching_assistant.infrastructure.repositories import SqlConversationRepository
 from contexts.teaching_assistant.interface.dependencies import (
@@ -28,6 +35,7 @@ from contexts.teaching_assistant.interface.schemas import (
     ConversationListSchema,
     ConversationMessageSchema,
     ConversationSummarySchema,
+    SourceLocationSchema,
 )
 
 router = APIRouter(tags=["teaching"])
@@ -77,8 +85,56 @@ def get_conversation_messages(
     return ok(payload.model_dump())
 
 
+def _read_source_text(doc_id: str, session: Session) -> str | None:
+    """先读 data/clean 文件，再回退到 DB 中 chapter/video 的 content_md。"""
+    text = read_markdown(doc_id)
+    if text is not None:
+        return text
+    video = session.get(Video, doc_id)
+    if video is not None and video.content_md:
+        return video.content_md
+    chapter = session.get(Chapter, doc_id)
+    if chapter is not None and chapter.content_md:
+        return chapter.content_md
+    return None
+
+
+@router.get("/sources/{doc_id}/locate")
+def locate_source(
+    doc_id: str,
+    anchor: str = "",
+    excerpt: str = "",
+    session: Session = Depends(get_session),
+) -> dict:
+    """返回来源对应的原文段落、段内位置与原始 PDF 页码。"""
+    try:
+        safe_id = safe_doc_id(doc_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    content = _read_source_text(safe_id, session)
+    pdf_available = resolve_pdf(safe_id) is not None
+    page = (
+        locate_pdf_page(safe_id, anchor, excerpt)
+        if pdf_available
+        else None
+    )
+    paragraph, paragraph_index, paragraph_total = extract_paragraph(
+        content, anchor, excerpt
+    )
+    payload = SourceLocationSchema(
+        docId=safe_id,
+        pdfAvailable=pdf_available,
+        markdownAvailable=resolve_markdown(safe_id) is not None,
+        page=page,
+        paragraph=paragraph or "",
+        paragraphIndex=paragraph_index,
+        paragraphTotal=paragraph_total,
+    )
+    return ok(payload.model_dump())
+
+
 @router.get("/sources/{doc_id}/pdf")
-def get_source_pdf(doc_id: str, anchor: str = ""):
+def get_source_pdf(doc_id: str, anchor: str = "", excerpt: str = ""):
     """打开 sources 对应的原始课件 PDF；带 anchor 时跳到证据所在页。"""
     try:
         path = resolve_pdf(doc_id)
@@ -87,9 +143,13 @@ def get_source_pdf(doc_id: str, anchor: str = ""):
     if path is None:
         raise HTTPException(status_code=404, detail="未找到对应的原始课件 PDF")
 
-    if anchor:
+    if anchor or excerpt:
         try:
-            page = locate_pdf_page(doc_id, anchor)
+            page = (
+                locate_pdf_page(doc_id, anchor, excerpt)
+                if excerpt
+                else locate_pdf_page(doc_id, anchor)
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if page:

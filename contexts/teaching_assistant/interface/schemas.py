@@ -40,6 +40,18 @@ class SourceSchema(BaseModel):
     docTitle: str = ""  # 文献/课件名称，前端参考课件列表展示用
 
 
+class SourceLocationSchema(BaseModel):
+    """课件溯源定位结果：原文段落与原始 PDF 页码。"""
+
+    docId: str = ""
+    pdfAvailable: bool = False
+    markdownAvailable: bool = False
+    page: int | None = None
+    paragraph: str = ""
+    paragraphIndex: int | None = None
+    paragraphTotal: int = 0
+
+
 class ConversationSummarySchema(BaseModel):
     conversationId: str
     title: str
