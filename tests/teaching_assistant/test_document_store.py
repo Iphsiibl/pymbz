@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from contexts.teaching_assistant.infrastructure import document_store
 from contexts.teaching_assistant.interface import routes
 from contexts.teaching_assistant.interface.routes import (
+    locate_source,
     get_source_markdown,
     get_source_pdf,
 )
@@ -94,6 +95,87 @@ def test_locate_pdf_page_by_anchor(courseware):
     assert document_store.locate_pdf_page(_DOC, "nonexistent heading xyz") is None
 
 
+def test_locate_pdf_page_prefers_excerpt_over_anchor(courseware):
+    assert document_store.locate_pdf_page(
+        _DOC, "Chapter 1 Milvus Quick Start", "Chapter 2 Summary Overview"
+    ) == 2
+
+
+def test_extract_paragraph_matches_excerpt_and_anchor_fallback():
+    content = "# 第 1 章\n\n章节级课件内容（助教 RAG 数据源）。"
+    paragraph, index, total = document_store.extract_paragraph(
+        content, "# 第 1 章", "第 1 章 章节级课件内容（助教 RAG 数据源）。"
+    )
+    assert paragraph == "章节级课件内容（助教 RAG 数据源）。"
+    assert index == 1
+    assert total == 1
+
+    multi = "# 标题\n\n第一段正文，包含足够长的内容用于匹配。\n\n第二段正文，作为兄弟段落。"
+    paragraph, index, total = document_store.extract_paragraph(
+        multi, "# 标题", "第二段正文，作为兄弟段落。"
+    )
+    assert paragraph == "第二段正文，作为兄弟段落。"
+    assert index == 2
+    assert total == 2
+    assert document_store.extract_paragraph(None, "# 标题", "x") == (None, None, 0)
+    assert document_store.extract_paragraph(
+        "# 标题\n\n第一段正文。", "# 不存在的标题", "也找不到的摘录"
+    ) == (None, None, 0)
+
+
+def test_normalize_handles_fullwidth_and_pdf_extraction_noise():
+    assert document_store._normalize("控制论：感觉\uFFFD 太危险") == document_store._normalize(
+        "控制论:感觉太危险"
+    )
+
+
+def test_locate_source_file_returns_paragraph_and_flags(courseware):
+    class FakeSession:
+        def get(self, model, key):
+            return None
+
+    payload = locate_source(
+        _DOC,
+        anchor="## Milvus 快速入门",
+        excerpt="Milvus 是开源向量数据库。",
+        session=FakeSession(),
+    )
+    data = payload["data"]
+    assert data["docId"] == _DOC
+    assert data["pdfAvailable"] is True
+    assert data["markdownAvailable"] is True
+    assert data["paragraph"] == "Milvus 是开源向量数据库。"
+    assert data["paragraphIndex"] == 1
+    assert data["paragraphTotal"] == 1
+
+
+def test_locate_source_db_text_without_pdf(monkeypatch):
+    class Row:
+        content_md = "# 标题\n\n正文段落一。\n\n正文段落二。"
+
+    class FakeSession:
+        def get(self, model, key):
+            return Row() if key == "vid_01" else None
+
+    monkeypatch.setattr(routes, "read_markdown", lambda doc_id: None)
+    monkeypatch.setattr(routes, "resolve_pdf", lambda doc_id: None)
+    monkeypatch.setattr(routes, "resolve_markdown", lambda doc_id: None)
+    payload = locate_source(
+        "vid_01",
+        anchor="# 标题",
+        excerpt="正文段落二。",
+        session=FakeSession(),
+    )
+    data = payload["data"]
+    assert data["docId"] == "vid_01"
+    assert data["pdfAvailable"] is False
+    assert data["markdownAvailable"] is False
+    assert data["page"] is None
+    assert data["paragraph"] == "正文段落二。"
+    assert data["paragraphIndex"] == 2
+    assert data["paragraphTotal"] == 2
+
+
 def test_get_source_pdf_redirects_to_evidence_page(courseware, monkeypatch):
     monkeypatch.setattr(routes, "locate_pdf_page", lambda doc_id, anchor: 7)
     response = get_source_pdf(_DOC, anchor="## 任意标题")
@@ -101,6 +183,13 @@ def test_get_source_pdf_redirects_to_evidence_page(courseware, monkeypatch):
     assert response.status_code == 302
     assert response.headers["location"].endswith("#page=7")
     assert "anchor=" not in response.headers["location"]
+
+
+def test_get_source_pdf_redirects_by_excerpt_page(courseware, monkeypatch):
+    monkeypatch.setattr(routes, "locate_pdf_page", lambda doc_id, anchor, excerpt: 2)
+    response = get_source_pdf(_DOC, anchor="## 任意标题", excerpt="第二页正文")
+    assert isinstance(response, RedirectResponse)
+    assert response.headers["location"].endswith("#page=2")
 
 
 def test_get_source_markdown_returns_text(courseware):

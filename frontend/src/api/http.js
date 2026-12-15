@@ -49,6 +49,18 @@ http.interceptors.response.use(
     return body
   },
   (error) => {
+    // 页面切换、重试或重置会话时可能主动取消在途请求，不属于业务错误，不弹全局提示。
+    if (
+      error?.code === 'ERR_CANCELED' ||
+      error?.name === 'CanceledError' ||
+      error?.name === 'AbortError'
+    ) {
+      const canceled = new Error('请求已取消')
+      canceled.name = 'CanceledError'
+      canceled.code = 'ERR_CANCELED'
+      canceled.isCanceled = true
+      return Promise.reject(canceled)
+    }
     const body = error.response?.data
     const message = body?.message || error.message || '网络异常'
     const wrapped = new Error(message)
