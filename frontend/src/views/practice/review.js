@@ -31,3 +31,59 @@ export function answerText(question, value) {
   }
   return answer.join('\n')
 }
+
+/** 试卷详情 → Markdown（练习 / 考试历史回顾导出用），与 PaperReview 的展示字段一一对应。 */
+export function paperToMarkdown(paper, record) {
+  if (!paper) return ''
+  const typeLabel = paper.sessionType === 'chapter_exam' ? '章节考试' : '自主练习'
+  const title = paper.courseTitle || record?.courseTitle || '未命名课程'
+  const lines = [`# ${title} · ${typeLabel}回顾`, '', `- 提交时间：${submittedTime(paper.submittedAt)}`]
+  lines.push(`- 得分：${paper.totalScore ?? '—'} / ${paper.fullScore ?? '—'} 分`)
+  lines.push(`- 答对：${paper.correctCount ?? '—'} / ${paper.questionCount ?? '—'} 题`)
+
+  ;(paper.questions || []).forEach((question, index) => {
+    const mine = answerText(question, question.myAnswer)
+    const reference = answerText(question, question.referenceAnswer)
+    const verdict =
+      question.isCorrect == null ? (mine ? '待批改' : '未作答') : question.isCorrect ? '正确' : '错误'
+    const score = question.score != null && question.isCorrect != null ? `，${question.score} 分` : ''
+    lines.push('', '---', '', `## 第 ${index + 1} 题 · ${typeNames[question.type] || question.type}（${verdict}${score}）`, '')
+    if (question.scenario) {
+      lines.push(`> 场景：${question.scenario}`, '')
+    }
+    lines.push(`**题干：** ${question.stem}`)
+    if (question.code) {
+      lines.push('', '```', question.code, '```')
+    }
+    if (question.options?.length) {
+      lines.push('')
+      question.options.forEach((option) => lines.push(`- **${option.label}.** ${option.text}`))
+    }
+    lines.push('', `**我的作答：** ${mine || '未作答'}`)
+    if (reference) lines.push(`**参考答案：** ${reference}`)
+    if (question.feedback && question.feedback !== question.explanation) {
+      lines.push(`**批改反馈：** ${question.feedback}`)
+    }
+    if (question.explanation) lines.push(`**解析：** ${question.explanation}`)
+  })
+  return `${lines.join('\n')}\n`
+}
+
+export function downloadText(filename, text) {
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+/** 把当前试卷导出为 Markdown 文件（文件名：类型回顾-课程-日期.md）。 */
+export function exportPaperMarkdown(paper, record) {
+  if (!paper) return
+  const typeLabel = paper.sessionType === 'chapter_exam' ? '考试' : '练习'
+  const date = (paper.submittedAt || '').slice(0, 10)
+  const safeName = (paper.courseTitle || record?.courseTitle || '试卷').replace(/[\\/:*?"<>|]/g, '_')
+  downloadText(`${typeLabel}回顾-${safeName}-${date}.md`, paperToMarkdown(paper, record))
+}

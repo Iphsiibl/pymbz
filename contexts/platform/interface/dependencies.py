@@ -12,6 +12,7 @@ from contexts.platform.application.service import (
     CancelPurchaseUseCase,
     GetCourseUseCase,
     GetHomeCatalogUseCase,
+    GetLessonNoteUseCase,
     GetMyProfileUseCase,
     GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
@@ -20,8 +21,10 @@ from contexts.platform.application.service import (
     ListDemoAccountsUseCase,
     ListKnowledgePointsUseCase,
     ListMyCoursesUseCase,
+    ListMyNotesUseCase,
     ListPracticeRecordsUseCase,
     PurchaseCourseUseCase,
+    SaveLessonNoteUseCase,
     SaveVideoProgressUseCase,
     StudentLoginUseCase,
     StudentRegisterUseCase,
@@ -163,12 +166,31 @@ def get_save_video_progress_use_case(
     return SaveVideoProgressUseCase(learning=learning, purchases=purchases)
 
 
+def get_get_lesson_note_use_case(
+    learning: LearningRepositoryPort = Depends(get_learning),
+) -> GetLessonNoteUseCase:
+    return GetLessonNoteUseCase(learning=learning)
+
+
+def get_save_lesson_note_use_case(
+    learning: LearningRepositoryPort = Depends(get_learning),
+) -> SaveLessonNoteUseCase:
+    return SaveLessonNoteUseCase(learning=learning)
+
+
+def get_list_my_notes_use_case(
+    learning: LearningRepositoryPort = Depends(get_learning),
+) -> ListMyNotesUseCase:
+    return ListMyNotesUseCase(learning=learning)
+
+
 __all__ = [
     "get_accounts",
     "get_cancel_purchase_use_case",
     "get_catalog",
     "get_course_use_case",
     "get_demo_accounts_use_case",
+    "get_get_lesson_note_use_case",
     "get_get_my_profile_use_case",
     "get_home_catalog_use_case",
     "get_learning",
@@ -177,12 +199,14 @@ __all__ = [
     "get_list_courses_use_case",
     "get_list_knowledge_points_use_case",
     "get_list_my_courses_use_case",
+    "get_list_my_notes_use_case",
     "get_list_practice_records_use_case",
     "get_login_use_case",
     "get_purchase_course_use_case",
     "get_purchase_status_use_case",
     "get_purchases",
     "get_register_use_case",
+    "get_save_lesson_note_use_case",
     "get_save_video_progress_use_case",
     "get_tokens",
 ]

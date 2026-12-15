@@ -83,6 +83,9 @@
 | 18 | POST | `/api/v1/me/videos/{videoId}/progress` | 组长 | **[补充]** 2026-12-14 组长批准：上报观看进度，写 `student_video_progress`（**受保护**，D-19，仅已购） |
 | 19 | GET | `/api/v1/catalog/home` | 组长 | **[补充]** 2026-12-14 性能优化（D-22）：首页一次返回全部已上架课程 + 一级分类，公开 |
 | 20 | GET | `/api/v1/catalog/courses/{courseId}` | 组长 | **[补充]** 2026-12-14 性能优化（D-22）：按 id 直查课程卡片，公开 |
+| 21 | GET | `/api/v1/me/videos/{videoId}/note` | 组长 | **[补充]** 2026-12-15 组长批准（D-24）：读取一节小节的笔记（**受保护**，登录即可，不查购课/VIP） |
+| 22 | PUT | `/api/v1/me/videos/{videoId}/note` | 组长 | **[补充]** 2026-12-15 组长批准（D-24）：保存课时笔记（upsert，**每小节一条**，Markdown 存储） |
+| 23 | GET | `/api/v1/me/notes` | 组长 | **[补充]** 2026-12-15 组长批准（D-24）：我的全部笔记（个人中心「我的笔记」，VIP 到期仍可用） |
 
 ---
 
@@ -609,7 +612,7 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 
 - 章节结构与标题**直接来自课程目录**（同 §2.14 knowledge-points 数据源），播放页据此渲染假视频，保证标题与课程一致；
 - `summary` 与知识点列表同源（§2.13）：章节考试出题用它做上下文，前端不必为同一门课发两次请求；**不返回 `contentMd`**（决策 D-18）；
-- `progress` 为 `null` 表示从未观看；`completed = completedAt 非空`，与学情分析「已完成视频」同口径；
+- `progress` 为 `null` 表示从未观看；`completed = completedAt 非空`，与学情分析「已完成视频」同口径（看完口径见 §2.23 / D-23：播放位置四舍五入后 ≥80% 即落 `completed_at`）；
 - **`watchedPercent` / `examReady`：出题资格口径**（2026-12-14 组长决定，域规则 `contexts/platform/domain/watch_rules.py`）：
   - `watchedPercent` = 观看百分比（0~100）：看完（`completedAt` 非空）记 100，否则按 `positionSeconds / durationSeconds` 四舍五入；时长未知时记 0；
   - `examReady` = `watchedPercent ≥ 80`（`EXAM_WATCH_THRESHOLD`）——**视频没看完 80% 就不给对应章节出题和考试**；
@@ -620,7 +623,7 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 
 ### 2.23 POST `/api/v1/me/videos/{videoId}/progress` — 上报观看进度
 
-**[补充] 2026-12-14 组长批准。** 受保护接口（D-19），**仅有效购课学员**。写 `student_video_progress`（迁移 `c8d41e7a52b3` 新增三列：`last_position_seconds` / `total_watch_seconds` / `last_watched_at`）。
+**[补充] 2026-12-14 组长批准。** 受保护接口（D-19），**仅有效购课学员**。写 `student_video_progress`（迁移 `c8d41e7a52b3` 新增三列：`last_position_seconds` / `total_watch_seconds` / `last_watched_at`）。**[修订] 2026-12-15 组长批准（D-23）：「看完」口径从「播到结尾」放宽为「四舍五入后 ≥ 80%」，与出题门槛同尺。**
 
 请求体：
 
@@ -634,7 +637,7 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 
 - `positionSeconds` 截到 `[0, 视频时长]`；`watchedDeltaSeconds` 强制非负后累加进 `total_watch_seconds`；
 - **小数秒取整**：播放器给的是小数秒（如 `11.37`），服务端**先四舍五入再校验**，不因此返回 422（前端上报时也会取整）；
-- `completed=true` **或** `positionSeconds ≥ 视频时长` → 落 `completed_at`（只在首次补，完成时间不回退）；完成后学情分析「已完成视频」与章节考试「可选视频」**自动**更新（学情直接读本表；章节考试页读 §2.22 的 `progress.completed` 过滤，无需改其它接口）；
+- `completed=true` **或** 播放位置视同看完（**四舍五入后 ≥ 80%**，与出题门槛 `EXAM_WATCH_THRESHOLD` 同尺，D-23）→ 落 `completed_at`（只在首次补，完成时间不回退）；完成瞬间 `watchedPercent` 按口径记 100；完成后学情分析「已完成视频」与章节考试「可选视频」**自动**更新（学情直接读本表；章节考试页读 §2.22 的 `progress.completed` 过滤，无需改其它接口）；
 - 视频不存在 → `404` + `70009 VIDEO_NOT_FOUND`；未购课 → `404` + `70007 PURCHASE_NOT_FOUND`；
 - 观看流水明细（每次观看一条）暂不落库，如需要再建 `video_watch_log` 表（另行审批）。
 
@@ -743,6 +746,57 @@ Query：`keyword`（可选，课程名 / 简介关键词）、`page`（默认 1�
 - 与旧版详情页用 `includeUnlisted=true` 翻页查找的范围一致：也支持未上架的联调 / 已购课程；
 - 课程不存在：`404` + `70006 COURSE_NOT_FOUND`（`data=null`）；
 - 课程详情页并行调用本接口与 §2.12 的 `/knowledge-points`；学习页使用 §2.22 返回的 `course`。
+
+### 2.26 GET `/api/v1/me/videos/{videoId}/note` — 读取一节小节的笔记（D-24）
+
+**[补充] 2026-12-15 组长批准。** 受保护接口，**登录即可——不查购课 / VIP**：
+VIP 到期或退课后课程不能看，但历史笔记仍可读（学习页本身已购才能进，笔记跟着登录令牌走）。
+
+响应 `data`：
+
+```json
+{ "videoId": "vid_01", "chapterId": "chap_001", "contentMd": "# 监督学习\n- 有标签", "updatedAt": "2026-12-15T14:30:00+08:00" }
+```
+
+- 从未写过 → `contentMd: null`（200，**不抛 404**），前端渲染空编辑器；
+- `contentMd` 是 **Markdown 源文本**（前端 Tiptap 富文本编辑器双向转换），存储即导出格式。
+
+### 2.27 PUT `/api/v1/me/videos/{videoId}/note` — 保存一节小节的笔记（D-24）
+
+**[补充] 2026-12-15 组长批准。** 受保护接口，登录即可。请求体：
+
+```json
+{ "contentMd": "# 监督学习\n- 有标签" }
+```
+
+规则：
+
+- **每一小节一条**：按 (学员, 视频) upsert `student_lesson_note`（迁移 `5a0617025ba6` 新表）；
+- 空串（或纯空白）表示**清空笔记**（`content_md` 落 `NULL`），列表随之隐藏该条；
+- 上限 20000 字符（Markdown 源文本），超出直接 422 + `10001`；
+- 视频不存在 → `404` + `70009 VIDEO_NOT_FOUND`；
+- 响应 `data` 同 §2.26。
+
+### 2.28 GET `/api/v1/me/notes` — 我的全部笔记（D-24）
+
+**[补充] 2026-12-15 组长批准。** 受保护接口，**登录即可——不查购课 / VIP**（个人中心「我的笔记」，
+VIP 到期后仍可查看与导出）。响应 `data`：
+
+```json
+{
+  "items": [
+    { "videoId": "vid_02", "videoTitle": "1.2 过拟合与正则化",
+      "chapterId": "chap_001", "chapterTitle": "第 1 章 机器学习基础",
+      "courseId": "course_001", "courseTitle": "机器学习入门",
+      "contentMd": "…", "updatedAt": "2026-12-15T14:31:00+08:00" }
+  ],
+  "total": 1
+}
+```
+
+- 按更新时间倒序；只返回**有内容**的笔记（清空过的不出现）；
+- 联 `video` / `chapter` / `course` 三表给出完整标题链，供列表展示与 Markdown 导出；
+- **本接口返回全部笔记**（不分页）：「我的笔记」列表的**搜索与每页 5 条分页在前端做**，导出也针对全部笔记，因此前端一次取全量即可，无需再调接口。
 
 ---
 

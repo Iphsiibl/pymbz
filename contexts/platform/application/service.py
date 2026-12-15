@@ -30,6 +30,8 @@ from contexts.platform.domain.models import (
     CourseVideoOutline,
     DemoAccountHint,
     HomeCatalog,
+    LessonNote,
+    LessonNoteSummary,
     LoginSession,
     MyCoursePage,
     PracticeRecord,
@@ -510,3 +512,52 @@ class SaveVideoProgressUseCase:
             # 并发兜底：校验时视频还在，写入时没了
             raise NotFoundError("视频不存在", code=ErrorCode.VIDEO_NOT_FOUND)
         return outcome
+
+
+class GetLessonNoteUseCase:
+    """读取一节小节的笔记（决策 D-24：登录即可，不查购课 / VIP）。
+
+    没写过返回空笔记（`content_md=None`），路由层直接 200，
+    前端渲染空编辑器，不抛 404。
+    """
+
+    def __init__(self, learning: LearningRepositoryPort) -> None:
+        self._learning = learning
+
+    def execute(self, *, student_id: str, video_id: str) -> LessonNote:
+        note = self._learning.get_lesson_note(student_id=student_id, video_id=video_id)
+        if note is None:
+            return LessonNote(video_id=video_id)
+        return note
+
+
+class SaveLessonNoteUseCase:
+    """保存（upsert）一节小节的笔记，**每一小节一条**（决策 D-24）。
+
+    长度上限在接口 schema 收敛（>20000 字符 422）；这里只负责
+    视频存在性（不存在 → 404 + `70009`）与落库。登录即可写，
+    **不查购课 / VIP**——学习页本身已购才能进，历史笔记不锁。
+    """
+
+    def __init__(self, learning: LearningRepositoryPort) -> None:
+        self._learning = learning
+
+    def execute(self, *, student_id: str, video_id: str, content_md: str) -> LessonNote:
+        outcome = self._learning.save_lesson_note(
+            student_id=student_id,
+            video_id=video_id,
+            content_md=content_md,
+        )
+        if outcome is None:
+            raise NotFoundError("视频不存在", code=ErrorCode.VIDEO_NOT_FOUND)
+        return outcome
+
+
+class ListMyNotesUseCase:
+    """我的全部笔记（个人中心「我的笔记」，决策 D-24：登录即可，不查购课 / VIP）。"""
+
+    def __init__(self, learning: LearningRepositoryPort) -> None:
+        self._learning = learning
+
+    def execute(self, *, student_id: str) -> tuple[LessonNoteSummary, ...]:
+        return self._learning.list_lesson_notes(student_id=student_id)

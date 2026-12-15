@@ -15,6 +15,8 @@ from contexts.platform.domain.models import (
     CoursePage,
     CoursePurchase,
     LearningSnapshot,
+    LessonNote,
+    LessonNoteSummary,
     MyCoursePage,
     PracticeRecord,
     StudentAccount,
@@ -210,7 +212,8 @@ class LearningRepositoryPort(Protocol):
         - 幂等 upsert：无记录则建行（completed_at 按需落），有记录则更新；
         - `position_seconds` 截到 `[0, 视频时长]`；`watched_delta_seconds`
           非 negative 即累加进 `total_watch_seconds`；
-        - `completed=True` **或** position ≥ 视频时长 → 补 `completed_at`
+        - `completed=True` **或** 播放位置视同看完（四舍五入后 ≥ 80%，
+          与出题门槛同尺，2026-12-15 组长决定 D-23）→ 补 `completed_at`
           （只在首次补，已看完的完成时间不回退）；
         - `last_watched_at` 每次上报都刷新（中国本地时间 naive）。
         """
@@ -218,4 +221,25 @@ class LearningRepositoryPort(Protocol):
 
     def course_id_of_video(self, video_id: str) -> str | None:
         """视频归属的课程 id（购课校验用）；视频不存在返回 `None`，不抛异常。"""
+        ...
+
+    def get_lesson_note(self, *, student_id: str, video_id: str) -> LessonNote | None:
+        """当前学员在某小节的笔记（决策 D-24）；没写过返回 `None`，不抛异常。"""
+        ...
+
+    def save_lesson_note(
+        self, *, student_id: str, video_id: str, content_md: str
+    ) -> LessonNote | None:
+        """upsert 一条课时笔记，**每一小节一条**（决策 D-24）。
+
+        `content_md` 为空串表示清空笔记（落 `NULL`）；视频不存在返回 `None`。
+        登录即可写，**不查购课 / VIP**——VIP 到期后历史笔记仍可在个人中心查看导出。
+        """
+        ...
+
+    def list_lesson_notes(self, *, student_id: str) -> tuple[LessonNoteSummary, ...]:
+        """全部笔记（联课程 / 章节 / 课时标题），按更新时间倒序；没有返回空元组。
+
+        只返回有内容的笔记（`content_md` 非空的行）。
+        """
         ...

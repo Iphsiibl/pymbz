@@ -11,6 +11,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@tiptap/markdown": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
+    "@tiptap/vue-3": "^3.35.2",
     "axios": "^1.22.0",
     "echarts": "^6.1.0",
     "element-plus": "^2.14.9",

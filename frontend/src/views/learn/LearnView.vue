@@ -262,7 +262,7 @@ function prepareLesson(lessonId) {
   }
   const progress = progressMap.value[lessonId]
   if (progress?.completed) {
-    resumeNote.value = '本节已看完'
+    resumeNote.value = '' // 完成态由「已看完」徽章表达，不再重复文案
     return
   }
   const total = Number(lesson.durationSeconds) || 0
@@ -295,7 +295,7 @@ function onEnded(watchedDeltaSeconds = 0) {
     completedAt: new Date().toISOString(),
     completed: true,
   })
-  resumeNote.value = '本节视频已完成'
+  resumeNote.value = '' // 徽章已切换为「已看完」，不叠加提示
 }
 
 function markCompleted() {
@@ -303,7 +303,6 @@ function markCompleted() {
   if (!lesson || isCompleted.value) return
   // 新版引擎跳到结尾会触发 ended。仅引擎尚未就绪时由页面补记一次。
   if (!playerRef.value?.completeVisual()) onEnded()
-  resumeNote.value = '已标记完成'
 }
 
 function select(lessonId) {
@@ -552,12 +551,14 @@ onBeforeUnmount(() => {
                       <h1 class="lesson-title">{{ current.title }}</h1>
                     </div>
                     <div class="lesson-meta">
-                      <span class="lesson-duration">
-                        <LearnIcon name="clock" :size="15" />{{ duration(current.durationSeconds) || '时长未标' }}
-                      </span>
-                      <span v-if="isCompleted" class="lesson-done">
-                        <LearnIcon name="check" :size="14" />已看完
-                      </span>
+                      <div class="lesson-facts">
+                        <span class="lesson-duration">
+                          <LearnIcon name="clock" :size="15" />{{ duration(current.durationSeconds) || '时长未标' }}
+                        </span>
+                        <span v-if="isCompleted" class="lesson-done">
+                          <LearnIcon name="check" :size="14" />已看完
+                        </span>
+                      </div>
                       <span v-if="resumeNote" class="lesson-resume">{{ resumeNote }}</span>
                     </div>
                   </div>
@@ -634,18 +635,12 @@ onBeforeUnmount(() => {
                   role="tabpanel"
                   :aria-labelledby="`learn-tab-${tab.key}`"
                 >
-                  <LessonOverview
-                    v-if="tab.key === 'overview'"
-                    :lesson="current"
-                    :course="data.course"
-                    :has-content="Boolean(current.hasContent)"
-                  />
+                  <LessonOverview v-if="tab.key === 'overview'" :lesson="current" />
                   <LessonNotes
                     v-if="tab.key === 'notes'"
-                    :key="`${studyKey}:note:${selected || 'overview'}`"
-                    :storage-key="`${studyKey}:note:${selected || 'overview'}`"
+                    :key="selected || 'overview'"
+                    :video-id="selected"
                     :lesson-title="current.title"
-                    :chapter-title="current.chapterTitle || ''"
                   />
                   <LearnCopilot
                     v-if="tab.key === 'ai'"

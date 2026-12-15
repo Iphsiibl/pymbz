@@ -134,6 +134,7 @@ def test_metadata_has_expected_tables() -> None:
         "student",
         "student_course_purchase",
         "admin_user",
+        "student_lesson_note",
         "student_video_progress",
         "practice_session",
         "practice_question",

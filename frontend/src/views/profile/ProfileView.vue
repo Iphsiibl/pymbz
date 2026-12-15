@@ -6,6 +6,7 @@ import { useRequest } from '@/composables/useRequest'
 import { useAuthStore } from '@/stores/auth'
 import { useAvatarStore } from '@/stores/avatar'
 import AvatarPicker from './AvatarPicker.vue'
+import MyNotes from './MyNotes.vue'
 import StudyLinks from '@/components/StudyLinks.vue'
 import RequestState from '@/components/RequestState.vue'
 const router = useRouter(),
@@ -130,6 +131,7 @@ function logout() {
       </div>
     </div>
     <RequestState v-else :loading="loading" :error="error" @retry="retry" />
+    <MyNotes v-if="data" />
   </div>
 </template>
 <style scoped>

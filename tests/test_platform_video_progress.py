@@ -31,6 +31,7 @@ from contexts.platform.domain.models import (
 from contexts.platform.infrastructure.learning_repository import SqlLearningRepository
 from contexts.platform.domain.watch_rules import (
     EXAM_WATCH_THRESHOLD,
+    is_completed,
     is_exam_ready,
     watched_percent,
 )
@@ -161,6 +162,29 @@ def test_save_position_is_clamped_to_duration(repo) -> None:
     assert outcome.total_watch_seconds == 0
 
 
+def test_save_auto_completes_at_watch_threshold(repo) -> None:
+    """位置达到出题门槛（四舍五入 ≥80%）即落 completed_at，不用等播完（D-23）。"""
+    below = repo.save_video_progress(
+        student_id=STUDENT_ID,
+        video_id="vid_01",
+        position_seconds=1192,  # 1192/1500 = 79.47% → 未完成
+        watched_delta_seconds=100,
+    )
+    assert below is not None
+    assert below.completed_at is None
+
+    above = repo.save_video_progress(
+        student_id=STUDENT_ID,
+        video_id="vid_01",
+        position_seconds=1193,  # 1193/1500 = 79.53% → 四舍五入 80% → 视同看完
+        watched_delta_seconds=1,
+    )
+    assert above is not None
+    assert above.completed_at is not None
+    assert above.completed is True
+    assert above.position_seconds == 1193
+
+
 def test_save_explicit_completed_marks_without_duration(repo) -> None:
     outcome = repo.save_video_progress(
         student_id=STUDENT_ID,
@@ -228,6 +252,16 @@ def test_exam_ready_threshold_is_eighty_percent() -> None:
         video_id="v", position_seconds=None, completed_at=datetime(2026, 12, 14, 20, 0)
     )
     assert is_exam_ready(completed, 3600) is True
+
+
+def test_completion_threshold_matches_exam_threshold() -> None:
+    """看完口径与出题门槛同尺：播放位置四舍五入后 ≥80% 即视同看完（D-23）。"""
+    assert is_completed(None, 3600) is False  # 没有位置不算
+    assert is_completed(600, 0) is False  # 时长未知不算（只认显式 completed）
+    assert is_completed(2860, 3600) is False  # 79.44% → 未完成
+    assert is_completed(2870, 3600) is True  # 79.72% → 四舍五入 80% → 看完
+    assert is_completed(2880, 3600) is True  # 恰好 80%
+    assert is_completed(3600, 3600) is True  # 播到结尾仍是看完
 
 
 # ------------------------------------------------------------------ application

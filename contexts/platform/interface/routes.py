@@ -17,6 +17,9 @@
 - `DELETE /api/v1/me/courses/{course_id}/purchase` 退课（软删除）
 - `GET  /api/v1/me/courses/{course_id}/videos` 某门课的视频目录 + 我的观看进度（仅已购）
 - `POST /api/v1/me/videos/{video_id}/progress` 上报观看进度（写 `student_video_progress`）
+- `GET  /api/v1/me/videos/{video_id}/note`     读取一节小节的笔记（决策 D-24，登录即可）
+- `PUT  /api/v1/me/videos/{video_id}/note`     保存一节小节的笔记（决策 D-24，每小节一条）
+- `GET  /api/v1/me/notes`                      我的全部笔记（决策 D-24，登录即可，不查购课/VIP）
 - `GET  /api/v1/me/profile`         个人中心（账号信息 + 本地学习事实）
 - `GET  /api/v1/me/practice-records` 练习 / 考试记录（只列已提交的）
 
@@ -38,6 +41,7 @@ from contexts.platform.application.service import (
     CourseQuery,
     GetCourseUseCase,
     GetHomeCatalogUseCase,
+    GetLessonNoteUseCase,
     GetMyProfileUseCase,
     GetPurchaseStatusUseCase,
     ListCategoriesUseCase,
@@ -46,10 +50,12 @@ from contexts.platform.application.service import (
     ListDemoAccountsUseCase,
     ListKnowledgePointsUseCase,
     ListMyCoursesUseCase,
+    ListMyNotesUseCase,
     ListPracticeRecordsUseCase,
     LoginCommand,
     PurchaseCourseUseCase,
     RegisterCommand,
+    SaveLessonNoteUseCase,
     SaveVideoProgressUseCase,
     StudentLoginUseCase,
     StudentRegisterUseCase,
@@ -58,6 +64,7 @@ from contexts.platform.interface.dependencies import (
     get_cancel_purchase_use_case,
     get_course_use_case,
     get_demo_accounts_use_case,
+    get_get_lesson_note_use_case,
     get_get_my_profile_use_case,
     get_home_catalog_use_case,
     get_list_categories_use_case,
@@ -65,14 +72,17 @@ from contexts.platform.interface.dependencies import (
     get_list_courses_use_case,
     get_list_knowledge_points_use_case,
     get_list_my_courses_use_case,
+    get_list_my_notes_use_case,
     get_list_practice_records_use_case,
     get_login_use_case,
     get_purchase_course_use_case,
     get_purchase_status_use_case,
     get_register_use_case,
+    get_save_lesson_note_use_case,
     get_save_video_progress_use_case,
 )
 from contexts.platform.interface.schemas import (
+    LessonNoteRequest,
     LoginRequest,
     RegisterRequest,
     VideoProgressRequest,
@@ -339,7 +349,7 @@ def save_video_progress(
 ) -> dict[str, Any]:
     """上报一次观看进度（**写 `student_video_progress`**，三方联动）。
 
-    - position 达到视频时长（或 `completed=true`）→ 落 `completed_at`，
+    - position 视同看完（四舍五入后 ≥80%，D-23；或 `completed=true`）→ 落 `completed_at`，
       学情分析「已完成视频」与章节考试「可选视频」随之更新；
     - 视频不存在 → 404 + `70009 VIDEO_NOT_FOUND`；
     - 未购课 → 404 + `70007 PURCHASE_NOT_FOUND`。
@@ -352,6 +362,55 @@ def save_video_progress(
         completed=payload.completed,
     )
     return ok(outcome.to_api())
+
+
+@me_router.get("/videos/{video_id}/note")
+def get_lesson_note(
+    video_id: str,
+    claims: AuthClaims = Depends(require_student),
+    use_case: GetLessonNoteUseCase = Depends(get_get_lesson_note_use_case),
+) -> dict[str, Any]:
+    """读取一节小节的笔记（决策 D-24：登录即可，**不查购课 / VIP**）。
+
+    没写过返回空笔记（`contentMd: null`，200 不抛 404），前端直接渲染空编辑器。
+    """
+    note = use_case.execute(student_id=claims.student_id, video_id=video_id)
+    return ok(note.to_api())
+
+
+@me_router.put("/videos/{video_id}/note")
+def save_lesson_note(
+    video_id: str,
+    payload: LessonNoteRequest,
+    claims: AuthClaims = Depends(require_student),
+    use_case: SaveLessonNoteUseCase = Depends(get_save_lesson_note_use_case),
+) -> dict[str, Any]:
+    """保存（upsert）一节小节的笔记，**每一小节一条**（决策 D-24）。
+
+    `contentMd` 存 Markdown（前端富文本编辑器双向转换），空串表示清空；
+    视频不存在 → 404 + `70009 VIDEO_NOT_FOUND`。
+    登录即可写——学习页本身已购才能进，这里不再重复校验。
+    """
+    note = use_case.execute(
+        student_id=claims.student_id,
+        video_id=video_id,
+        content_md=payload.content_md,
+    )
+    return ok(note.to_api())
+
+
+@me_router.get("/notes")
+def my_notes(
+    claims: AuthClaims = Depends(require_student),
+    use_case: ListMyNotesUseCase = Depends(get_list_my_notes_use_case),
+) -> dict[str, Any]:
+    """我的全部笔记（个人中心「我的笔记」，决策 D-24）。
+
+    **登录即可**——不查购课 / VIP：VIP 到期或退课后课程不能看，
+    但历史笔记仍可在此查看与导出。按更新时间倒序，只含有内容的笔记。
+    """
+    items = use_case.execute(student_id=claims.student_id)
+    return ok({"items": [item.to_api() for item in items], "total": len(items)})
 
 
 __all__ = ["auth_router", "catalog_router", "me_router"]
