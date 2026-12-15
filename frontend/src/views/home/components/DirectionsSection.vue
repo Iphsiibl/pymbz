@@ -2,12 +2,17 @@
 import { vNearImage } from '../nearImage.js'
 import { computed } from 'vue'
 import Icon from '@/components/Icon.vue'
+import { extraSubjects } from '../home.js'
 
 const props = defineProps({
   loaded: Boolean,
+  loading: Boolean,
+  error: Boolean,
   stats: { type: Object, default: () => ({}) },
+  subjects: { type: Array, default: () => [] },
   tools: { type: Array, default: () => [] },
 })
+const emit = defineEmits(['retry'])
 
 // 方向与目录里真实存在的一级分类一一对应，点击后进入课程中心对应分类。
 const directions = [
@@ -61,7 +66,10 @@ const directions = [
   },
 ]
 
-const visible = computed(() => directions.filter((dir) => !props.loaded || props.stats[dir.level1]))
+// 四张方向卡固定展示：课程目录加载前后不增删卡片，避免首屏布局跳动。
+// 数据没回来就先不显示课程数；加载失败给出重试入口，而不是静默降级。
+const known = directions.map((dir) => dir.level1)
+const extra = computed(() => extraSubjects(props.subjects, known))
 </script>
 
 <template>
@@ -73,9 +81,14 @@ const visible = computed(() => directions.filter((dir) => !props.loaded || props
         <p class="home-lead">从你想做的事出发，找到第一门课。</p>
       </div>
 
-      <div class="bento" :class="{ compact: visible.length !== 4 }">
+      <p v-if="error" class="dir-error" role="alert">
+        课程数据加载失败，课程数量暂时不可用。
+        <button type="button" @click="emit('retry')">重新加载</button>
+      </p>
+
+      <div class="bento">
         <RouterLink
-          v-for="dir in visible"
+          v-for="dir in directions"
           :key="dir.key"
           class="dir"
           :class="[dir.tone, dir.size]"
@@ -90,6 +103,9 @@ const visible = computed(() => directions.filter((dir) => !props.loaded || props
                 · {{ stats[dir.level1].lessons }} 课时</template
               >
             </span>
+            <span v-else-if="loaded && !loading && !error" class="dir-meta pending">
+              课程准备中
+            </span>
             <span class="dir-go">探索该方向<Icon name="arrow" :size="17" /></span>
           </div>
           <div class="dir-art">
@@ -103,10 +119,6 @@ const visible = computed(() => directions.filter((dir) => !props.loaded || props
             />
           </div>
         </RouterLink>
-        <RouterLink v-if="!visible.length" class="home-btn ghost" to="/courses"
-          >前往课程中心</RouterLink
-        >
-
         <!-- 工程实践工具箱：目录里没有独立的「工具」分类，这里直接列出真实课程 -->
         <div v-if="tools.length" class="toolbox">
           <div class="toolbox-head">
@@ -125,6 +137,17 @@ const visible = computed(() => directions.filter((dir) => !props.loaded || props
           </ul>
         </div>
       </div>
+
+      <p v-if="extra.length" class="more-dirs">
+        <span>更多方向</span>
+        <RouterLink
+          v-for="name in extra"
+          :key="name"
+          :to="{ path: '/courses', query: { level1: name } }"
+        >
+          {{ name }}<Icon name="next" :size="14" />
+        </RouterLink>
+      </p>
     </div>
   </section>
 </template>
@@ -133,6 +156,61 @@ const visible = computed(() => directions.filter((dir) => !props.loaded || props
 .directions {
   scroll-margin-top: 72px;
   padding: clamp(48px, 6vw, 96px) 0;
+}
+
+.dir-error {
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border: 1px solid #e6a17b;
+  border-radius: 14px;
+  background: #fff4ec;
+  color: var(--h-brand-deep);
+  font-size: 14px;
+}
+
+.dir-error button {
+  margin-left: 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.more-dirs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: clamp(14px, 1.6vw, 22px);
+  font-size: 14px;
+}
+
+.more-dirs span {
+  color: var(--h-ink-soft);
+}
+
+.more-dirs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--h-line);
+  background: #fff;
+  color: var(--h-ink);
+  font-weight: 700;
+  transition:
+    border-color 0.2s,
+    transform 0.24s var(--h-ease);
+}
+
+.more-dirs a:hover {
+  border-color: var(--h-brand);
+  transform: translateY(-2px);
 }
 
 .bento {
@@ -195,6 +273,11 @@ const visible = computed(() => directions.filter((dir) => !props.loaded || props
   font-size: 13px;
   font-weight: 700;
   opacity: 0.89;
+}
+
+.dir-meta.pending {
+  opacity: 0.62;
+  font-weight: 600;
 }
 
 .dir-go {

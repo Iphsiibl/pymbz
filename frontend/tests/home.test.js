@@ -2,8 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   directionStats,
+  extraSubjects,
   homeFeatured,
   loadHomeCourses,
+  loadHomePage,
   toolCourses,
 } from '../src/views/home/home.js'
 
@@ -61,4 +63,23 @@ test('首页使用聚合接口，兼容旧版目录，网络错误交由页面�
     }),
     /offline/,
   )
+})
+
+test('首页聚合数据保留一级分类，旧版目录接口无 subjects 时回退为空', async () => {
+  const items = [{ courseId: '1', title: 'VueJS' }]
+  const page = await loadHomePage({
+    fetchHomeCatalog: async () => ({ items, subjects: ['人工智能', '前端开发'] }),
+  })
+  assert.deepEqual(page, { items, subjects: ['人工智能', '前端开发'] })
+  assert.deepEqual(await loadHomePage({ loadCatalog: async () => items }), {
+    items,
+    subjects: [],
+  })
+})
+
+test('新增一级分类去重后作为「更多方向」入口，不重复固定四张卡', () => {
+  const known = ['人工智能', '前端开发', '后端开发', '数据库开发']
+  assert.deepEqual(extraSubjects(['人工智能', '测试开发', '测试开发', ''], known), ['测试开发'])
+  assert.deepEqual(extraSubjects([], known), [])
+  assert.deepEqual(extraSubjects(undefined, known), [])
 })
