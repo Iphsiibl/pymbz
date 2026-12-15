@@ -14,8 +14,8 @@
  *
  * 时长准入按决策 D-01：**前端按 45–120 分钟校验，后端不校验**。
  */
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchAvailableVideos, generatePractice } from '@/api/practice'
@@ -31,6 +31,7 @@ import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const route = useRoute()
 
 /** 决策 D-01：练习时长准入区间（分钟），前端校验、后端不校验。 */
 const MIN_MINUTES = 45
@@ -52,6 +53,18 @@ const {
   page, coursePage, loadingCourses, courseError, retryCourses,
   selectedCourse, changePage, chooseCourse, scope, changeScope,
 } = useCourseSelection(fetchLearningCourses, generating, 'practice')
+
+// Learning-page shortcuts pass the course and current chapter videos in the URL.
+watch(
+  () => [coursePage.value, route.query.courseId],
+  ([page, rawCourseId]) => {
+    const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId
+    if (!courseId || !page?.items?.length || selectedCourse.value) return
+    const course = page.items.find((item) => String(item.courseId) === String(courseId))
+    if (course) chooseCourse(course)
+  },
+  { immediate: true },
+)
 const {
   knowledgePoints, loadingPoints, pointsError, retryPoints, selectedPoints, togglePoint, watchKnown,
 } = usePracticePoints(
@@ -59,6 +72,24 @@ const {
   (courseId) => fetchAvailableVideos(studentId.value, courseId),
   generating,
   (courseId) => fetchCourseVideos(courseId),
+)
+
+let appliedVideoSelectionKey = ''
+watch(
+  () => [knowledgePoints.value, route.query.videoIds, selectedCourse.value?.courseId],
+  ([points, rawVideoIds, courseId]) => {
+    const queryValue = Array.isArray(rawVideoIds) ? rawVideoIds[0] : rawVideoIds
+    if (!courseId || !points?.length || !queryValue) return
+    const key = `${courseId}:${queryValue}`
+    if (key === appliedVideoSelectionKey) return
+    const videoIds = new Set(String(queryValue).split(',').filter(Boolean))
+    selectedPoints.value.splice(0)
+    for (const point of points) {
+      if (videoIds.has(String(point.videoId))) togglePoint(point)
+    }
+    appliedVideoSelectionKey = key
+  },
+  { immediate: true },
 )
 const session = ref(null)
 

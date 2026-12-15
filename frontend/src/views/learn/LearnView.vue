@@ -652,6 +652,7 @@ onBeforeUnmount(() => {
                   />
                   <PracticePanel
                     v-if="tab.key === 'practice'"
+                    :course-id="id"
                     :chapter-title="current.chapterTitle || ''"
                     :chapter-videos="currentChapter?.items || []"
                     :course-ready-count="courseReadyCount"

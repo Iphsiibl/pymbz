@@ -12,8 +12,8 @@
  * - `POST /practice/grade` 判分
  * - `GET /practice/history` 和 `GET /practice/{practiceId}` 已提交记录与试卷回顾
  */
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchKnowledgePoints } from '@/api/catalog'
@@ -30,6 +30,7 @@ import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const route = useRoute()
 
 const auth = useAuthStore()
 
@@ -44,6 +45,18 @@ const {
   page, coursePage, loadingCourses, courseError, retryCourses,
   selectedCourse, changePage, chooseCourse, scope, changeScope,
 } = useCourseSelection(fetchLearningCourses, starting, 'exam')
+
+// Learning-page shortcut preselects the course for this chapter exam.
+watch(
+  () => [coursePage.value, route.query.courseId],
+  ([page, rawCourseId]) => {
+    const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId
+    if (!courseId || !page?.items?.length || selectedCourse.value) return
+    const course = page.items.find((item) => String(item.courseId) === String(courseId))
+    if (course) chooseCourseWithScope(course)
+  },
+  { immediate: true },
+)
 const session = ref(null)
 
 const recordsVisible = ref(false)
