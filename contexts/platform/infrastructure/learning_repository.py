@@ -25,11 +25,14 @@ from sqlalchemy.orm import Session
 
 from contexts.platform.domain.models import (
     LearningSnapshot,
+    LessonNote,
+    LessonNoteSummary,
     MyCourseCard,
     MyCoursePage,
     PracticeRecord,
     VideoProgress,
 )
+from contexts.platform.domain.watch_rules import is_completed
 from shared.common.enums import PurchaseStatus
 from shared.common.util.date_util import cn_now_naive, to_cn, utc_now_naive
 from shared.infrastructure.db.models import Chapter as ChapterModel
@@ -38,6 +41,7 @@ from shared.infrastructure.db.models import PracticeAnswer as PracticeAnswerMode
 from shared.infrastructure.db.models import PracticeQuestion as PracticeQuestionModel
 from shared.infrastructure.db.models import PracticeSession as PracticeSessionModel
 from shared.infrastructure.db.models import StudentCoursePurchase as PurchaseModel
+from shared.infrastructure.db.models import StudentLessonNote as NoteModel
 from shared.infrastructure.db.models import StudentVideoProgress as ProgressModel
 from shared.infrastructure.db.models import Video as VideoModel
 
@@ -444,6 +448,86 @@ class SqlLearningRepository:
         row = self._session.get(VideoModel, video_id)
         return row.course_id if row is not None else None
 
+    # ---------------------------------------------------------------- 课时笔记（决策 D-24）
+
+    def get_lesson_note(self, *, student_id: str, video_id: str) -> LessonNote | None:
+        row = self._session.execute(
+            select(NoteModel).where(
+                NoteModel.student_id == student_id,
+                NoteModel.video_id == video_id,
+            )
+        ).scalar_one_or_none()
+        return self._to_note(row)
+
+    def save_lesson_note(
+        self, *, student_id: str, video_id: str, content_md: str
+    ) -> LessonNote | None:
+        """upsert（每小节一条）；空串清空（落 NULL）；视频不存在返回 None。"""
+        video = self._session.get(VideoModel, video_id)
+        if video is None:
+            return None
+        cleaned = (content_md or "").strip()
+        row = self._session.execute(
+            select(NoteModel).where(
+                NoteModel.student_id == student_id,
+                NoteModel.video_id == video_id,
+            )
+        ).scalar_one_or_none()
+        now = cn_now_naive()
+        if row is None:
+            row = NoteModel(
+                student_id=student_id,
+                video_id=video_id,
+                chapter_id=video.chapter_id,
+                content_md=cleaned or None,
+                created_at=now,
+                updated_at=now,
+            )
+            self._session.add(row)
+        else:
+            row.chapter_id = video.chapter_id  # 跟随视频当前归属，防目录调整后错挂
+            row.content_md = cleaned or None
+            row.updated_at = now
+        self._session.commit()
+        return self._to_note(row)
+
+    def list_lesson_notes(self, *, student_id: str) -> tuple[LessonNoteSummary, ...]:
+        rows = self._session.execute(
+            select(NoteModel, VideoModel, ChapterModel, CourseModel)
+            .join(VideoModel, VideoModel.video_id == NoteModel.video_id)
+            .join(ChapterModel, ChapterModel.chapter_id == VideoModel.chapter_id)
+            .join(CourseModel, CourseModel.course_id == VideoModel.course_id)
+            .where(
+                NoteModel.student_id == student_id,
+                NoteModel.content_md.is_not(None),
+                NoteModel.content_md != "",
+            )
+            .order_by(NoteModel.updated_at.desc())
+        ).all()
+        return tuple(
+            LessonNoteSummary(
+                video_id=video.video_id,
+                video_title=video.title,
+                chapter_id=video.chapter_id,
+                chapter_title=chapter.title,
+                course_id=video.course_id,
+                course_title=course.title,
+                content_md=note.content_md or "",
+                updated_at=note.updated_at,
+            )
+            for note, video, chapter, course in rows
+        )
+
+    def _to_note(self, row: NoteModel | None) -> LessonNote | None:
+        if row is None:
+            return None
+        return LessonNote(
+            video_id=row.video_id,
+            chapter_id=row.chapter_id,
+            content_md=row.content_md,
+            updated_at=row.updated_at,
+        )
+
     def list_video_progress(
         self, *, student_id: str, course_id: str
     ) -> dict[str, VideoProgress]:
@@ -475,8 +559,8 @@ class SqlLearningRepository:
         position = min(max(0, int(position_seconds)), duration_seconds)
         delta = max(0, int(watched_delta_seconds))
         now = cn_now_naive()
-        # position 达到视频时长（有时长可依的视频）视同看完
-        should_complete = completed or (duration_seconds > 0 and position >= duration_seconds)
+        # 位置视同看完：四舍五入后 ≥80%，与出题门槛同尺（D-23）；显式 completed 仍直接算
+        should_complete = completed or is_completed(position, duration_seconds)
 
         row = self._progress_row(student_id=student_id, video_id=video_id)
         if row is None:

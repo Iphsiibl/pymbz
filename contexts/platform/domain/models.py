@@ -538,6 +538,55 @@ class VideoProgress:
 
 
 @dataclass(frozen=True, slots=True)
+class LessonNote:
+    """一节小节的笔记（2026-12-15 组长批准，决策 D-24）。
+
+    每一小节一条：按 (student_id, video_id) upsert；`content_md` 存
+    Markdown 源文本（空串等价于清空，落库为 NULL）；登录即可读写，
+    不查购课 / VIP——VIP 到期后个人中心仍可查看导出。
+    """
+
+    video_id: str
+    chapter_id: str | None = None
+    content_md: str | None = None
+    updated_at: datetime | None = None
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "videoId": self.video_id,
+            "chapterId": self.chapter_id,
+            "contentMd": self.content_md,
+            "updatedAt": _iso_cn(self.updated_at),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LessonNoteSummary:
+    """「我的笔记」列表条目：笔记 + 课程 / 章节 / 课时标题（展示与导出用）。"""
+
+    video_id: str
+    video_title: str
+    chapter_id: str
+    chapter_title: str
+    course_id: str
+    course_title: str
+    content_md: str
+    updated_at: datetime | None = None
+
+    def to_api(self) -> dict[str, Any]:
+        return {
+            "videoId": self.video_id,
+            "videoTitle": self.video_title,
+            "chapterId": self.chapter_id,
+            "chapterTitle": self.chapter_title,
+            "courseId": self.course_id,
+            "courseTitle": self.course_title,
+            "contentMd": self.content_md,
+            "updatedAt": _iso_cn(self.updated_at),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class CourseVideoItem:
     """视频目录里的一节课（标题 / 时长 / 摘要来自 `video` 表，进度来自观看记录）。
 

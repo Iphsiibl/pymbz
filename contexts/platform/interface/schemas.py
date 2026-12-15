@@ -63,7 +63,7 @@ class VideoProgressRequest(BaseModel):
 
     - `positionSeconds`：播放器当前播放位置（秒），服务端会截到 `[0, 视频时长]`；
     - `watchedDeltaSeconds`：自上次上报新增的观看秒数（服务端强制非负后累加）；
-    - `completed`：业务侧显式标记看完；position 达到视频时长时服务端也自动标记。
+    - `completed`：业务侧显式标记看完；position 四舍五入后 ≥80%（D-23 看完门槛）时服务端也自动标记。
     """
 
     position_seconds: int = Field(
@@ -95,10 +95,29 @@ class VideoProgressRequest(BaseModel):
         return value
 
 
+class LessonNoteRequest(BaseModel):
+    """`PUT /api/v1/me/videos/{video_id}/note` 请求体（决策 D-24，课时笔记）。
+
+    - `contentMd`：Markdown 源文本（前端 Tiptap 富文本编辑器双向转换），
+      存储即导出格式（个人中心「导出 Markdown」直接下载本字段）；
+    - 空串表示清空笔记；上限 20000 字符，超出直接 422。
+    """
+
+    content_md: str = Field(
+        default="",
+        max_length=20000,
+        alias="contentMd",
+        description="Markdown 源文本；空串表示清空笔记",
+    )
+
+    model_config = {"populate_by_name": True}
+
+
 __all__ = [
     "MOBILE_PATTERN",
     "PASSWORD_MAX_LENGTH",
     "PASSWORD_MIN_LENGTH",
+    "LessonNoteRequest",
     "LoginRequest",
     "RegisterRequest",
     "VideoProgressRequest",

@@ -350,6 +350,40 @@ class StudentCoursePurchase(Base):
     )
 
 
+class StudentLessonNote(Base):
+    """课时学习笔记（2026-12-15 组长批准，功能：学习页富文本笔记 + 个人中心「我的笔记」）。
+
+    - **每一小节一条**：`uq_note_student_video` 保证 (student_id, video_id) 唯一，
+      保存即 upsert（清空内容等价于删除笔记语义，仓储里把空串落成 NULL）；
+    - `content_md` 存 **Markdown 源文本**：前端富文本编辑器（Tiptap）双向转换，
+      存储即导出格式（个人中心「导出 Markdown」直接下载本字段），不存 HTML；
+    - **登录即可读写**（决策 D-24）：笔记只认登录令牌里的 student_id，
+      **不查购课 / VIP**——VIP 到期或退课后课程不能看，但历史笔记仍可在
+      个人中心查看与导出；
+    - `chapter_id` 冗余一份便于按章节聚合，口径同 `student_video_progress`；
+    - `student_id` 不加外键（与 `practice_session` / `student_course_purchase` 同口径，
+      避免种子清库时的删除顺序问题）；时间字段用**中国本地时间（naive，UTC+8）**
+      ——与 student / purchase 表一致。
+    """
+
+    __tablename__ = "student_lesson_note"
+    __table_args__ = (
+        UniqueConstraint("student_id", "video_id", name="uq_note_student_video"),
+        Index("ix_note_student_updated", "student_id", "updated_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    video_id: Mapped[str] = mapped_column(String(64), ForeignKey("video.video_id"), nullable=False)
+    chapter_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Markdown 源文本；空内容落 NULL（无笔记）
+    content_md: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=cn_now_naive, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=cn_now_naive, onupdate=cn_now_naive, nullable=False
+    )
+
+
 class VipPlan(Base):
     __tablename__ = "vip_plan"
 
@@ -410,6 +444,7 @@ __all__ = [
     "PracticeSession",
     "Student",
     "StudentCoursePurchase",
+    "StudentLessonNote",
     "StudentVideoProgress",
     "Video",
     "VipPlan",

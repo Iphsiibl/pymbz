@@ -24,6 +24,7 @@ EXPECTED_TABLES = {
     "chapter",
     "video",
     "student",
+    "student_lesson_note",
     "student_course_purchase",
     "admin_user",
     "student_video_progress",
