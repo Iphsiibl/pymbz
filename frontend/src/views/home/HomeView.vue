@@ -1,340 +1,164 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { loadCatalog, fetchCategories } from '@/api/catalog'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import * as catalog from '@/api/catalog'
+import { fetchLearningCourses } from '@/api/vip'
+import { useAuthStore } from '@/stores/auth'
+import { directionStats, homeFeatured, loadHomeCourses, toolCourses } from './home.js'
 import { useRequest } from '@/composables/useRequest'
-import { featuredCourses } from '@/utils/courses'
-import Icon from '@/components/Icon.vue'
-import CourseSkeleton from '@/components/CourseSkeleton.vue'
-import CourseCard from '@/components/CourseCard.vue'
-import RequestState from '@/components/RequestState.vue'
-const subject = ref('')
+import { useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
+import HeroSection from './components/HeroSection.vue'
+import DirectionsSection from './components/DirectionsSection.vue'
+import AiPartnerSection from './components/AiPartnerSection.vue'
+import FeaturedCourses from './components/FeaturedCourses.vue'
+import LearningFlow from './components/LearningFlow.vue'
+import ClosingSection from './components/ClosingSection.vue'
+import './home.css'
+
+const auth = useAuthStore()
+const root = ref(null)
+
 const { data, loading, error, retry } = useRequest(
   () => null,
-  async () => {
-    const [items, categories] = await Promise.all([
-      loadCatalog(),
-      fetchCategories().catch(() => []),
-    ])
-    const subjects = new Set([
-      ...categories.map((x) => x.level1),
-      ...items.map((x) => x.subjectLevel1).filter(Boolean),
-    ])
-    return { items, subjects: ['', ...subjects] }
-  },
+  () => loadHomeCourses(catalog),
 )
-const courses = computed(() => featuredCourses(data.value?.items || [], subject.value))
+const courses = computed(() => data.value || [])
+const stats = computed(() => directionStats(courses.value))
+const tools = computed(() => toolCourses(courses.value))
+const featured = computed(() => homeFeatured(courses.value))
+
+// 最近记录可能包含已到期的 VIP 课程。保持与学习中心相同的权限更新时机。
+const history = useRequest(
+  () => auth.isLoggedIn && auth.studentId,
+  (id) => (id ? fetchLearningCourses({ scope: 'recent', page: 1, pageSize: 1 }) : null),
+)
+const recent = computed(() => history.data.value?.items?.[0])
+useEntitlementExpiry(() => history.data.value?.vip, history.retry)
+
+let observer
+onMounted(() => {
+  if (!window.IntersectionObserver || window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    return
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        entry.target.classList.add('in')
+        observer.unobserve(entry.target)
+      }
+    },
+    { threshold: 0, rootMargin: '0px 0px -40px' },
+  )
+  for (const el of root.value?.querySelectorAll('.home-reveal') || []) observer.observe(el)
+})
+onBeforeUnmount(() => observer?.disconnect())
 </script>
+
 <template>
-  <div class="page shell home">
-    <section class="hero">
-      <div class="intro">
-        <div class="hello">
-          <Icon name="code" :size="21" /> HELLO, WORLD!<i aria-hidden="true"></i>
+  <div class="home" ref="root">
+    <HeroSection :user="auth.user" :recent="recent" :recent-loading="history.loading.value" />
+
+    <div class="home-reveal">
+      <DirectionsSection :loaded="!!data" :stats="stats" :tools="tools" />
+    </div>
+
+    <div class="home-reveal">
+      <AiPartnerSection />
+    </div>
+
+    <div class="home-reveal">
+      <FeaturedCourses v-if="!loading && !error" :main="featured.main" :rest="featured.rest" />
+      <section v-else class="home-wrap featured-skeleton" aria-live="polite">
+        <p v-if="error" class="error">
+          课程暂时加载失败。<button class="retry" @click="retry">重新加载</button>
+        </p>
+        <div v-else class="skeleton-grid" role="status" aria-label="正在加载课程">
+          <div class="sk-main"></div>
+          <div class="sk-side"><i></i><i></i><i></i></div>
         </div>
-        <h1>
-          让编程学习<br />更简单，<span
-            >更有趣<svg viewBox="0 0 180 14" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M2 11C50 0 134 -3 177 6Q182 9 175 10C114 5 68 8 4 14Q-2 14 2 11"
-              /></svg
-          ></span>
-        </h1>
-        <p>从基础入门到项目实战，AI 助教陪你边学边练。</p>
-        <div class="line">
-          <RouterLink class="action" to="/courses">探索课程<Icon name="arrow" /></RouterLink>
-          <RouterLink class="action secondary" to="/teaching"
-            ><Icon name="sparkle" />体验 AI 助教</RouterLink
-          >
-        </div>
-      </div>
-      <img src="/images/desk.webp" fetchpriority="high" alt="" width="1672" height="941" />
-    </section>
-    <section class="selection">
-      <div class="toolbar">
-        <h2>精选课程</h2>
-        <div class="subjects">
-          <button
-            v-for="value in data?.subjects"
-            :key="value"
-            class="chip-option"
-            :aria-pressed="subject === value"
-            @click="subject = value"
-          >
-            {{ value || '全部' }}
-          </button>
-        </div>
-        <RouterLink
-          class="text-link"
-          :to="{ path: '/courses', query: { level1: subject || undefined } }"
-          >查看全部<Icon name="next" :size="16"
-        /></RouterLink>
-      </div>
-      <CourseSkeleton v-if="loading" />
-      <div v-else-if="courses.length" :key="subject" class="card-grid">
-        <CourseCard v-for="course in courses" :course="course" :key="course.courseId" />
-      </div>
-      <RequestState
-        v-else
-        :loading="loading"
-        :error="error"
-        empty="当前方向暂无公开课程"
-        @retry="retry"
-      />
-    </section>
+      </section>
+    </div>
+
+    <div class="home-reveal">
+      <LearningFlow />
+    </div>
+
+    <div class="home-reveal">
+      <ClosingSection :logged-in="auth.isLoggedIn" />
+    </div>
   </div>
 </template>
+
 <style scoped>
-.home {
-  padding-top: 28px;
+.featured-skeleton {
+  padding: clamp(56px, 7vw, 104px) 0 clamp(32px, 4vw, 56px);
 }
-.hero {
-  position: relative;
-  isolation: isolate;
-  background: linear-gradient(110deg, #fff6eb, #ffe5ce 68%, #ffdec1);
-  box-shadow: inset 0 0 0 1px #e68f3b20;
-  overflow: hidden;
-  border-radius: 24px;
-  display: flex;
-  align-items: center;
+
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+  gap: 22px;
 }
-.hero::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  background: radial-gradient(#d070233b 1px, transparent 1.2px) 0 0 / 17px 17px;
-  mask-image: linear-gradient(100deg, transparent 28%, black 54%, transparent 67%, black);
+
+.sk-main,
+.sk-side i {
+  border-radius: var(--h-radius);
+  background: linear-gradient(100deg, #fff 30%, #fff4e8 50%, #fff 70%);
+  background-size: 200% 100%;
+  animation: sk 1.4s linear infinite;
 }
-.hero img {
-  position: absolute;
-  right: 3%;
-  width: 47%;
-  height: auto;
-  z-index: -1;
-  mask-image:
-    linear-gradient(90deg, transparent, black 7%, black 94%, transparent),
-    linear-gradient(0deg, transparent, black 2%, black 98%, transparent);
-  mask-composite: intersect;
+
+.sk-main {
+  min-height: 420px;
 }
-.intro {
-  padding: clamp(32px, 3.2vw, 46px) 0 clamp(34px, 3.6vw, 50px) 5.4%;
+
+.sk-side {
+  display: grid;
+  gap: 16px;
 }
-.hello {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font:
-    700 14px/1.3 Consolas,
-    monospace;
-  color: var(--mbz-brand-dark);
-  letter-spacing: 1.6px;
+
+.sk-side i {
+  min-height: 120px;
+  border-radius: 22px;
 }
-.hello i {
-  width: 7px;
-  height: 14px;
-  background: currentColor;
-  margin-left: -5px;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .hello i {
-    animation: blink 1.1s steps(2) 3;
-  }
-  h1 svg {
-    animation: trace 0.6s 0.2s var(--ease-out) backwards;
-  }
-  .hero img {
-    animation: appear 0.55s var(--ease-out);
-  }
-  @keyframes blink {
-    50% {
-      opacity: 0;
-    }
-  }
-  @keyframes trace {
-    from {
-      clip-path: inset(0 100% 0 0);
-    }
-    to {
-      clip-path: inset(0);
-    }
-  }
-  @keyframes appear {
-    from {
-      transform: translateY(7px) scale(0.98);
-    }
+
+@keyframes sk {
+  to {
+    background-position: -200% 0;
   }
 }
-.hero h1 {
-  margin: 15px 0 18px;
-  font-size: clamp(40px, 4vw, 58px);
-  font-weight: 900;
-  line-height: 1.22;
-  color: #211f20;
-  letter-spacing: -0.035em;
+
+.error {
+  padding: 28px;
+  border-radius: var(--h-radius);
+  background: #fff;
+  border: 1px solid var(--h-line);
+  color: var(--h-ink-soft);
 }
-h1 span {
-  color: var(--mbz-brand);
-  position: relative;
-  white-space: nowrap;
+
+.retry {
+  margin-left: 8px;
+  border: 0;
+  background: none;
+  min-height: 44px;
+  color: var(--h-brand-deep);
+  font-weight: 700;
+  text-decoration: underline;
 }
-h1 svg {
-  width: 102%;
-  position: absolute;
-  bottom: -5px;
-  left: 0;
-}
-.intro p {
-  text-wrap: balance;
-  font-size: clamp(15px, 1.2vw, 17px);
-  color: #625950;
-}
-.intro .line {
-  margin-top: 27px;
-  gap: 15px;
-}
-.intro .action {
-  min-height: 48px;
-  font-size: 16px;
-  border-radius: 12px;
-  padding: 0 24px;
-  gap: 11px;
-}
-.intro .secondary {
-  border-color: #30231b1c;
-  background: #ffffffcf;
-}
-.intro .secondary svg {
-  color: var(--mbz-brand);
-}
-.selection {
-  margin-top: 36px;
-}
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 32px;
-  margin-bottom: 22px;
-}
-.toolbar h2 {
-  font-size: 27px;
-  letter-spacing: -0.6px;
-}
-.toolbar a {
-  margin-left: auto;
-}
-.subjects {
-  display: flex;
-  gap: 5px;
-  overflow: auto;
-  scrollbar-width: none;
-}
-@media (max-width: 950px) {
-  .toolbar {
-    gap: 12px;
+
+@media (max-width: 1040px) {
+  .skeleton-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .intro .action {
-    padding: 0 16px;
-    font-size: 14px;
-  }
-  .intro p {
-    max-width: 300px;
-  }
-  .chip-option {
-    padding-inline: 11px;
+
+  .sk-main {
+    min-height: 260px;
   }
 }
-@media (max-width: 800px) {
-  .toolbar {
-    flex-wrap: wrap;
-    margin-bottom: 16px;
-  }
-  .toolbar h2 {
-    font-size: 23px;
-  }
-  .subjects {
-    order: 3;
-    width: 100%;
-  }
-  .hero img {
-    right: 1%;
-    width: 48%;
-  }
-  .intro {
-    padding-left: 4%;
-  }
-  .intro .line {
-    gap: 8px;
-  }
-  .intro .action {
-    padding: 0 12px;
-    gap: 6px;
-  }
-}
-@media (max-width: 700px) {
-  .home {
-    padding-top: 16px;
-  }
-  .hero {
-    display: block;
-    background: linear-gradient(170deg, #fff4e8, #ffe5ce 65%);
-    border-radius: 19px;
-  }
-  .intro {
-    padding: 26px 12px 0;
-    text-align: center;
-  }
-  .hello,
-  .intro .line {
-    justify-content: center;
-  }
-  .intro .line {
-    margin-top: 18px;
-    gap: 10px;
-  }
-  .intro .action {
-    min-height: 42px;
-  }
-  .hello {
-    font-size: 12px;
-  }
-  .hero h1 {
-    font-size: clamp(32px, 9vw, 41px);
-    margin: 9px 0 14px;
-  }
-  .intro p {
-    margin: auto;
-    font-size: 13px;
-    max-width: none;
-  }
-  .hero img {
-    position: relative;
-    display: block;
-    width: min(74%, 288px);
-    margin: 12px auto;
-    right: auto;
-  }
-  .selection {
-    margin-top: 24px;
-  }
-  .subjects {
-    gap: 0;
-  }
-  .chip-option {
-    font-size: 13px;
-    padding: 7px 9px;
-  }
-}
-@media (max-width: 360px) {
-  .intro .action {
-    font-size: 13px;
-    padding-inline: 9px;
-  }
-  .intro p {
-    max-width: 220px;
-  }
-  .intro .line {
-    gap: 6px;
+
+@media (prefers-reduced-motion: reduce) {
+  .sk-main,
+  .sk-side i {
+    animation: none;
   }
 }
 </style>

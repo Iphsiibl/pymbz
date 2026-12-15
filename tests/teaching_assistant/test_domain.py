@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 from contexts.teaching_assistant.domain.chunking import (
-    chunk_document, _split_sections, ALL_STRATEGIES,
+    ALL_STRATEGIES,
+    _split_sections,
+    chunk_document,
 )
 from contexts.teaching_assistant.domain.models import RetrievalHit
 from contexts.teaching_assistant.domain.rules import (
-    build_sources, NO_EVIDENCE_ANSWER, OUT_OF_SCOPE_ANSWER, is_out_of_scope,
+    NO_EVIDENCE_ANSWER,
+    OUT_OF_SCOPE_ANSWER,
+    build_sources,
+    focused_topic,
+    is_context_followup,
+    is_out_of_scope,
+    rerank_hits,
 )
-
 
 MD = """# 第一章 总览
 
@@ -110,3 +117,45 @@ def test_build_sources_exposes_doc_title():
     hit = RetrievalHit("c1", "15_大模型Agent", "Agent 到底是什么", "# Agent",
                        "内容", 0.9)
     assert build_sources([hit])[0].doc_title == "15_大模型Agent"
+
+
+def test_rerank_boosts_focused_term_in_heading():
+    # "什么是切片"：标题命中"切片"的块向量分更低，但应当排到前面并过阈值
+    heading_hit = RetrievalHit("c1", "12_RAG与向量检索", "文档切片", "### 文档切片",
+                               "例如原始文档，退货政策……", 0.33)
+    summary_hit = RetrievalHit("c2", "12_RAG与向量检索", "总结概述", "## 总结概述",
+                               "文档→清洗→切片→Embedding→建立索引", 0.41)
+    out = rerank_hits([summary_hit, heading_hit], "什么是切片", top_k=5, min_score=0.5)
+    assert out
+    assert out[0].chunk_id == "c1"
+    assert out[0].score >= 0.5
+
+
+def test_rerank_still_filters_unrelated_low_score_hits():
+    hit = RetrievalHit("c3", "04_MVC架构", "MVC 是什么", "## MVC 是什么",
+                       "MVC 是把应用分成三层", 0.46)
+    assert rerank_hits([hit], "什么是切片", top_k=5, min_score=0.5) == []
+
+
+def test_rerank_extracts_subject_from_varied_question_forms():
+    agent_hit = RetrievalHit("a1", "15_大模型Agent", "Agent 类型", "# Agent 类型",
+                             "Agent 有不同类型", 0.417)
+    slice_hit = RetrievalHit("s1", "12_RAG与向量检索", "文档切片", "### 文档切片",
+                             "父子切片、标题切片、递归切片", 0.357)
+    for question in ("切片有几种形式", "切片有哪些类型", "切片的分类"):
+        out = rerank_hits([agent_hit, slice_hit], question, top_k=5, min_score=0.5)
+        assert out and out[0].chunk_id == "s1", question
+
+
+def test_short_followup_detection():
+    assert is_context_followup("在哪里购买") is True
+    assert is_context_followup("怎么买") is True
+    assert is_context_followup("那它多少钱") is True
+    assert is_context_followup("什么是切片") is False
+    assert is_context_followup("购买域名的方式和流程是什么") is False
+    assert is_context_followup("") is False
+
+
+def test_focused_topic_strips_verb_prefix():
+    assert focused_topic("购买域名的方式和流程是什么") == "域名"
+    assert focused_topic("什么是切片") == "切片"

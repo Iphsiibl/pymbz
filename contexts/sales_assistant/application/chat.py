@@ -127,6 +127,8 @@ class SalesChatUseCase:
         )
         if reply.degraded:
             logger.info("话术已降级为兜底模板，conversationId=%s", command.conversation_id)
+        elif reply.repaired:
+            logger.info("话术含违规句，已按句修剪，conversationId=%s", command.conversation_id)
 
         # 运行期上下文（多轮记忆）与落库记录是两件事：先写记忆，再落库
         self._memory.append(command.conversation_id, "user", command.message)

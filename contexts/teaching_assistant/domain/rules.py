@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from contexts.teaching_assistant.domain.models import RetrievalHit, SourceRef
 
@@ -24,8 +25,14 @@ _REALTIME_TOPICS = (
     "天气", "气温", "温度", "降水", "下雨", "股市", "股价", "股票行情",
     "汇率", "油价", "彩票", "比分", "实时新闻", "今日新闻",
 )
-_NOW_WORDS = ("今天", "今日", "现在", "此刻", "当前", "实时", "刚才", "目前", "这会儿", "明天", "本周", "这周")
-_META_WORDS = ("课件", "文档", "举例", "例子", "讲解", "怎么查", "如何查", "工具调用", "是不是", "什么是")
+_NOW_WORDS = (
+    "今天", "今日", "现在", "此刻", "当前", "实时",
+    "刚才", "目前", "这会儿", "明天", "本周", "这周",
+)
+_META_WORDS = (
+    "课件", "文档", "举例", "例子", "讲解", "怎么查",
+    "如何查", "工具调用", "是不是", "什么是",
+)
 
 
 def is_out_of_scope(question: str) -> bool:
@@ -40,6 +47,107 @@ def is_out_of_scope(question: str) -> bool:
     if any(w in q for w in _META_WORDS):
         return False
     return any(t in q for t in _REALTIME_TOPICS) and any(n in q for n in _NOW_WORDS)
+
+
+def _query_terms(question: str) -> tuple[str, ...]:
+    """提取问题里的核心词，供词面命中重排使用。
+
+    "什么是 X" / "X 是什么" / "X 有几种形式" 这类短问句，Embedding 往往只给 0.3~0.4 分，
+    但课件里 X 就写在标题上。这里只提取明确的核心词（中文取问句里的 X，英文取整词），
+    不对连续中文做不可靠的分词，避免把"向量检索的原理是什么"整串当成一个词。
+    """
+    q = (question or "").strip()
+    focused = ""
+    for pattern in (
+        r"什么是\s*([\w\u4e00-\u9fff-]+)",
+        r"([\w\u4e00-\u9fff-]+)\s*是什么",
+        r"(?:解释|介绍|说明|讲讲|说一下)\s*(?:一下)?\s*([\w\u4e00-\u9fff-]+)",
+        r"([\w\u4e00-\u9fff-]+)\s*的(?:含义|意思|定义)",
+        r"([\w\u4e00-\u9fff-]{2,12}?)\s*(?:有哪几种|有几种|有哪些|有哪类|有哪种)",
+        r"([\w\u4e00-\u9fff-]{2,12}?)\s*的(?:分类|形式|类型|种类|方法|方式)",
+    ):
+        match = re.search(pattern, q)
+        if match:
+            focused = match.group(1).split("的")[0].strip("-_")
+            break
+    if len(focused) < 2 or focused in _META_WORDS:
+        focused = ""
+
+    terms: list[str] = []
+    if focused:
+        terms.append(focused)
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,}", q):
+        if word not in terms:
+            terms.append(word)
+    return tuple(terms[:4])
+
+
+_VERB_PREFIXES = ("购买", "申请", "注册", "了解", "学习", "查看", "买")
+
+
+def focused_topic(question: str) -> str:
+    """提取完整问句的主题词，供短追问补上下文使用。
+
+    例如「购买域名的方式和流程是什么」→「域名」；「什么是切片」→「切片」。
+    """
+    terms = _query_terms(question)
+    if not terms:
+        return ""
+    topic = terms[0]
+    for prefix in _VERB_PREFIXES:
+        if topic.startswith(prefix) and len(topic) > len(prefix) + 1:
+            return topic[len(prefix):]
+    return topic
+
+
+_FOLLOWUP_HINTS = (
+    "哪里", "哪儿", "在哪", "怎么", "如何", "哪个", "哪种",
+    "为什么", "那", "它", "这个", "那个",
+)
+
+
+def is_context_followup(question: str) -> bool:
+    """判断是否为省略主语的短追问（如「在哪里购买」）。
+
+    这类问题单独检索会丢失上一轮的主题（例如「购买域名的方式和流程是什么」），
+    需要在检索前把上一轮问题作为上下文拼回去；展示与落库仍用用户原文。
+    """
+    q = re.sub(r"[\s?？!！。,.，、]", "", question or "")
+    if not q or len(q) > 12:
+        return False
+    if _query_terms(question):
+        return False
+    return any(w in q for w in _FOLLOWUP_HINTS)
+
+
+def rerank_hits(
+    hits: list[RetrievalHit], question: str, *, top_k: int, min_score: float
+) -> list[RetrievalHit]:
+    """用词面命中给向量召回结果重排，再按 min_score / top_k 收口。
+
+    权重刻意保守：标题命中 +0.35、正文命中 +0.20；只调整排序，不新增内容。
+    这样"课件里没有的内容"仍会被 min_score 挡住，不会变成编造依据。
+    """
+    terms = _query_terms(question)
+    scored: list[RetrievalHit] = []
+    for hit in hits:
+        score = hit.score
+        if terms:
+            primary = terms[0]
+            if primary in hit.anchor:
+                score += 0.35
+            elif primary in hit.content:
+                score += 0.20
+            for term in terms[1:]:
+                if term in hit.anchor:
+                    score += 0.08
+                elif term in hit.content:
+                    score += 0.04
+        score = min(score, 1.0)
+        if score >= min_score:
+            scored.append(replace(hit, score=round(score, 6)))
+    scored.sort(key=lambda item: item.score, reverse=True)
+    return scored[:top_k]
 
 
 def build_sources(hits: list[RetrievalHit], excerpt_limit: int = 200) -> list[SourceRef]:

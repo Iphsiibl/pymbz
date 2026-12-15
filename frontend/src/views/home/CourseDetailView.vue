@@ -1,6 +1,6 @@
 <script setup>
 import { useRoute } from 'vue-router'
-import { fetchKnowledgePoints, loadCatalog } from '@/api/catalog'
+import { fetchCourse, fetchKnowledgePoints } from '@/api/catalog'
 import { useRequest } from '@/composables/useRequest'
 import { cover } from '@/utils/courses'
 import PurchaseActions from '@/components/PurchaseActions.vue'
@@ -12,7 +12,7 @@ const route = useRoute()
 const { data, loading, error, retry } = useRequest(
   () => route.params.courseId,
   async (id) => {
-    const [course, { items }] = await Promise.all([loadCatalog(id), fetchKnowledgePoints(id)])
+    const [course, { items }] = await Promise.all([fetchCourse(id), fetchKnowledgePoints(id)])
     return course ? { course, items } : null
   },
 )

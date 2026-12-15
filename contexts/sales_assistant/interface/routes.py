@@ -21,6 +21,8 @@ from contexts.sales_assistant.application.admin import (
     LeadQuery,
     ListConversationsUseCase,
     ListLeadsUseCase,
+    ListUnmatchedQueriesUseCase,
+    UnmatchedQueryParams,
     UpdateLeadUseCase,
 )
 from contexts.sales_assistant.application.chat import ChatCommand, SalesChatUseCase
@@ -32,6 +34,7 @@ from contexts.sales_assistant.interface.dependencies import (
     get_lead_use_case,
     get_list_conversations_use_case,
     get_list_leads_use_case,
+    get_unmatched_use_case,
     get_update_lead_use_case,
 )
 from contexts.sales_assistant.interface.schemas import (
@@ -195,3 +198,26 @@ def get_sales_conversation(
     use_case: GetConversationUseCase = Depends(get_conversation_use_case),
 ) -> dict[str, Any]:
     return ok(use_case.execute(conversation_id))
+
+
+@router.get("/unmatched-queries")
+def list_sales_unmatched_queries(
+    limit: int = 50,
+    days: int = 30,
+    scan: int = 300,
+    use_case: ListUnmatchedQueriesUseCase = Depends(get_unmatched_use_case),
+) -> dict[str, Any]:
+    """未命中问题清单（契约外，FR-028 管理端扩展）：FAQ 缺口，供运营补知识库。
+
+    回捞最近 `days` 天的 user 原话（最多 `scan` 条），用当前规则与知识库重新判定，
+    聚合出「现在也答不上」的问法。每条候选要跑一次 FAQ 检索，别当实时接口轮询。
+    """
+    return ok(
+        use_case.execute(
+            UnmatchedQueryParams(
+                limit=max(1, min(limit, 200)),
+                days=max(1, min(days, 90)),
+                scan=max(10, min(scan, 1000)),
+            )
+        )
+    )

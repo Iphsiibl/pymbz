@@ -1,9 +1,9 @@
 """FAQ 知识库检索（向量 + 关键词混合）。
 
-- 数据：`contexts/sales_assistant/resources/faq.json`（32 条，原文不改写）；
+- 数据：`contexts/sales_assistant/resources/faq.json`（33 条，原文不改写）；
 - 向量：千问 Embedding（`.env` 的 `EMBEDDING_*`，缺省回退 `QWEN_*`），1024 维；
-- 打分：`0.6 × 余弦 + 0.4 × 关键词命中`（实测「贵不贵啊」纯向量只有 0.484，
-  加权后 0.69 才稳过阈值；阈值 0.60 是校准出来的，不是拍脑袋）；
+- 打分：余弦 + 关键词命中加分（`KEYWORD_BONUS`，截断到 1）。关键词是**加分**不是加权，
+  见下方常量注释；阈值由 `tests/fixtures/faq_eval.json` 实测校准，不是拍脑袋；
 - 降级：无 key / 网络失败 / 缓存缺失 → 纯关键词打分，离线与 CI 都可用。
 """
 
@@ -13,6 +13,8 @@ import hashlib
 import json
 import math
 import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,11 +28,20 @@ logger = get_logger(__name__)
 RESOURCE = Path(__file__).resolve().parent.parent / "resources" / "faq.json"
 VECTOR_CACHE = Path("data/faq_vectors.json")
 
+# 阈值 0.60：由 tests/fixtures/faq_eval.json（54 正样本含 14 条口语/超短 + 7 负样本）
+# 经 scripts/eval_faq.py 实测校准，**不是手感值**：
+#   0.58~0.60 零误报平台区（R@1 94.4%、MRR 0.944）；
+#   0.56 及以下开始把负样本当答案（误报 1/7）；
+#   0.62 以上开始漏掉口语短问（hard 子集 R@1 从 11/14 掉到 10/14）。
+# 改这个数之前先跑评测脚本重测，否则等于把校准结果改回拍脑袋。
 HIT_THRESHOLD = 0.60
 # 关键词是**加分**而不是加权：早期写成 0.4*kw + 0.6*cos，导致纯语义命中最高只有 0.6，
 # 「课程有效期 24 个月是什么意思？」余弦 0.95 也被判 MISS。改成 cos + 0.15*kw 后再截断到 1。
 KEYWORD_BONUS = 0.15
 BATCH_SIZE = 10  # 千问 Embedding 单次上限 10 条，超过直接 400
+# 查询向量 LRU：同一条问法（用户复读、审计接口回扫历史）不重复走网络，
+# 单次 embedding 是一次 HTTP 往返，直接叠在流式首字延迟上。
+QUERY_CACHE_SIZE = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +142,8 @@ class LocalFaqIndex:
         self._cache_path = cache_path
         self._vectors: list[list[float]] | None = None
         self._vector_warned = False
+        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
+        self._cache_lock = threading.Lock()
 
     # ---------- 索引 ----------
     def _texts(self) -> list[str]:
@@ -204,7 +217,7 @@ class LocalFaqIndex:
             return self._keyword_fallback(keyword_hits)
 
         try:
-            query_vec = self._embedder.embed([text])[0]
+            query_vec = self._embed_query(text)
         except Exception as exc:  # noqa: BLE001
             logger.warning("查询向量化失败，降级为关键词匹配：%s", exc)
             return self._keyword_fallback(keyword_hits)
@@ -222,8 +235,24 @@ class LocalFaqIndex:
             if score < self._threshold:
                 break
             item = self._items[idx]
-            hits.append(FaqHit(item.faq_id, item.question, item.answer, item.category, round(score, 4)))
+            hits.append(
+                FaqHit(item.faq_id, item.question, item.answer, item.category, round(score, 4))
+            )
         return hits
+
+    def _embed_query(self, text: str) -> list[float]:
+        """查询向量带 LRU：命中直接返回，不再走一次 HTTP。"""
+        with self._cache_lock:
+            cached = self._query_cache.get(text)
+            if cached is not None:
+                self._query_cache.move_to_end(text)
+                return cached
+        vector = self._embedder.embed([text])[0]
+        with self._cache_lock:
+            self._query_cache[text] = vector
+            if len(self._query_cache) > QUERY_CACHE_SIZE:
+                self._query_cache.popitem(last=False)
+        return vector
 
     def _keyword_fallback(self, keyword_hits: list[int]) -> list[FaqHit]:
         """关键词兜底：只返回第一条命中，语义上不猜。"""

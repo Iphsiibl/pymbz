@@ -1,7 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { loadCatalog } from '@/api/catalog'
 import { fetchCourseVideos, reportVideoProgress } from '@/api/me'
 import { fetchStudy } from '@/api/vip'
 import { useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
@@ -38,13 +37,11 @@ const studyKey = computed(() => `mbz:study:${studentId.value}:${id.value}`)
 const watchStoreKey = computed(() => `mbz:video-watch:${studentId.value}`)
 
 const { data, loading, error, retry } = useRequest(id, async (courseId) => {
-  const { source, lessons, vip } = await fetchStudy(courseId)
+  const { source, lessons, vip, course } = await fetchStudy(courseId)
   if (!source) return null
-  const [course, outline] = await Promise.all([
-    loadCatalog(courseId),
-    fetchCourseVideos(courseId).catch(() => null),
-  ])
   if (!course) throw new Error('课程不存在')
+  // 首屏和课时直链共用这份进度，目录请求失败时仍可使用本机记录。
+  const outline = await fetchCourseVideos(courseId).catch(() => null)
   return { course, items: lessons?.items || [], source, vip, outline }
 })
 

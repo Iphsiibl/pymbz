@@ -47,6 +47,7 @@ jobs:
       - name: 验证前端发布与失败保护
         working-directory: .
         run: |
+          bash tests/deploy_checkout.sh
           bash tests/deploy_frontend.sh
           bash tests/deploy_upload.sh
 
@@ -114,14 +115,28 @@ jobs:
               echo "::error::目标提交落后或偏离服务器版本，已停止部署"
               exit 1
             }
-            # 强制回到 main 分支再指向新提交：服务器仓库若停在别的分支上，
-            # git reset --hard 会把提交写到那个分支，main 原地不动。
-            git checkout -B main "$target"
-            # 同步 origin/main 指针，免得 git status 一直显示落后
-            git update-ref refs/remotes/origin/main "$target"
-            echo "代码已更新到 $(git rev-parse --short HEAD)"
+            # 服务器当前版本可能还没有此脚本，始终从已校验的目标提交读取。
+            git show "$target:scripts/deploy_checkout.sh" > "$stage/deploy_checkout.sh"
+            bash "$stage/deploy_checkout.sh" "$target"
+            test "$(git rev-parse HEAD)" = "$target"
             git archive HEAD:frontend/public '*.jpg' '*.webp' | tar -x -C "$stage/frontend/dist" --skip-old-files
             (cd "$stage/frontend/dist" && sha256sum --quiet -c ../dist.sha256)
+            # Docker Hub 在国内偶尔会 TLS 重置（pull redis 等新镜像时
+            # read: connection reset by peer）。已下载的层会被 Docker 缓存，
+            # 重试一般一两次即可成功，不要因一次网络抖动让整个 deploy 失败。
+            pulled=false
+            for attempt in 1 2 3 4; do
+              if docker compose pull --ignore-buildable --policy missing --quiet; then
+                pulled=true
+                break
+              fi
+              echo "依赖镜像拉取失败（第 $attempt 次），10 秒后重试"
+              sleep 10
+            done
+            if [ "$pulled" != true ]; then
+              echo "::error::依赖镜像拉取失败，已重试 4 次"
+              exit 1
+            fi
             docker compose up -d --build backend
             bash scripts/deploy_frontend.sh "$stage/frontend/dist" frontend/dist
             rm -rf -- "$stage"

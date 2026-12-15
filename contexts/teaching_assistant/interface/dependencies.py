@@ -6,8 +6,6 @@ import os
 from functools import lru_cache
 
 from fastapi import Depends
-from shared.infrastructure.db.session import get_session
-from shared.infrastructure.llm.factory import get_llm
 from sqlalchemy.orm import Session
 
 from contexts.teaching_assistant.application.ask_service import AskService
@@ -16,6 +14,8 @@ from contexts.teaching_assistant.infrastructure.qwen_embedding import QwenEmbedd
 from contexts.teaching_assistant.infrastructure.repositories import SqlConversationRepository
 from contexts.teaching_assistant.infrastructure.retrieval import VectorRetrieval
 from contexts.teaching_assistant.infrastructure.vector_store import build_vector_store
+from shared.infrastructure.db.session import get_session
+from shared.infrastructure.llm.factory import get_llm
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +69,13 @@ def _shared_explainer() -> LLMExplanation:
 
 
 def get_ask_service(session: Session = Depends(get_session)) -> AskService:
+    repo = SqlConversationRepository(session)
     return AskService(
         embedder=_shared_embedder(),
         retrieval=_shared_retrieval(),
         explainer=_shared_explainer(),
-        repository=SqlConversationRepository(session),
+        repository=repo,
+        query_repo=repo,
     )
 
 

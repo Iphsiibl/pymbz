@@ -10,10 +10,10 @@ from typing import Protocol, runtime_checkable
 
 from contexts.platform.domain.models import (
     CategoryNode,
+    CourseCard,
     CourseKnowledge,
     CoursePage,
     CoursePurchase,
-    CourseVideoOutline,
     LearningSnapshot,
     MyCoursePage,
     PracticeRecord,
@@ -54,6 +54,18 @@ class CourseCatalogPort(Protocol):
         """某门课下的知识点（= 该课的 `video` 列表，按章节 / 课时排序）。
 
         课程不存在时返回空列表 + 空标题，**不抛异常**（页面显示空状态）。
+        """
+        ...
+
+    def list_all_listed_courses(self) -> tuple[CourseCard, ...]:
+        """主页用：一次取出全部已上架课程（不分页），按课程 id 升序。"""
+        ...
+
+    def get_course(self, *, course_id: str, include_unlisted: bool = True) -> CourseCard | None:
+        """按课程 id 直查课程卡片；不存在时返回 None。
+
+        默认包含联调课程，保持与旧版详情页通过 `includeUnlisted=true`
+        翻页查找时的可见范围一致。
         """
         ...
 
@@ -175,9 +187,7 @@ class LearningRepositoryPort(Protocol):
         """
         ...
 
-    def list_video_progress(
-        self, *, student_id: str, course_id: str
-    ) -> dict[str, VideoProgress]:
+    def list_video_progress(self, *, student_id: str, course_id: str) -> dict[str, VideoProgress]:
         """某学员在某门课下所有视频的观看进度，按 `video_id` 索引。
 
         没有观看记录的视频不出现在字典里（调用方按缺省"从未观看"处理），

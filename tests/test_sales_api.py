@@ -20,9 +20,11 @@ from contexts.sales_assistant.infrastructure.reply import LLMReplyComposer
 from contexts.sales_assistant.interface.dependencies import (
     get_catalog,
     get_composer,
+    get_faq_index,
     get_memory,
 )
 from contexts.sales_assistant.interface.routes import router
+from shared.common.enums import MessageRole, MessageSource
 from shared.common.exception.codes import ErrorCode
 from shared.infrastructure.db import get_session
 from shared.infrastructure.db.models import (
@@ -38,6 +40,7 @@ from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
 
 CHAT_URL = "/api/v1/sales/chat"
 LEADS_URL = "/api/v1/sales/leads"
+UNMATCHED_URL = "/api/v1/sales/unmatched-queries"
 
 
 @dataclass
@@ -283,3 +286,68 @@ def test_chat_stream_replace_when_llm_unusable(api: Api) -> None:
     done = events[-1][1]
     assert "课时" not in done["reply"]
     assert "机器学习入门" in done["reply"]
+
+
+# ---------------------------------------------------------------- 未命中问题清单
+
+
+class _EmptyFaq:
+    """知识库一条都命不中：模拟「用户问了但 FAQ 没覆盖」。"""
+
+    def search(self, query: str):  # noqa: ANN201 - 测试替身
+        return None
+
+    def search_topk(self, query: str, *, raw: str | None = None, k: int = 3):
+        return []
+
+
+def test_unmatched_queries_reports_questions_kb_cannot_answer(api: Api) -> None:
+    api.app.dependency_overrides[get_faq_index] = lambda: _EmptyFaq()
+    api.session.add_all(
+        [
+            ConversationMessage(
+                message_id="msg_u1",
+                conversation_id="conv_audit_1",
+                role=MessageRole.USER,
+                message="你们有线下班吗",
+                source=MessageSource.SALES,
+            ),
+            ConversationMessage(
+                message_id="msg_u2",
+                conversation_id="conv_audit_1",
+                role=MessageRole.ASSISTANT,
+                message="我们目前是线上课程。",
+                source=MessageSource.SALES,
+            ),
+            ConversationMessage(
+                message_id="msg_u3",
+                conversation_id="conv_audit_2",
+                role=MessageRole.USER,
+                message="你好",
+                source=MessageSource.SALES,
+            ),
+        ]
+    )
+    api.session.commit()
+
+    resp = api.client.get(UNMATCHED_URL)
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["scanned"] == 2  # 只回捞 user 消息
+    assert data["audited"] == 1  # 寒暄不进审计
+    assert data["total"] == 1
+    item = data["items"][0]
+    assert item["query"] == "你们有线下班吗"
+    assert item["count"] == 1
+    assert item["lastAt"].endswith("+08:00")
+
+
+def test_unmatched_queries_clamps_paging(api: Api) -> None:
+    """参数越界一律收进安全范围，别让一个 query 参数打爆 embedding 配额。"""
+    api.app.dependency_overrides[get_faq_index] = lambda: _EmptyFaq()
+    data = api.client.get(UNMATCHED_URL, params={"limit": 9999, "days": 999, "scan": 99999}).json()[
+        "data"
+    ]
+    assert data["days"] == 90
+    assert data["total"] == 0

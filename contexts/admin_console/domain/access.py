@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from shared.common.exception import AuthStudentMismatchError
 
 MODULES = {
-    "admin": ("courses", "questions", "leads", "conversations"),
+    # unmatched（销售咨询未命中问题）挂在 api 层的组合根上，见 api/routes/admin.py；
+    # 权限位与 conversations 同源，所以有会话抽检权的角色才给这个菜单。
+    "admin": ("courses", "questions", "leads", "conversations", "unmatched"),
     "teacher": ("courses", "questions"),
-    "sales": ("leads", "conversations"),
+    "sales": ("leads", "conversations", "unmatched"),
 }
 
 

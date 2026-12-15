@@ -9,6 +9,10 @@ cryptography>=42.0
 httpx>=0.27
 python-dotenv>=1.0
 
+# 会话记忆（多进程共享上下文）：配了 REDIS_URL 才真正建连，
+# 没配则仍用进程内实现；连不上自动熔断降级，不影响对话主链路。
+redis>=5.0,<7.0
+
 # 学员端鉴权（决策 D-19）：bcrypt 口令哈希 + JWT 令牌
 bcrypt>=4.0
 PyJWT>=2.8

@@ -8,12 +8,13 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from contexts.platform.application.service import ListKnowledgePointsUseCase
+from contexts.platform.application.service import GetCourseUseCase, ListKnowledgePointsUseCase
 from contexts.platform.domain.membership import study_source
 from contexts.platform.domain.ports import CoursePurchasePort
 from contexts.platform.infrastructure import membership
 from contexts.platform.infrastructure.course_access import Purpose, Scope, learning_courses
 from contexts.platform.interface.dependencies import (
+    get_course_use_case,
     get_list_knowledge_points_use_case,
     get_purchases,
 )
@@ -81,6 +82,7 @@ def course_study(
     user: User,
     purchases: CoursePurchasePort = Depends(get_purchases),
     lessons: ListKnowledgePointsUseCase = Depends(get_list_knowledge_points_use_case),
+    course_use_case: GetCourseUseCase = Depends(get_course_use_case),
 ) -> Data:
     source = study_source(purchases, user.student_id, course_id)
     if not source:
@@ -88,6 +90,12 @@ def course_study(
     vip = membership.entitlement(db, user.student_id) if source == "vip" else None
     if vip and not vip["active"]:
         return ok({"source": None, "lessons": None})
+    course = course_use_case.execute(course_id=course_id)
     return ok(
-        {"source": source, "vip": vip, "lessons": lessons.execute(course_id=course_id).to_api()}
+        {
+            "source": source,
+            "vip": vip,
+            "course": course.to_api() if course is not None else None,
+            "lessons": lessons.execute(course_id=course_id).to_api(),
+        }
     )

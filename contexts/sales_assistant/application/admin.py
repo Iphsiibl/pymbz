@@ -7,19 +7,35 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
+from contexts.sales_assistant.domain.intent import detect_intent
 from contexts.sales_assistant.domain.ports import (
+    ConversationAuditPort,
     ConversationQueryPort,
     ConversationSummary,
+    CourseCatalogPort,
+    FaqIndexPort,
     LeadFilter,
     LeadRepositoryPort,
     LeadView,
     MessageView,
 )
-from shared.common.util.date_util import iso, to_cn
+from contexts.sales_assistant.domain.unmatched import (
+    UnmatchedCandidate,
+    aggregate,
+    is_auditable,
+    needs_attention,
+)
+from shared.common.util.date_util import cn_now_naive, iso, to_cn
 
 FOLLOW_STATUSES = ("new", "following", "converted", "closed")
+
+# 单次审计回捞的用户消息上限：每条候选要跑一次 FAQ 检索，
+# 没有上限的话运营点一次列表就会打爆 embedding 配额。
+UNMATCHED_SCAN_LIMIT = 300
+UNMATCHED_DEFAULT_DAYS = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +155,77 @@ class GetConversationUseCase:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class UnmatchedQueryParams:
+    """缺口清单入参：`scan` 是回捞条数，`limit` 是最终展示条数。"""
+
+    limit: int = 50
+    days: int = UNMATCHED_DEFAULT_DAYS
+    scan: int = UNMATCHED_SCAN_LIMIT
+
+
+class ListUnmatchedQueriesUseCase:
+    """未命中问题清单（FAQ 缺口清单）。
+
+    链路：回捞最近 N 条 user 原话 → 跳过寒暄/依赖上文的 → 规则判意图 →
+    用 FAQ 检索确认是否真的没答上 → 同问法聚合计数。
+
+    这是**运营按周看的诊断接口**，不是实时列表：每条候选都要一次 embedding，
+    所以有 scan 上限；重复问法由 LocalFaqIndex 的查询向量 LRU 兜住。
+    """
+
+    def __init__(
+        self,
+        *,
+        audit: ConversationAuditPort,
+        faq_index: FaqIndexPort,
+        catalog: CourseCatalogPort,
+    ) -> None:
+        self._audit = audit
+        self._faq = faq_index
+        self._catalog = catalog
+
+    def execute(self, params: UnmatchedQueryParams) -> dict[str, Any]:
+        since = cn_now_naive() - timedelta(days=max(1, params.days))
+        messages = self._audit.recent_user_messages(limit=params.scan, since=since)
+
+        # 分类树用按天的缓存键：会话级缓存不过期，固定键会把课程更新永久钉住
+        tree_key = f"__unmatched_audit_{cn_now_naive().date().isoformat()}"
+        tree = self._catalog.get_tree(conversation_id=tree_key)
+
+        candidates: list[UnmatchedCandidate] = []
+        audited = 0
+        for message in messages:
+            if not is_auditable(message.message):
+                continue
+            audited += 1
+            intent = detect_intent(message.message, tree=tree)
+            hits = self._faq.search_topk(message.message, k=1)
+            if not needs_attention(intent, faq_hits=len(hits), query=message.message):
+                continue
+            candidates.append(
+                UnmatchedCandidate(
+                    query=message.message,
+                    conversation_id=message.conversation_id,
+                    created_at=message.created_at,
+                    intent=intent,
+                )
+            )
+
+        items = aggregate(candidates, limit=params.limit)
+        return {
+            "scanned": len(messages),
+            "audited": audited,
+            "candidates": len(candidates),
+            "total": len(items),
+            "days": params.days,
+            "items": [
+                {**item.to_api(), "lastAt": iso(to_cn(item.last_at))}
+                for item in items
+            ],
+        }
+
+
 __all__ = [
     "FOLLOW_STATUSES",
     "GetConversationUseCase",
@@ -146,5 +233,9 @@ __all__ = [
     "LeadQuery",
     "ListConversationsUseCase",
     "ListLeadsUseCase",
+    "ListUnmatchedQueriesUseCase",
+    "UNMATCHED_DEFAULT_DAYS",
+    "UNMATCHED_SCAN_LIMIT",
+    "UnmatchedQueryParams",
     "UpdateLeadUseCase",
 ]

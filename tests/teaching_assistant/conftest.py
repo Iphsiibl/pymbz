@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import pytest
 
+from contexts.teaching_assistant.domain.models import RetrievalHit
 from contexts.teaching_assistant.domain.ports import (
-    EmbeddingPort, ExplanationPort, RetrievalPort,
+    EmbeddingPort,
+    ExplanationPort,
+    RetrievalPort,
 )
-from contexts.teaching_assistant.domain.models import RetrievalHit, SourceRef
 
 
 class FakeEmbedding(EmbeddingPort):
@@ -35,8 +37,12 @@ class FakeExplainer(ExplanationPort):
 
 
 class FakeRepo:
-    def __init__(self):
+    def __init__(self, messages=None):
         self.calls = []
+        self.messages = messages or []
+
+    def list_messages(self, *, conversation_id):
+        return self.messages
 
     def save_turn(self, *, conversation_id, user_id, question, answer, sources):
         self.calls.append({
