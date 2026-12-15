@@ -10,9 +10,13 @@ from contexts.teaching_assistant.domain.rules import (
     NO_EVIDENCE_ANSWER,
     OUT_OF_SCOPE_ANSWER,
     build_sources,
+    extract_bridge_terms,
     focused_topic,
     is_context_followup,
     is_out_of_scope,
+    is_same_topic,
+    merge_hits,
+    needs_multihop,
     rerank_hits,
 )
 
@@ -159,3 +163,59 @@ def test_short_followup_detection():
 def test_focused_topic_strips_verb_prefix():
     assert focused_topic("购买域名的方式和流程是什么") == "域名"
     assert focused_topic("什么是切片") == "切片"
+
+
+def test_needs_multihop_detects_chain_questions():
+    assert needs_multihop("为什么RAG不用独立向量服务") is True
+    assert needs_multihop("切片的几种方式分别适用于什么场景") is True
+    assert needs_multihop("RAG和Agent的区别是什么") is True
+    assert needs_multihop("什么是切片？它和RAG有什么关系？") is True
+    assert needs_multihop("切片有几种形式") is False
+    assert needs_multihop("什么是切片") is False
+    assert needs_multihop("") is False
+
+
+def test_extract_bridge_terms_from_multiple_hits():
+    hits = [
+        RetrievalHit("a1", "12_RAG", "向量库选型", "## 向量库选型",
+                     "Chroma 是本地嵌入式向量库，Milvus 需要独立服务", 0.7),
+        RetrievalHit("a2", "12_RAG", "向量库对比", "## 向量库对比",
+                     "Chroma 与 Milvus 的部署方式不同", 0.6),
+    ]
+    terms = extract_bridge_terms("为什么不用独立向量服务", hits, max_terms=4)
+    assert "Chroma" in terms and "Milvus" in terms
+    assert "为什么" not in terms  # 问题里的词不当地桥接词
+
+
+def test_extract_bridge_terms_skips_terms_in_question():
+    hit = RetrievalHit("a1", "d", "向量库选型", "## 向量库选型",
+                       "Chroma 是本地嵌入式向量库", 0.7)
+    terms = extract_bridge_terms("Chroma 是什么", [hit], max_terms=4)
+    assert "Chroma" not in terms  # 问题里已有的英文词不当地桥接词
+    assert "向量库选型" in terms  # 标题主题词仍被提取
+
+
+def test_merge_hits_dedups_and_keeps_best_score():
+    low = RetrievalHit("a1", "d", "标题", "# 标题", "内容", 0.3)
+    high = RetrievalHit("a1", "d", "标题", "# 标题", "内容", 0.9)
+    other = RetrievalHit("b2", "d", "其他", "# 其他", "内容", 0.6)
+    merged = merge_hits([low], [high, other])
+    assert len(merged) == 2
+    assert merged[0].chunk_id == "a1" and merged[0].score == 0.9
+    assert merged[1].chunk_id == "b2"
+
+
+def test_is_same_topic_detects_topic_switch():
+    # 换话题：绝不能借上一轮上下文
+    assert is_same_topic("域名怎么购买", "雷欧是谁") is False
+    assert is_same_topic("量子纠缠在芯片制造中的应用", "切片有几种形式") is False
+    assert is_same_topic("", "雷欧是谁") is False
+    # 同话题追问：应当借上下文
+    assert is_same_topic("RAG的流程是什么", "流程图是什么") is True
+    assert is_same_topic("购买域名的方式和流程是什么", "在哪里购买") is True
+    assert is_same_topic("RAG是什么", "RAG有哪些应用") is True
+
+
+def test_topic_fingerprint_strips_filler_words():
+    # 仅由疑问虚词构成的两个问句不应被判为同话题
+    assert is_same_topic("什么是这", "那是什么") is False

@@ -76,6 +76,27 @@ def _query_terms(question: str) -> tuple[str, ...]:
     terms: list[str] = []
     if focused:
         terms.append(focused)
+
+    # 对比句式："父子切片和标题切片有什么区别" / "A 与 B 的差异" 取共同后缀
+    # （如 父子切片/标题切片 → 切片）作主词，A、B 作次级词，避免整串当一词。
+    pair = re.search(
+        r"([\u4e00-\u9fff]{2,10}(?:切片|检索|模型|方法|方式|类型|库))\s*(?:和|与|跟|、)\s*"
+        r"([\u4e00-\u9fff]{2,10}(?:切片|检索|模型|方法|方式|类型|库))\s*"
+        r"(?:有什么|有哪些|有何|的)?\s*(?:区别|差异|不同|分别)",
+        q,
+    )
+    if pair:
+        left, right = pair.group(1), pair.group(2)
+        common = ""
+        for size in range(1, min(len(left), len(right)) + 1):
+            if left[-size:] == right[-size:]:
+                common = left[-size:]
+            else:
+                break
+        for term in (common, left, right):
+            if len(term) >= 2 and term not in terms and term not in _META_WORDS:
+                terms.append(term)
+
     for word in re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,}", q):
         if word not in terms:
             terms.append(word)
@@ -118,6 +139,41 @@ def is_context_followup(question: str) -> bool:
     if _query_terms(question):
         return False
     return any(w in q for w in _FOLLOWUP_HINTS)
+
+
+# ---------- 话题相关性（防止跨话题借上下文串台） ----------
+# 首轮无依据时借上一轮主题词重试，前提是两轮确实是同一话题。
+# 若用户在同一个 conversation 里突然换了话题（如在"域名怎么购买"会话里问
+# "雷欧是谁"），把上一轮问题拼进来会召回到旧话题的段落，导致 LLM 一本正经
+# 地答非所问。用字符指纹（英文整词 + 中文 bigram，剔除疑问虚词）判断是否同话题。
+_FILLER_BIGRAMS = frozenset({
+    "什么", "么是", "是什", "怎么", "如何", "为何", "为什", "哪些", "哪几",
+    "哪个", "哪里", "哪儿", "多少", "是否", "是谁", "怎样", "这么",
+    "那么", "这个", "那个", "它们", "我们", "你们", "他们", "能否", "可以",
+    "一下", "请问", "告诉", "说说", "讲讲", "介绍", "解释", "分别", "之间",
+})
+
+
+def _topic_fingerprint(text: str) -> frozenset[str]:
+    """提取话题指纹：英文整词 + 中文/混合 bigram，剔除疑问虚词。"""
+    raw = (text or "").strip()
+    compact = re.sub(r"[^\w\u4e00-\u9fff]", "", raw)
+    fp = {compact[i:i + 2] for i in range(len(compact) - 1)}
+    fp -= _FILLER_BIGRAMS
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,}", raw):
+        fp.add(word.lower())
+    return frozenset(fp)
+
+
+def is_same_topic(previous: str, question: str) -> bool:
+    """两轮是否同一话题：话题指纹有交集才算。
+
+    - "域名怎么购买" vs "雷欧是谁" → False（换话题，不借上下文）
+    - "RAG的流程是什么" vs "流程图是什么" → True（追问同一事物）
+    - "购买域名的方式和流程是什么" vs "在哪里购买" → True（省略主语追问）
+    """
+    a, b = _topic_fingerprint(previous), _topic_fingerprint(question)
+    return bool(a) and bool(b) and bool(a & b)
 
 
 def rerank_hits(
@@ -167,3 +223,75 @@ def build_sources(hits: list[RetrievalHit], excerpt_limit: int = 200) -> list[So
             doc_title=h.doc_id,  # 文献名：file 来源下 doc_id 即 md 文件名（去扩展名）
         ))
     return out
+
+
+# ---------- 多跳检索（query-driven multi-hop） ----------
+# 多跳适用于答案分散在多个段落、需要串联 A→B 链式知识的问题。
+# 单跳只按原问题检索，遇到"为什么/分别/区别"这类问题往往只命中入口段落，
+# 真正答案在关联段落里。多跳先从第一跳结果里发现桥接词，再检索一次。
+_MULTIHOP_SIGNALS = (
+    "为什么", "为何", "原因", "导致", "带来", "影响",
+    "分别", "各自", "区别", "不同", "对比", "比较", "两者",
+    "那么", "然后", "接下来", "不仅", "而且", "并且",
+)
+_BRIDGE_STOPWORDS = frozenset({
+    "课件", "文档", "内容", "问题", "回答", "什么", "一个", "这个", "那个",
+    "可以", "使用", "通过", "进行", "如何", "为什么", "哪些", "怎么",
+    "是否", "以及", "并且", "但是", "因为", "所以", "部分",
+})
+
+
+def needs_multihop(question: str) -> bool:
+    """判断问题是否需要多跳检索。
+
+    命中因果 / 对比 / 递进信号，或含多个子问题（多个问号）时为 True。
+    "X 有哪些类型"这类单跳可答的问法刻意不触发，避免无谓的二次检索。
+    """
+    q = (question or "").strip()
+    if not q:
+        return False
+    if any(sig in q for sig in _MULTIHOP_SIGNALS):
+        return True
+    return q.count("?") + q.count("？") >= 2
+
+
+def extract_bridge_terms(question: str, hits: list[RetrievalHit],
+                         max_terms: int = 3) -> tuple[str, ...]:
+    """从第一跳命中块里提取桥接词，作为第二跳检索线索。
+
+    桥接词 = 出现在多个命中块里、但原问题没提到的实体/术语。
+    用「跨块出现次数（doc frequency）」排序，避免单块高频噪声词；
+    中文不做连续分词，只取标题/书名号/英文整词这类可靠单元。
+    """
+    q = question or ""
+    candidates: dict[str, set[str]] = {}
+    for h in hits:
+        units: list[str] = []
+        for title in (h.title, h.anchor):
+            clean = re.sub(r"^#{1,6}\s*", "", title or "")
+            clean = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", clean)
+            units.extend(
+                part for part in re.split(r"[\s,，。、:：/|（）()《》\[\]【】-]+", clean)
+                if 2 <= len(part) <= 12
+            )
+        units.extend(re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,}", h.content or ""))
+        units.extend(re.findall(r"《([^》]{2,20})》", h.content or ""))
+        for unit in units:
+            term = unit.strip("-_ ")
+            if (len(term) < 2 or term in q or term.isdigit()
+                    or term in _META_WORDS or term in _BRIDGE_STOPWORDS):
+                continue
+            candidates.setdefault(term, set()).add(h.chunk_id)
+    ranked = sorted(candidates.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    return tuple(term for term, _ in ranked[:max_terms])
+
+
+def merge_hits(*groups: list[RetrievalHit]) -> list[RetrievalHit]:
+    """合并多跳命中：按 chunk_id 去重，score 取各跳最大值，按分数降序。"""
+    best: dict[str, RetrievalHit] = {}
+    for group in groups:
+        for hit in group:
+            prev = best.get(hit.chunk_id)
+            if prev is None or hit.score > prev.score:
+                best[hit.chunk_id] = hit
+    return sorted(best.values(), key=lambda h: h.score, reverse=True)
