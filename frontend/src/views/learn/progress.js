@@ -1,11 +1,12 @@
 // 服务端使用 +08:00，本地使用 UTC。按同一时间轴比较，不能直接比较字符串。
-export function resumePosition(server, local) {
+export function preferServerProgress(server, local) {
   const remoteTime = Date.parse(server?.lastWatchedAt)
   const localTime = Date.parse(local?.lastAt)
-  if (server?.positionSeconds != null && (!Number.isFinite(localTime) || remoteTime >= localTime)) {
-    return server.positionSeconds
-  }
-  return local?.pos
+  return server?.positionSeconds != null && (!Number.isFinite(localTime) || remoteTime >= localTime)
+}
+
+export function resumePosition(server, local) {
+  return preferServerProgress(server, local) ? server.positionSeconds : local?.pos
 }
 
 // 同一课时串行上报，避免旧请求晚到把进度倒退。失败不阻塞下一次上报。

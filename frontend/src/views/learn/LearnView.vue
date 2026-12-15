@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { fetchCourseVideos, reportVideoProgress } from '@/api/me'
 import { fetchStudy } from '@/api/vip'
@@ -7,547 +7,786 @@ import { useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
 import { useAuthStore } from '@/stores/auth'
 import { useRequest } from '@/composables/useRequest'
 import { duration } from '@/utils/courses'
-import Icon from '@/components/Icon.vue'
-import ChapterList from '@/components/ChapterList.vue'
 import RequestState from '@/components/RequestState.vue'
-import { createProgressReporter, resumePosition } from './progress.js'
+import { createProgressReporter } from './progress.js'
 import LessonNotes from './LessonNotes.vue'
+import LearnTopBar from './components/LearnTopBar.vue'
+import LearnPlayer from './components/LearnPlayer.vue'
+import CourseOutline from './components/CourseOutline.vue'
+import LessonOverview from './components/LessonOverview.vue'
+import PracticePanel from './components/PracticePanel.vue'
+import LearnCopilot from './components/LearnCopilot.vue'
+import LearnIcon from './components/LearnIcon.vue'
+import {
+  buildProgressMap,
+  formatClock,
+  groupLessons,
+  lessonDuration,
+  lessonState,
+  summarizeProgress,
+  withLocalProgress,
+} from './model'
+import './learn.css'
 
-const route = useRoute(),
-  auth = useAuthStore()
+const route = useRoute()
+const auth = useAuthStore()
 const id = computed(() => route.params.courseId)
-const storage = computed(() => 'mbz:study:' + auth.studentId + ':' + id.value)
+const studentId = computed(
+  () => auth.user?.studentId || auth.user?.student_id || auth.studentId || '',
+)
+const studyKey = computed(() => `mbz:study:${studentId.value}:${id.value}`)
+const watchStoreKey = computed(() => `mbz:video-watch:${studentId.value}`)
+
 const { data, loading, error, retry } = useRequest(id, async (courseId) => {
   const { source, lessons, vip, course } = await fetchStudy(courseId)
   if (!source) return null
   if (!course) throw new Error('课程不存在')
-  return { course, items: lessons.items, source, vip }
+  // 首屏和课时直链共用这份进度，目录请求失败时仍可使用本机记录。
+  const outline = await fetchCourseVideos(courseId).catch(() => null)
+  return { course, items: lessons?.items || [], source, vip, outline }
 })
+
 const selected = ref('')
-const largeText = ref(false)
-const focused = ref(false)
-const index = computed(() => data.value?.items.findIndex((i) => i.videoId === selected.value) ?? -1)
-const current = computed(() => data.value?.items[index.value])
-
-// —— 假视频播放（引擎：/fake-video-engine.js，零媒体文件） ——
-// 观看进度双写：后端 student_video_progress（学情 / 考试联动的唯一数据源）
-// + 本机镜像（观看记录面板离线兜底）。
-const ENGINE_SRC = '/fake-video-engine.js?v=1.2.0'
-let enginePromise = null
-let engineInstance = null
-const report = createProgressReporter(reportVideoProgress, () =>
-  auth.token === localStorage.getItem('mbz_token') ? auth.token : null,
-)
-const syncStatus = ref('')
-let latestReport = 0
-const videoOpen = ref(false)
-const playerHost = ref(null)
+const activeTab = ref('overview')
+const mode = ref('standard')
+const readingFocus = ref(false)
+const readingFontIndex = ref(1)
+const readingFontSizes = [16, 18, 20, 22, 24]
+const readingFontSize = computed(() => readingFontSizes[readingFontIndex.value])
+const progressMap = ref({})
 const resumeNote = ref('')
-const watchLog = ref([])
-const serverProgress = ref({}) // videoId -> 服务端进度（恢复续播优先用）
-let outlineRequest = null
-let outlineRequestKey = ''
+const syncByVideo = ref(new Map())
+const syncState = computed(() => syncByVideo.value.get(selected.value)?.state || 'idle')
+const failedReports = new Map()
+const sessionToken = auth.token
+const report = createProgressReporter(sendProgress, () =>
+  auth.token === sessionToken && localStorage.getItem('mbz_token') === sessionToken ? sessionToken : null,
+)
+let narrowQuery = null
+let theaterPrevOverflow = null
+const playerRef = ref(null)
+const topbarRef = ref(null)
+const outlineOpen = ref(true)
+const outlineDrawerOpen = ref(false)
+const isNarrow = ref(
+  typeof window !== 'undefined' && window.matchMedia('(max-width: 960px)').matches,
+)
 
-function loadEngineLib() {
-  if (window.FakeVideoEngine) return Promise.resolve()
-  if (!enginePromise) {
-    enginePromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script')
-      script.src = ENGINE_SRC
-      script.onload = () => window.FakeVideoEngine ? resolve() : script.onerror()
-      script.onerror = () => {
-        script.remove()
-        enginePromise = null
-        reject(new Error('播放器加载失败，请重试'))
+const TABS = [
+  { key: 'overview', label: '概览', icon: 'book' },
+  { key: 'notes', label: '学习笔记', icon: 'note' },
+  { key: 'ai', label: 'AI 助教', icon: 'sparkle' },
+  { key: 'practice', label: '练习与考试', icon: 'code' },
+]
+
+const items = computed(() => data.value?.items || [])
+const totalCount = computed(() => items.value.length)
+const index = computed(() => items.value.findIndex((item) => item.videoId === selected.value))
+const current = computed(() => items.value[index.value] || null)
+const currentProgress = computed(() =>
+  current.value ? progressMap.value[current.value.videoId] || null : null,
+)
+const isCompleted = computed(() => Boolean(currentProgress.value?.completed))
+const summaryProgress = computed(() => summarizeProgress(items.value, progressMap.value))
+const completedCount = computed(() => summaryProgress.value.completedCount)
+const progressPercent = computed(() => summaryProgress.value.percent)
+
+const chapters = computed(() =>
+  groupLessons(items.value).map((chapter) => ({
+    ...chapter,
+    items: chapter.items.map((lesson) => {
+      const progress = progressMap.value[lesson.videoId]
+      return {
+        ...lesson,
+        status: lessonState(progress),
+        watchedPercent: progress?.watchedPercent || 0,
+        examReady: Boolean(progress?.examReady),
       }
-      document.head.appendChild(script)
-    })
-  }
-  return enginePromise
-}
+    }),
+  })),
+)
+const chapterIndex = computed(() => {
+  const byId = chapters.value.findIndex((chapter) => chapter.id === current.value?.chapterId)
+  if (byId >= 0) return byId
+  const byLesson = chapters.value.findIndex((chapter) =>
+    chapter.items.some((item) => item.videoId === current.value?.videoId),
+  )
+  return Math.max(0, byLesson)
+})
+const currentChapter = computed(() => chapters.value[chapterIndex.value] || null)
+const positionLabel = computed(() => {
+  if (!data.value || !current.value) return ''
+  return `第 ${chapterIndex.value + 1} 章 · 第 ${index.value + 1} / ${totalCount.value} 节`
+})
+const readingAvailable = computed(() => Boolean(current.value?.summary?.trim()))
+const courseReadyCount = computed(
+  () => items.value.filter((item) => progressMap.value[item.videoId]?.examReady).length,
+)
+const resumePosition = computed(() => {
+  const lesson = current.value
+  const progress = currentProgress.value
+  if (!lesson || !progress || progress.completed) return 0
+  const total = Number(lesson.durationSeconds) || 0
+  const position = Number(progress.positionSeconds) || 0
+  return position > 15 && position < total * 0.95 ? position : 0
+})
+const outlineExpanded = computed(() => {
+  if (isNarrow.value) return outlineDrawerOpen.value
+  if (mode.value === 'reading' && readingFocus.value) return false
+  return outlineOpen.value
+})
 
-function watchStoreKey() {
-  return 'mbz:video-watch:' + auth.studentId
-}
-function readStore() {
+function readLocalStore() {
   try {
-    return JSON.parse(localStorage.getItem(watchStoreKey()) || '{}')
+    return JSON.parse(localStorage.getItem(watchStoreKey.value) || '{}') || {}
   } catch {
     return {}
   }
 }
-function writeStore(map) {
+
+function writeLocalStore(map) {
   try {
-    localStorage.setItem(watchStoreKey(), JSON.stringify(map))
+    localStorage.setItem(watchStoreKey.value, JSON.stringify(map))
   } catch {
-    /* 隐私模式下放弃持久化 */
+    /* 隐私模式或存储已满时放弃本机镜像，继续使用页面内存状态 */
   }
-}
-function chapterTitleOf(lesson) {
-  return lesson?.chapterTitle || '课程内容'
-}
-function chapterIndexOf(lesson) {
-  const ids = [...new Set((data.value?.items || []).map((item) => item.chapterId))]
-  return Math.max(0, ids.indexOf(lesson?.chapterId))
-}
-function saveRecord(lesson, patch) {
-  if (!lesson || !data.value) return
-  const map = readStore()
-  const prev = map[lesson.videoId] || {}
-  map[lesson.videoId] = {
-    courseId: id.value,
-    courseTitle: data.value.course.title,
-    chapterTitle: chapterTitleOf(lesson),
-    videoTitle: lesson.title,
-    pos: Math.round(patch.pos ?? prev.pos ?? 0),
-    watched: (prev.watched || 0) + Math.round(patch.watchedDelta || 0),
-    lastAt: new Date().toISOString(),
-    completedAt: patch.completedAt || prev.completedAt || null,
-  }
-  writeStore(map)
-  refreshLog()
-  // 后端上报（契约 §2.23）：写入 student_video_progress，学情 / 考试即联动。
-  // 播放器给的是小数秒，这里取整再报（库里记的是整秒）。
-  const version = ++latestReport
-  syncStatus.value = '同步中…'
-  report(lesson.videoId, {
-    positionSeconds: Math.round(patch.pos ?? 0),
-    watchedDeltaSeconds: Math.round(patch.watchedDelta || 0),
-    completed: Boolean(patch.completedAt),
-  }).then(result => {
-    if (version !== latestReport || current.value !== lesson) return
-    syncStatus.value = result?.videoId === lesson.videoId ? '已同步' : '未同步'
-  }).catch(error => {
-    if (version === latestReport && current.value === lesson) syncStatus.value = '同步失败'
-    if (error?.code === 70007 && current.value === lesson) retry()
-  })
-}
-function refreshLog() {
-  const map = readStore()
-  watchLog.value = Object.entries(map)
-    .filter(([, record]) => record.courseId === id.value)
-    .map(([videoId, record]) => ({ videoId, ...record }))
-    .sort((a, b) => (b.lastAt || '').localeCompare(a.lastAt || ''))
-    .slice(0, 8)
-}
-function recordFor(lesson) {
-  return readStore()[lesson?.videoId] || null
-}
-function fmtSec(s) {
-  s = Math.max(0, Math.round(s || 0))
-  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
-}
-function fmtDate(iso) {
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime())
-    ? ''
-    : date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-function extractServerProgress(outline) {
-  const map = {}
-  for (const chapter of outline.chapters || []) {
-    for (const video of chapter.videos || []) {
-      if (video.progress) map[video.videoId] = video.progress
+function persistSelected(lessonId) {
+  try {
+    if (lessonId) localStorage.setItem(studyKey.value, lessonId)
+  } catch {
+    /* 当前选择只保留在页面内 */
+  }
+}
+
+function mergePayloads(first, second) {
+  return {
+    positionSeconds: second.positionSeconds ?? first.positionSeconds ?? 0,
+    watchedDeltaSeconds:
+      Math.max(0, Math.round(Number(first.watchedDeltaSeconds) || 0)) +
+      Math.max(0, Math.round(Number(second.watchedDeltaSeconds) || 0)),
+    completed: Boolean(first.completed || second.completed),
+  }
+}
+
+// 同课时由主分支的 reporter 串行发送，跨课时互不阻塞。重试仅补发尚未同步的增量。
+async function sendProgress(videoId, payload) {
+  const failed = failedReports.get(videoId)
+  const next = failed ? mergePayloads(failed, payload) : payload
+  failedReports.delete(videoId)
+  try {
+    const result = await reportVideoProgress(videoId, next)
+    if (result?.videoId !== videoId) throw new Error('进度同步响应不匹配')
+    return result
+  } catch (error) {
+    if (error?.code !== 70007) failedReports.set(videoId, next)
+    throw error
+  }
+}
+
+async function enqueueProgress(lesson, payload) {
+  const videoId = lesson.videoId
+  const request = report(videoId, payload)
+  syncByVideo.value.set(videoId, { state: 'saving', request })
+  try {
+    const result = await request
+    if (syncByVideo.value.get(videoId)?.request !== request) return
+    syncByVideo.value.set(videoId, { state: result ? 'saved' : 'idle' })
+  } catch (error) {
+    if (syncByVideo.value.get(videoId)?.request !== request) return
+    if (error?.code === 70007) {
+      syncByVideo.value.delete(videoId)
+      if (current.value === lesson) retry()
+    } else {
+      syncByVideo.value.set(videoId, { state: 'error' })
     }
   }
-  return map
 }
 
-// 学习页首屏恢复进度、直链进入后立即播放都会用到同一份目录，合并成一次请求。
-function loadServerProgress() {
-  const courseId = id.value
-  if (outlineRequest && outlineRequestKey === courseId) return outlineRequest
-  outlineRequestKey = courseId
-  const request = fetchCourseVideos(courseId)
-    .then(extractServerProgress)
-    .catch(() => {
-      if (outlineRequest === request) {
-        outlineRequest = null
-        outlineRequestKey = ''
-      }
-      return null
+function retrySync() {
+  if (current.value && syncState.value === 'error') enqueueProgress(current.value, {})
+}
+
+function recordProgress(
+  lesson,
+  { positionSeconds = 0, watchedDeltaSeconds = 0, completedAt = null, completed = false, send = true } = {},
+) {
+  if (!lesson || !data.value || auth.token !== sessionToken) return
+  const now = new Date().toISOString()
+  const position = Math.max(0, Math.round(Number(positionSeconds) || 0))
+  const delta = Math.max(0, Math.round(Number(watchedDeltaSeconds) || 0))
+  const store = readLocalStore()
+  const previous = store[lesson.videoId] || {}
+  const nextCompletedAt = completedAt || previous.completedAt || null
+  store[lesson.videoId] = {
+    courseId: id.value,
+    courseTitle: data.value.course.title,
+    chapterTitle: lesson.chapterTitle || '课程内容',
+    videoTitle: lesson.title,
+    pos: position,
+    watched: Math.round((Number(previous.watched) || 0) + delta),
+    lastAt: now,
+    completedAt: nextCompletedAt,
+  }
+  writeLocalStore(store)
+
+  const previousMap = progressMap.value[lesson.videoId]
+  const nextMap = withLocalProgress(
+    previousMap,
+    lesson,
+    {
+      positionSeconds: position,
+      watchedDeltaSeconds: delta,
+      completedAt: nextCompletedAt,
+      lastWatchedAt: now,
+    },
+    now,
+  )
+  progressMap.value = { ...progressMap.value, [lesson.videoId]: nextMap }
+
+  if (send) {
+    enqueueProgress(lesson, {
+      positionSeconds: position,
+      watchedDeltaSeconds: delta,
+      completed: Boolean(completed || nextMap.completed),
     })
-  outlineRequest = request
-  return request
+  }
 }
 
-/**
- * 服务端观看进度（契约 §2.22）：换设备也能接着看。
- * 直达链接（?v=videoId）时首屏就可能用到，这里按需补拉一次。
- */
-async function ensureServerProgress(lesson) {
-  if (serverProgress.value[lesson?.videoId]) return
-  const courseId = id.value
-  const map = await loadServerProgress()
-  if (map && id.value === courseId) serverProgress.value = map
-}
-
-async function openVideo() {
-  const lesson = current.value
-  if (!lesson || !data.value) return
-  try {
-    await loadEngineLib()
-  } catch (err) {
-    resumeNote.value = err.message
+function prepareLesson(lessonId) {
+  const lesson = items.value.find((item) => item.videoId === lessonId)
+  if (!lesson) {
+    resumeNote.value = ''
     return
   }
-  if (!data.value || current.value !== lesson) return
-  await ensureServerProgress(lesson)
-  if (!data.value || current.value !== lesson) return
-  videoOpen.value = true
-  await nextTick()
-  if (!playerHost.value || !data.value || current.value !== lesson) return
-  engineInstance?.destroy()
-  const total = Math.max(30, lesson.durationSeconds || 600)
-  const hue = (210 + chapterIndexOf(lesson) * 67) % 360
-  const record = recordFor(lesson)
-  syncStatus.value = ''
-  engineInstance = new window.FakeVideoEngine(playerHost.value, {
-    title: data.value.course.title,
-    subtitle: `${chapterTitleOf(lesson)} · ${lesson.title}`,
-    duration: total,
-    sceneCount: 1,
-    palette: [{ c1: `hsl(${hue} 45% 20%)`, c2: `hsl(${hue} 55% 36%)` }],
-    autoplay: true,
-    onProgress: (pos, watchedDelta) => saveRecord(lesson, { pos, watchedDelta }),
-    onEnded: (watchedDelta) => {
-      saveRecord(lesson, {
-        pos: total,
-        watchedDelta,
-        completedAt: new Date().toISOString(),
-      })
-      resumeNote.value = '本节视频已看完'
-    },
-  })
-  // 续播位置：服务端与本机取更新的一方（换设备也能接着看）
-  const server = serverProgress.value[lesson.videoId]
-  const resumePos = resumePosition(server, record)
-  if (resumePos > 15 && resumePos < total * 0.95) {
-    engineInstance.seek(resumePos, { silent: true })
-    resumeNote.value = `已从上次位置 ${fmtSec(resumePos)} 继续播放`
+  const progress = progressMap.value[lessonId]
+  if (progress?.completed) {
+    resumeNote.value = '本节已看完'
+    return
+  }
+  const total = Number(lesson.durationSeconds) || 0
+  const position = Number(progress?.positionSeconds) || 0
+  if (position > 15 && position < total * 0.95) {
+    resumeNote.value = `已从上次位置 ${formatClock(position)} 继续播放`
   } else {
-    resumeNote.value = ''
+    resumeNote.value = position > 0 ? `上次看到 ${formatClock(position)}` : ''
   }
 }
 
-function closeVideo() {
-  engineInstance?.destroy()
-  engineInstance = null
-  videoOpen.value = false
+watch(selected, (lessonId) => prepareLesson(lessonId), { flush: 'sync' })
+
+function onProgress(value, watchedDeltaSeconds) {
+  const lesson = current.value
+  if (!lesson) return
+  const total = lessonDuration(lesson)
+  const position = Math.min(total, Math.max(0, Number(value) || 0))
+  if (resumeNote.value.startsWith('已从上次位置')) resumeNote.value = ''
+  recordProgress(lesson, { positionSeconds: position, watchedDeltaSeconds })
+}
+
+function onEnded(watchedDeltaSeconds = 0) {
+  const lesson = current.value
+  if (!lesson) return
+  const total = lessonDuration(lesson)
+  recordProgress(lesson, {
+    positionSeconds: total,
+    watchedDeltaSeconds,
+    completedAt: new Date().toISOString(),
+    completed: true,
+  })
+  resumeNote.value = '本节视频已完成'
 }
 
 function markCompleted() {
   const lesson = current.value
-  if (!lesson || !engineInstance) return
-  engineInstance.seek(engineInstance.cfg.duration)
+  if (!lesson || isCompleted.value) return
+  // 新版引擎跳到结尾会触发 ended。仅引擎尚未就绪时由页面补记一次。
+  if (!playerRef.value?.completeVisual()) onEnded()
+  resumeNote.value = '已标记完成'
 }
 
-useEntitlementExpiry(() => data.value?.vip, retry)
-watch(data, (value) => {
-  if (!value) {
-    closeVideo()
-    serverProgress.value = {}
-    outlineRequest = null
-    outlineRequestKey = ''
+function select(lessonId) {
+  const target = items.value.find((item) => item.videoId === lessonId)
+  if (!target) return
+  if (lessonId !== selected.value) {
+    playerRef.value?.pause()
+    selected.value = lessonId
+    persistSelected(lessonId)
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }
+  if (isNarrow.value && outlineDrawerOpen.value) closeOutlineDrawer()
+}
+
+function goRelative(delta) {
+  const next = items.value[index.value + delta]
+  if (next) select(next.videoId)
+}
+
+function changeFontSize(delta) {
+  readingFontIndex.value = Math.min(
+    readingFontSizes.length - 1,
+    Math.max(0, readingFontIndex.value + delta),
+  )
+}
+
+function setMode(next) {
+  if (next === mode.value) return
+  if (next === 'reading' && !readingAvailable.value) return
+  mode.value = next
+}
+
+function onGlobalKeydown(event) {
+  if (event.key === 'Escape' && mode.value === 'theater' && !document.fullscreenElement) {
+    setMode('standard')
+  }
+}
+
+watch(mode, (next, previous) => {
+  if (next === 'theater') {
+    if (theaterPrevOverflow === null) theaterPrevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', onGlobalKeydown)
+    if (isNarrow.value) outlineDrawerOpen.value = false
+  } else if (previous === 'theater') {
+    if (theaterPrevOverflow !== null) {
+      document.body.style.overflow = theaterPrevOverflow
+      theaterPrevOverflow = null
+    }
+    window.removeEventListener('keydown', onGlobalKeydown)
+  }
+  if (next === 'reading') {
+    readingFocus.value = false
+    playerRef.value?.pause()
+  }
+})
+
+watch(readingAvailable, (available) => {
+  if (!available && mode.value === 'reading') setMode('standard')
+})
+
+function onNarrowChange(event) {
+  isNarrow.value = event.matches
+  if (!event.matches) outlineDrawerOpen.value = false
+}
+
+function openOutlineDrawer() {
+  outlineDrawerOpen.value = true
+}
+
+function closeOutlineDrawer({ focusBack = true } = {}) {
+  if (!outlineDrawerOpen.value) return
+  outlineDrawerOpen.value = false
+  if (focusBack) nextTick(() => topbarRef.value?.focusOutline())
+}
+
+function toggleOutline() {
+  if (mode.value === 'reading' && readingFocus.value) {
+    readingFocus.value = false
     return
   }
-  let last
-  try {
-    last = localStorage.getItem(storage.value)
-  } catch {
-    /* 隐私模式下仍可阅读 */
+  if (isNarrow.value) {
+    if (outlineDrawerOpen.value) closeOutlineDrawer()
+    else openOutlineDrawer()
+  } else {
+    outlineOpen.value = !outlineOpen.value
   }
-  selected.value =
-    value.items.find((i) => i.videoId === last)?.videoId || value.items[0]?.videoId || ''
-  refreshLog()
-  // 「去观看」直达（?v=videoId）：定位到那一课时并直接展开播放器
-  jumpToRequested()
-  // 拉取服务端观看进度（契约 §2.22）：跨设备恢复续播 / 已看完状态
-  loadServerProgress().then((map) => {
-    if (data.value !== value || !map) return
-    serverProgress.value = map
-  })
-})
-/**
- * 「去观看」入口：出题 / 考试页的提醒卡点「去观看」时带 `?v=videoId` 跳过来，
- * 这里定位到那一课时并自动展开播放器（换课时后点别处的「去观看」同样生效）。
- */
-function jumpToRequested() {
-  const wanted = String(route.query.v || '')
-  if (!wanted || !data.value) return
-  const target = data.value.items.find((item) => item.videoId === wanted)
-  if (!target) return
-  select(target.videoId)
-  // 播放器已经开着时 select() 会自己换片重开；没开则在这里展开
-  if (!videoOpen.value) openVideo()
 }
+
+function closeOutline() {
+  if (isNarrow.value) closeOutlineDrawer()
+  else outlineOpen.value = false
+}
+
+function onTabKeydown(event, currentIndex) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  let nextIndex = currentIndex
+  if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % TABS.length
+  else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + TABS.length) % TABS.length
+  else if (event.key === 'Home') nextIndex = 0
+  else nextIndex = TABS.length - 1
+  activeTab.value = TABS[nextIndex].key
+  nextTick(() => document.getElementById(`learn-tab-${TABS[nextIndex].key}`)?.focus())
+}
+
+function flushPlayback() {
+  playerRef.value?.flush?.()
+}
+
+function handleVisibility() {
+  if (document.visibilityState === 'hidden') flushPlayback()
+}
+
+watch(
+  data,
+  (value) => {
+    if (!value) {
+      selected.value = ''
+      progressMap.value = {}
+      resumeNote.value = ''
+      outlineDrawerOpen.value = false
+      readingFocus.value = false
+      return
+    }
+    progressMap.value = buildProgressMap(
+      value.items,
+      value.outline?.chapters || [],
+      readLocalStore(),
+    )
+    let remembered = ''
+    try {
+      remembered = localStorage.getItem(studyKey.value) || ''
+    } catch {
+      /* 忽略本机存储不可用 */
+    }
+    const wanted = String(route.query.v || '')
+    const target =
+      value.items.find((item) => item.videoId === wanted) ||
+      value.items.find((item) => item.videoId === remembered) ||
+      value.items[0] ||
+      null
+    selected.value = target?.videoId || ''
+    prepareLesson(selected.value)
+    activeTab.value = 'overview'
+    readingFocus.value = false
+    mode.value = 'standard'
+    if (isNarrow.value) outlineDrawerOpen.value = false
+  },
+  { immediate: true },
+)
+
 watch(
   () => route.query.v,
-  () => jumpToRequested(),
+  (wanted) => {
+    if (!wanted || !data.value) return
+    const target = data.value.items.find((item) => item.videoId === wanted)
+    if (target) select(target.videoId)
+  },
 )
-function select(lessonId) {
-  selected.value = lessonId
-  try {
-    localStorage.setItem(storage.value, lessonId)
-  } catch {
-    /* 阅读位置仅保留在当前页面 */
+
+useEntitlementExpiry(() => data.value?.vip, retry)
+
+onMounted(() => {
+  narrowQuery = window.matchMedia('(max-width: 960px)')
+  isNarrow.value = narrowQuery.matches
+  narrowQuery.addEventListener('change', onNarrowChange)
+  document.addEventListener('visibilitychange', handleVisibility)
+  window.addEventListener('pagehide', flushPlayback)
+})
+
+onBeforeUnmount(() => {
+  narrowQuery?.removeEventListener('change', onNarrowChange)
+  document.removeEventListener('visibilitychange', handleVisibility)
+  window.removeEventListener('pagehide', flushPlayback)
+  window.removeEventListener('keydown', onGlobalKeydown)
+  if (theaterPrevOverflow !== null) {
+    document.body.style.overflow = theaterPrevOverflow
+    theaterPrevOverflow = null
   }
-  if (videoOpen.value) openVideo()
-  else resumeNote.value = ''
-  window.scrollTo(0, 0)
-}
-function checkAccess() {
-  if (document.visibilityState === 'visible') retry()
-}
-onMounted(() => document.addEventListener('visibilitychange', checkAccess))
-onUnmounted(() => {
-  document.removeEventListener('visibilitychange', checkAccess)
-  engineInstance?.destroy()
-  engineInstance = null
+  flushPlayback()
 })
 </script>
+
 <template>
-  <div class="shell page stack">
-    <div class="line spread">
-      <RouterLink to="/my-courses" class="text-link"><Icon name="back" />我的课程</RouterLink>
-      <RouterLink :to="{ name: 'course-detail', params: { courseId: id } }" class="text-link"
-        >课程详情</RouterLink
-      >
-    </div>
-    <template v-if="data">
-      <div class="line">
-        <h1>{{ data.course.title }}</h1>
-        <RouterLink v-if="data.source === 'vip'" to="/vip" class="text-link">VIP 畅学中</RouterLink>
+  <div
+    class="learn-page"
+    :class="{
+      'is-theater': mode === 'theater',
+      'is-reading': mode === 'reading',
+      'is-focus-reading': mode === 'reading' && readingFocus,
+    }"
+  >
+    <LearnTopBar
+      v-if="data"
+      ref="topbarRef"
+      :course-title="data.course.title"
+      :position="positionLabel"
+      :completed="completedCount"
+      :total="totalCount"
+      :mode="mode"
+      :reading-available="readingAvailable"
+      :outline-open="outlineExpanded"
+      @update:mode="setMode"
+      @toggle-outline="toggleOutline"
+    />
+    <header v-else class="learn-topbar learn-topbar--plain">
+      <div class="learn-topbar__inner">
+        <RouterLink to="/my-courses" class="learn-topbar__back">
+          <LearnIcon name="back" :size="17" /><span>我的课程</span>
+        </RouterLink>
+        <strong class="learn-topbar__title">课程学习</strong>
       </div>
-      <div class="room" :class="{ focused }">
-        <div class="stack">
-          <section v-if="videoOpen" class="panel video-panel">
-            <div ref="playerHost" class="player-host"></div>
-            <div class="line spread video-foot">
-              <span>模拟视频<span v-if="syncStatus"> · 进度{{ syncStatus }}</span></span>
-              <button class="chip-option" type="button" @click="markCompleted">标记看完</button>
-            </div>
-          </section>
-          <article class="panel stack">
-            <div class="line spread accent">
-              <span>{{
-                current ? '课时摘要 · ' + (index + 1) + ' / ' + data.items.length : '课程概览'
-              }}</span>
-              <span v-if="current" class="line"
-                ><Icon name="clock" />{{ duration(current.durationSeconds) }}</span
-              >
-            </div>
-            <div class="line spread">
-              <h2>{{ current?.title || '课程介绍' }}</h2>
-              <div class="line reading-tools">
-                <button
-                  class="chip-option"
-                  :aria-pressed="largeText"
-                  @click="largeText = !largeText"
+    </header>
+
+    <template v-if="data">
+      <div
+        class="learn-workspace"
+        :class="{
+          'is-outline-hidden':
+            !isNarrow && (!outlineOpen || (mode === 'reading' && readingFocus)),
+        }"
+      >
+        <div class="learn-main-column">
+          <div class="study-main">
+            <div v-show="mode !== 'reading'" class="study-primary">
+              <template v-if="current">
+                <div class="player-section">
+                  <LearnPlayer
+                    ref="playerRef"
+                    :lesson="current"
+                    :chapter-index="chapterIndex"
+                    :course-title="data.course.title"
+                    :resume-position="resumePosition"
+                    @progress="onProgress"
+                    @ended="onEnded"
+                  />
+                </div>
+
+                <div class="lesson-bar">
+                  <div class="lesson-head">
+                    <div class="lesson-head__text">
+                      <span class="lesson-kicker">
+                        {{ current.chapterTitle || '课程内容' }} · 第 {{ index + 1 }} / {{ totalCount }} 节
+                      </span>
+                      <h1 class="lesson-title">{{ current.title }}</h1>
+                    </div>
+                    <div class="lesson-meta">
+                      <span class="lesson-duration">
+                        <LearnIcon name="clock" :size="15" />{{ duration(current.durationSeconds) || '时长未标' }}
+                      </span>
+                      <span v-if="isCompleted" class="lesson-done">
+                        <LearnIcon name="check" :size="14" />已看完
+                      </span>
+                      <span v-if="resumeNote" class="lesson-resume">{{ resumeNote }}</span>
+                    </div>
+                  </div>
+
+                  <div class="lesson-actions">
+                    <div class="lesson-actions__left">
+                      <button
+                        type="button"
+                        class="lp-btn lp-btn--secondary"
+                        :disabled="index === 0"
+                        @click="goRelative(-1)"
+                      >
+                        <LearnIcon name="back" :size="16" />上一节
+                      </button>
+                      <button
+                        v-if="!isCompleted"
+                        type="button"
+                        class="lp-btn lp-btn--ghost"
+                        @click="markCompleted"
+                      >
+                        <LearnIcon name="check" :size="16" />标记完成
+                      </button>
+                    </div>
+                    <div class="lesson-actions__right">
+                      <span v-if="syncState === 'saving'" class="lesson-sync" role="status">保存中…</span>
+                      <button
+                        v-else-if="syncState === 'error'"
+                        type="button"
+                        class="lesson-sync lesson-sync--error"
+                        title="进度已保存在本机，云端同步失败，点击重试"
+                        @click="retrySync"
+                      >
+                        同步失败 · 重试
+                      </button>
+                      <button
+                        v-if="index + 1 < totalCount"
+                        type="button"
+                        class="lp-btn lp-btn--primary"
+                        @click="goRelative(1)"
+                      >
+                        下一节<LearnIcon name="next" :size="16" />
+                      </button>
+                      <RouterLink v-else to="/practice" class="lp-btn lp-btn--primary">
+                        去自主练习<LearnIcon name="arrow" :size="16" />
+                      </RouterLink>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="aux-tabs" role="tablist" aria-label="学习辅助">
+                  <button
+                    v-for="(tab, tabIndex) in TABS"
+                    :id="`learn-tab-${tab.key}`"
+                    :key="tab.key"
+                    type="button"
+                    class="aux-tab"
+                    role="tab"
+                    :aria-selected="activeTab === tab.key"
+                    :aria-controls="`learn-panel-${tab.key}`"
+                    :tabindex="activeTab === tab.key ? 0 : -1"
+                    @click="activeTab = tab.key"
+                    @keydown="onTabKeydown($event, tabIndex)"
+                  >
+                    <LearnIcon :name="tab.icon" :size="17" />{{ tab.label }}
+                  </button>
+                </div>
+
+                <div
+                  v-for="tab in TABS"
+                  v-show="activeTab === tab.key"
+                  :id="`learn-panel-${tab.key}`"
+                  :key="tab.key"
+                  class="aux-panel"
+                  role="tabpanel"
+                  :aria-labelledby="`learn-tab-${tab.key}`"
                 >
-                  大字阅读
-                </button>
-                <button class="chip-option" :aria-pressed="focused" @click="focused = !focused">
-                  {{ focused ? '显示目录与工具' : '专注阅读' }}
-                </button>
+                  <LessonOverview
+                    v-if="tab.key === 'overview'"
+                    :lesson="current"
+                    :course="data.course"
+                    :has-content="Boolean(current.hasContent)"
+                  />
+                  <LessonNotes
+                    v-if="tab.key === 'notes'"
+                    :key="`${studyKey}:note:${selected || 'overview'}`"
+                    :storage-key="`${studyKey}:note:${selected || 'overview'}`"
+                    :lesson-title="current.title"
+                    :chapter-title="current.chapterTitle || ''"
+                  />
+                  <LearnCopilot
+                    v-if="tab.key === 'ai'"
+                    :lesson-id="selected"
+                    :course-title="data.course.title"
+                    :chapter-title="current.chapterTitle || ''"
+                    :lesson-title="current.title"
+                    :lesson-summary="current.summary || ''"
+                  />
+                  <PracticePanel
+                    v-if="tab.key === 'practice'"
+                    :chapter-title="current.chapterTitle || ''"
+                    :chapter-videos="currentChapter?.items || []"
+                    :course-ready-count="courseReadyCount"
+                    :course-total-count="totalCount"
+                  />
+                </div>
+              </template>
+              <div v-else class="learn-empty learn-empty--page">
+                本课程暂未发布章节和视频，可以阅读课程概览或前往课程详情查看介绍。
               </div>
             </div>
-            <p :class="{ large: largeText }">
-              {{
-                current
-                  ? current.summary || '暂无课时摘要'
-                  : data.course.description || '暂无课程介绍'
-              }}
-            </p>
-            <p class="notice">
-              {{
-                current
-                  ? '视频为本地合成的假视频占位（可拖进度条）。观看进度会写入学习记录表，学情分析「已完成视频」与章节考试「可选视频」随之联动。'
-                  : '本课程暂未发布章节和视频，可以阅读简介、记录学习计划或向 AI 助教提问。'
-              }}
-            </p>
-            <div v-if="current" class="line spread watch-row">
-              <button class="action watch" type="button" @click="videoOpen ? closeVideo() : openVideo()">
-                {{ videoOpen ? '收起播放器' : '▶ 观看本节视频' }}
-              </button>
-              <span v-if="resumeNote" class="resume-note">{{ resumeNote }}</span>
-              <span v-else-if="recordFor(current)" class="resume-note muted-note">
-                {{
-                  recordFor(current).completedAt
-                    ? '已看完'
-                    : '上次看到 ' + fmtSec(recordFor(current).pos)
-                }}
-              </span>
+
+            <div v-show="mode === 'reading'" class="reading-view">
+              <template v-if="current">
+                <div class="reading-head">
+                  <div class="reading-head__text">
+                    <span class="reading-kicker">READING MODE</span>
+                    <h1 class="reading-title">{{ current.title }}</h1>
+                    <p class="reading-meta">
+                      {{ current.chapterTitle || '课程内容' }} · 第 {{ index + 1 }} / {{ totalCount }} 节 · {{ duration(current.durationSeconds) || '时长未标' }}
+                    </p>
+                  </div>
+                  <div class="reading-tools">
+                    <div class="reading-font" role="group" aria-label="阅读字号">
+                      <button
+                        type="button"
+                        class="reading-tool-btn"
+                        :disabled="readingFontIndex === 0"
+                        aria-label="减小字号"
+                        @click="changeFontSize(-1)"
+                      >
+                        A−
+                      </button>
+                      <button
+                        type="button"
+                        class="reading-tool-btn"
+                        :disabled="readingFontIndex === readingFontSizes.length - 1"
+                        aria-label="增大字号"
+                        @click="changeFontSize(1)"
+                      >
+                        A+
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      class="lp-btn lp-btn--secondary lp-btn--sm"
+                      :aria-pressed="readingFocus"
+                      @click="readingFocus = !readingFocus"
+                    >
+                      <LearnIcon name="focus" :size="15" />{{ readingFocus ? '显示目录' : '专注阅读' }}
+                    </button>
+                  </div>
+                </div>
+                <div class="reading-body" :style="{ fontSize: readingFontSize + 'px' }">
+                  <p v-if="current.summary" class="reading-text">{{ current.summary }}</p>
+                  <div v-else class="learn-empty learn-empty--compact">
+                    本课时暂无文字内容，可返回标准模式观看视频。
+                  </div>
+                  <p class="reading-note">
+                    <LearnIcon name="info" :size="14" />
+                    <span>阅读模式仅展示本课时的文字简介；完整课件可在「AI 助教」的课件依据中查看。</span>
+                  </p>
+                </div>
+                <div class="reading-nav">
+                  <button
+                    type="button"
+                    class="lp-btn lp-btn--secondary"
+                    :disabled="index === 0"
+                    @click="goRelative(-1)"
+                  >
+                    <LearnIcon name="back" :size="16" />上一节
+                  </button>
+                  <button
+                    v-if="index + 1 < totalCount"
+                    type="button"
+                    class="lp-btn lp-btn--primary"
+                    @click="goRelative(1)"
+                  >
+                    下一节<LearnIcon name="next" :size="16" />
+                  </button>
+                  <RouterLink v-else to="/practice" class="lp-btn lp-btn--primary">
+                    去自主练习<LearnIcon name="arrow" :size="16" />
+                  </RouterLink>
+                </div>
+              </template>
             </div>
-            <div v-if="current" class="line spread">
-              <button
-                class="action secondary"
-                :disabled="index === 0"
-                @click="select(data.items[index - 1].videoId)"
-              >
-                <Icon name="back" />上一节
-              </button>
-              <button
-                v-if="index + 1 < data.items.length"
-                class="action"
-                @click="select(data.items[index + 1].videoId)"
-              >
-                下一节<Icon name="next" />
-              </button>
-              <RouterLink v-else to="/practice" class="action"
-                >自主练习<Icon name="arrow"
-              /></RouterLink>
-            </div>
-          </article>
-          <LessonNotes
-            :key="storage + selected"
-            :storage-key="storage + ':note:' + (selected || 'overview')"
-          />
+          </div>
         </div>
-        <aside v-show="!focused" class="stack">
-          <section v-if="current" class="panel stack">
-            <h2>课程目录</h2>
-            <ChapterList :items="data.items" interactive :active="selected" @select="select" />
-          </section>
-          <section class="panel stack">
-            <h2>观看记录</h2>
-            <p class="muted note-small">这里显示本机记录，学情和考试以已同步的进度为准。</p>
-            <ol v-if="watchLog.length" class="watch-log">
-              <li v-for="record in watchLog" :key="record.videoId">
-                <span class="wl-title" :title="record.chapterTitle + ' · ' + record.videoTitle">{{
-                  record.videoTitle
-                }}</span>
-                <span class="wl-meta">
-                  {{ record.completedAt ? '✓ 已看完' : '看到 ' + fmtSec(record.pos) }}
-                  · {{ fmtDate(record.lastAt) }}
-                </span>
-              </li>
-            </ol>
-            <p v-else class="muted">还没有观看记录，点上方「观看本节视频」开始。</p>
-          </section>
-          <section class="panel stack">
-            <h2>学习工具</h2>
-            <RouterLink class="action secondary" to="/teaching"
-              ><Icon name="sparkle" />向 AI 助教提问</RouterLink
-            >
-            <div v-if="current" class="line spread">
-              <RouterLink class="text-link" to="/practice"><Icon name="code" />自主练习</RouterLink>
-              <RouterLink class="text-link" to="/exam"><Icon name="note" />章节考试</RouterLink>
-            </div>
-          </section>
-        </aside>
+
+        <CourseOutline
+          v-if="chapters.length"
+          :chapters="chapters"
+          :selected="selected"
+          :completed-count="completedCount"
+          :total-count="totalCount"
+          :progress-percent="progressPercent"
+          :course-id="id"
+          :is-narrow="isNarrow"
+          :drawer-open="outlineDrawerOpen"
+          :hidden="!outlineOpen || (mode === 'reading' && readingFocus)"
+          @select="select"
+          @close="closeOutline"
+        />
       </div>
+
+      <div
+        v-if="isNarrow && outlineDrawerOpen"
+        class="learn-outline-backdrop"
+        aria-hidden="true"
+        @click="closeOutlineDrawer()"
+      ></div>
     </template>
-    <RequestState
-      v-else
-      :loading="loading"
-      :error="error"
-      @retry="retry"
-      empty="当前课程暂无有效权益，已保存的进度会保留。"
-    >
-      <RouterLink class="action" to="/vip">开通或续订 VIP</RouterLink>
-      <RouterLink class="action secondary" :to="{ name: 'course-detail', params: { courseId: id } }"
-        >查看课程详情</RouterLink
+
+    <div v-else class="learn-state-wrap">
+      <RequestState
+        :loading="loading"
+        :error="error"
+        @retry="retry"
+        empty="当前课程暂无有效权益，已保存的进度会保留。"
       >
-    </RequestState>
+        <div class="learn-state-actions">
+          <RouterLink class="lp-btn lp-btn--primary" to="/vip">开通或续订 VIP</RouterLink>
+          <RouterLink
+            class="lp-btn lp-btn--secondary"
+            :to="{ name: 'course-detail', params: { courseId: id } }"
+          >
+            查看课程详情
+          </RouterLink>
+        </div>
+      </RequestState>
+    </div>
   </div>
 </template>
-<style scoped>
-.room {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(340px, 32%);
-  gap: var(--gap);
-}
-article {
-  border-top: 4px solid var(--mbz-brand);
-}
-article p {
-  line-height: 1.95;
-  white-space: pre-wrap;
-}
-article p:not(.notice) {
-  font-size: 17px;
-}
-.room.focused {
-  grid-template-columns: minmax(0, 820px);
-  justify-content: center;
-}
-.reading-tools {
-  gap: 4px;
-}
-.reading-tools button {
-  padding: 7px 12px;
-}
-article p.large:not(.notice) {
-  font-size: 21px;
-  line-height: 2;
-}
-/* —— 视频学习（假视频占位） —— */
-.video-panel {
-  padding: 0;
-  overflow: hidden;
-}
-.player-host {
-  min-height: 120px;
-}
-.video-foot {
-  padding: 10px 14px;
-  color: var(--mbz-muted);
-  font-size: 12.5px;
-  border-top: 1px solid var(--mbz-line);
-}
-.watch-row {
-  align-items: center;
-  gap: 12px;
-}
-.watch {
-  background: var(--mbz-brand);
-  color: #fff;
-  border: 0;
-}
-.watch:hover {
-  filter: brightness(1.08);
-}
-.resume-note {
-  color: var(--mbz-muted);
-  font-size: 13px;
-}
-.note-small {
-  font-size: 12.5px;
-  margin: 0;
-}
-.watch-log {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 10px;
-}
-.watch-log li {
-  display: grid;
-  gap: 2px;
-  border-bottom: 1px dashed var(--mbz-line);
-  padding-bottom: 8px;
-}
-.watch-log li:last-child {
-  border-bottom: 0;
-  padding-bottom: 0;
-}
-.wl-title {
-  font-weight: 600;
-  font-size: 14px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wl-meta {
-  color: var(--mbz-muted);
-  font-size: 12.5px;
-}
-@media (max-width: 900px) {
-  .room {
-    grid-template-columns: 100%;
-  }
-}
-</style>

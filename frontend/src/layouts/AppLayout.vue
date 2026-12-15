@@ -32,7 +32,7 @@ function logout() {
 </script>
 <template>
   <a href="#page-main" class="skip">跳到主要内容</a>
-  <header @keydown.esc="expanded = false">
+  <header v-if="route.name !== 'learn'" @keydown.esc="expanded = false">
     <div class="shell bar">
       <RouterLink to="/" aria-label="码帮智首页"><BrandMark /></RouterLink>
       <nav :class="{ expanded }" id="main-nav">

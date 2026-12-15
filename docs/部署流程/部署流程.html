@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>码帮智 · 部署与上线流程演示</title>
+<style>
+  :root {
+    --bg: #07111f;
+    --bg2: #0c1b30;
+    --panel: rgba(18, 36, 60, 0.78);
+    --panel2: rgba(13, 28, 49, 0.9);
+    --line: rgba(120, 180, 255, 0.18);
+    --line-strong: rgba(120, 180, 255, 0.38);
+    --text: #e8f1ff;
+    --muted: #93a9c4;
+    --accent: #4cc9f0;
+    --accent2: #7b61ff;
+    --green: #3ddc97;
+    --amber: #ffb454;
+    --red: #ff6b81;
+    --blue: #5b9dff;
+    --radius: 16px;
+    --shadow: 0 18px 50px rgba(0, 0, 0, 0.34);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    background:
+      radial-gradient(1100px 600px at 8% -8%, rgba(76, 201, 240, 0.16), transparent 60%),
+      radial-gradient(900px 600px at 100% 0%, rgba(123, 97, 255, 0.18), transparent 58%),
+      linear-gradient(160deg, var(--bg), var(--bg2) 55%, #081728);
+    color: var(--text);
+    min-height: 100vh;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 34px 22px 64px; }
+  header.hero {
+    display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+    gap: 18px; margin-bottom: 26px;
+  }
+  .eyebrow {
+    font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase;
+    color: var(--accent); font-weight: 700; margin-bottom: 6px;
+  }
+  h1 { font-size: clamp(24px, 3.6vw, 38px); margin: 0 0 8px; line-height: 1.25; }
+  h1 span { background: linear-gradient(90deg, var(--accent), #9d8bff);
+    -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .subtitle { color: var(--muted); font-size: 14px; max-width: 680px; margin: 0; }
+  .live {
+    display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line);
+    background: var(--panel); padding: 9px 14px; border-radius: 999px;
+    font-size: 12.5px; color: #c9dcf5; white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+    box-shadow: 0 0 0 0 rgba(61, 220, 151, 0.55); animation: pulse 2s infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(61, 220, 151, 0.5); }
+    70% { box-shadow: 0 0 0 9px rgba(61, 220, 151, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(61, 220, 151, 0); }
+  }
+  .tabs {
+    display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px;
+    border-bottom: 1px solid var(--line); padding-bottom: 12px;
+  }
+  .tab-btn {
+    appearance: none; border: 1px solid transparent; background: transparent;
+    color: var(--muted); padding: 8px 15px; border-radius: 10px; cursor: pointer;
+    font-size: 14px; font-weight: 600; transition: 0.18s;
+  }
+  .tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .tab-btn.active {
+    color: #061425; background: linear-gradient(90deg, var(--accent), #8fd8ff);
+    border-color: transparent;
+  }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: 22px; backdrop-filter: blur(8px);
+  }
+  .tab-panel { display: none; animation: fade 0.25s ease; }
+  .tab-panel.active { display: block; }
+  @keyframes fade { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+  h2 { font-size: 18px; margin: 0 0 6px; }
+  h3 { font-size: 15px; margin: 0 0 6px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+
+  /* ---------- Pipeline ---------- */
+  .pipeline-toolbar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 18px;
+  }
+  button.ctrl {
+    appearance: none; border: 1px solid var(--line-strong); background: rgba(76, 201, 240, 0.1);
+    color: var(--text); border-radius: 10px; padding: 8px 15px; cursor: pointer;
+    font-size: 13px; font-weight: 600; transition: 0.18s;
+  }
+  button.ctrl:hover { background: rgba(76, 201, 240, 0.22); }
+  button.ctrl.primary { background: linear-gradient(90deg, #3fb9e8, #7b61ff); border-color: transparent; color: #fff; }
+  button.ctrl:disabled { opacity: 0.45; cursor: not-allowed; }
+  .progress-wrap { flex: 1; min-width: 160px; height: 8px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .progress-bar { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width 0.35s ease; }
+  .step-counter { font-size: 12.5px; color: var(--muted); min-width: 68px; text-align: right; font-variant-numeric: tabular-nums; }
+  .pipeline {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px;
+    margin-bottom: 18px;
+  }
+  .node {
+    position: relative; border: 1px solid var(--line); background: var(--panel2);
+    border-radius: 13px; padding: 13px 11px; cursor: pointer; min-height: 112px;
+    transition: transform 0.18s, border-color 0.18s, background 0.18s, box-shadow 0.18s;
+    display: flex; flex-direction: column; gap: 6px; text-align: left; color: var(--text);
+  }
+  .node:hover { transform: translateY(-2px); border-color: var(--line-strong); }
+  .node .num {
+    width: 22px; height: 22px; border-radius: 50%; font-size: 11px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(120,180,255,0.14); color: #a9c8ef; flex: 0 0 auto;
+  }
+  .node .n-title { font-size: 12.5px; font-weight: 700; line-height: 1.35; }
+  .node .n-actor { font-size: 10.5px; color: var(--muted); margin-top: auto; }
+  .node.done { border-color: rgba(61, 220, 151, 0.36); }
+  .node.done .num { background: rgba(61, 220, 151, 0.18); color: var(--green); }
+  .node.active {
+    border-color: var(--accent);
+    background: linear-gradient(160deg, rgba(76, 201, 240, 0.17), rgba(123, 97, 255, 0.14));
+    box-shadow: 0 0 0 1px rgba(76, 201, 240, 0.35), 0 8px 28px rgba(76, 201, 240, 0.18);
+    transform: translateY(-3px);
+  }
+  .node.active .num { background: var(--accent); color: #051424; }
+  .node.jump .num { background: rgba(255, 180, 84, 0.22); color: var(--amber); }
+  .detail {
+    display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 16px;
+    border-top: 1px solid var(--line); padding-top: 18px;
+  }
+  .detail-main, .detail-side {
+    background: rgba(7, 18, 33, 0.5); border: 1px solid var(--line); border-radius: 13px;
+    padding: 16px 17px;
+  }
+  .detail-badge {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
+    border: 1px solid var(--line); padding: 4px 9px; border-radius: 99px; margin-bottom: 10px;
+  }
+  .detail-title { font-size: 16px; font-weight: 700; margin-bottom: 6px; }
+  .detail-desc { color: #c6d7ec; font-size: 13.5px; margin: 0 0 12px; }
+  .code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #04101e; border: 1px solid rgba(120,180,255,0.16); border-radius: 9px;
+    padding: 10px 12px; font-size: 12px; color: #b6e4ff; overflow-x: auto; white-space: pre-wrap;
+    word-break: break-word; line-height: 1.55;
+  }
+  .detail-side h3 { color: #d8e7fb; font-size: 13px; margin-bottom: 8px; }
+  .kv { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; padding: 6px 0; border-bottom: 1px dashed rgba(120,180,255,0.12); }
+  .kv:last-child { border-bottom: none; }
+  .kv span:first-child { color: var(--muted); }
+  .kv span:last-child { text-align: right; color: #dceaff; }
+  .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; margin: 2px 4px 2px 0; }
+  .tag.blue { background: rgba(91,157,255,0.16); color: #9fc4ff; }
+  .tag.green { background: rgba(61,220,151,0.15); color: #86ecc2; }
+  .tag.amber { background: rgba(255,180,84,0.15); color: #ffc982; }
+  .tag.purple { background: rgba(123,97,255,0.18); color: #c4b8ff; }
+
+  /* ---------- Topology ---------- */
+  .topo {
+    display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 8px;
+  }
+  .topo-row {
+    display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+  }
+  .topo-arrow { color: var(--accent); font-size: 20px; opacity: 0.8; }
+  .topo-box {
+    border: 1px solid var(--line-strong); background: var(--panel2); border-radius: 13px;
+    padding: 12px 16px; min-width: 170px; cursor: pointer; transition: 0.18s;
+  }
+  .topo-box:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .topo-box .tb-title { font-weight: 700; font-size: 13.5px; }
+  .topo-box .tb-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .topo-box.cf { border-color: rgba(255,180,84,0.45); }
+  .topo-box.srv { border-color: rgba(76,201,240,0.5); }
+  .topo-box.data { border-color: rgba(123,97,255,0.5); }
+  .topo-col { display: flex; flex-direction: column; gap: 10px; }
+  .topo-note {
+    margin-top: 16px; font-size: 12.5px; color: var(--muted);
+    border-left: 3px solid var(--accent); padding-left: 12px;
+  }
+  .topo-detail {
+    margin-top: 16px; background: rgba(7,18,33,0.55); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px 16px; font-size: 13px; color: #c6d7ec; min-height: 62px;
+  }
+  .topo-detail strong { color: #fff; }
+
+  /* ---------- Timeline ---------- */
+  .timeline { position: relative; margin-left: 8px; padding-left: 26px; }
+  .timeline::before {
+    content: ""; position: absolute; left: 5px; top: 4px; bottom: 4px; width: 2px;
+    background: linear-gradient(var(--accent), var(--accent2), transparent);
+  }
+  .tl-item { position: relative; padding: 0 0 20px 4px; }
+  .tl-item::before {
+    content: ""; position: absolute; left: -26px; top: 5px; width: 12px; height: 12px;
+    border-radius: 50%; background: var(--bg2); border: 2px solid var(--accent);
+    box-shadow: 0 0 0 3px rgba(76,201,240,0.12);
+  }
+  .tl-date { font-size: 11.5px; color: var(--accent); font-weight: 700; letter-spacing: 0.04em; }
+  .tl-title { font-size: 14px; font-weight: 700; margin: 2px 0 4px; }
+  .tl-desc { font-size: 13px; color: #b9cce4; margin: 0; }
+
+  /* ---------- Incidents ---------- */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .card {
+    background: rgba(7,18,33,0.56); border: 1px solid var(--line); border-radius: 13px;
+    padding: 16px; transition: 0.18s;
+  }
+  .card:hover { border-color: var(--line-strong); transform: translateY(-2px); }
+  .card .c-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .sev { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+  .sev.red { background: var(--red); } .sev.amber { background: var(--amber); } .sev.blue { background: var(--blue); }
+  .card h3 { font-size: 13.5px; margin: 0; }
+  .card .symptom { font-size: 12.5px; color: #ffb3bf; font-family: ui-monospace, Menlo, Consolas, monospace;
+    background: rgba(255,107,129,0.08); border-radius: 7px; padding: 7px 9px; margin: 8px 0; word-break: break-word; }
+  .card p { font-size: 12.5px; color: #b9cce4; margin: 6px 0 0; }
+  .card .fix { color: #9be9c8; }
+
+  footer { margin-top: 26px; color: var(--muted); font-size: 12px; text-align: center; }
+  footer a { color: #9fc4ff; }
+
+  @media (max-width: 760px) {
+    .detail { grid-template-columns: 1fr; }
+    .wrap { padding: 22px 14px 48px; }
+    .panel { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">MBZ · Deploy &amp; Go-live Playbook</div>
+      <h1>码帮智 <span>部署与上线流程演示</span></h1>
+      <p class="subtitle">从一次 PR 合并，到 GitHub Actions 构建、SSH 传输、服务器容器重建，再到 Cloudflare Tunnel 公网访问——把整套链路走一遍。</p>
+    </div>
+    <div class="live"><span class="dot"></span> 生产：<strong>demo.youranfeng.cn</strong></div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="演示章节">
+    <button class="tab-btn active" data-tab="pipeline" role="tab" aria-selected="true">① 发布流水线</button>
+    <button class="tab-btn" data-tab="topology" role="tab" aria-selected="false">② 上线访问链路</button>
+    <button class="tab-btn" data-tab="timeline" role="tab" aria-selected="false">③ 上线时间线</button>
+    <button class="tab-btn" data-tab="incidents" role="tab" aria-selected="false">④ 事故复盘</button>
+  </nav>
+
+  <!-- 1. Pipeline -->
+  <section class="tab-panel active panel" id="tab-pipeline">
+    <h2>自动部署流水线：合并 main 即上线</h2>
+    <p class="hint">点击任意节点查看细节；点「播放演示」按顺序自动走完整条链路。服务器不直连 GitHub，代码通过 SSH 通道送达。</p>
+
+    <div class="pipeline-toolbar">
+      <button class="ctrl primary" id="playBtn">▶ 播放演示</button>
+      <button class="ctrl" id="prevBtn">← 上一步</button>
+      <button class="ctrl" id="nextBtn">下一步 →</button>
+      <div class="progress-wrap"><div class="progress-bar" id="progressBar"></div></div>
+      <div class="step-counter" id="stepCounter">1 / 11</div>
+    </div>
+
+    <div class="pipeline" id="pipeline"></div>
+
+    <div class="detail">
+      <div class="detail-main">
+        <div class="detail-badge" id="detailActor">actor</div>
+        <div class="detail-title" id="detailTitle">—</div>
+        <p class="detail-desc" id="detailDesc">—</p>
+        <div class="code" id="detailCode">—</div>
+      </div>
+      <div class="detail-side">
+        <h3>关键约束 / 产出</h3>
+        <div id="detailFacts"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Topology -->
+  <section class="tab-panel panel" id="tab-topology">
+    <h2>上线访问链路：从浏览器到数据库</h2>
+    <p class="hint">点击任意节点查看职责。公网入口走 Cloudflare Tunnel，回源到本机 8081，不经过未备案的主域拦截。</p>
+
+    <div class="topo">
+      <div class="topo-row">
+        <div class="topo-box" data-node="browser"><div class="tb-title">🧑‍💻 浏览器</div><div class="tb-sub">https://demo.youranfeng.cn</div></div>
+        <div class="topo-arrow">→</div>
+        <div class="topo-box cf" data-node="cf"><div class="tb-title">☁️ Cloudflare 边缘</div><div class="tb-sub">橙云代理 + 边缘 HTTPS</div></div>
+        <div class="topo-arrow">→</div>
+        <div class="topo-box cf" data-node="tunnel"><div class="tb-title">🚇 Cloudflare Tunnel</div><div class="tb-sub">mbz · cloudflared systemd</div></div>
+        <div class="topo-arrow">→</div>
+        <div class="topo-box" data-node="port"><div class="tb-title">🔌 127.0.0.1:8081</div><div class="tb-sub">宿主机 MBZ_HTTP_PORT</div></div>
+        <div class="topo-arrow">→</div>
+        <div class="topo-box srv" data-node="nginx"><div class="tb-title">🌐 mbz-nginx-1</div><div class="tb-sub">nginx:1.27-alpine :80</div></div>
+      </div>
+      <div class="topo-row">
+        <div class="topo-box srv" data-node="frontend"><div class="tb-title">📦 frontend/dist</div><div class="tb-sub">SPA 静态资源（bind mount）</div></div>
+        <div class="topo-arrow">↖ /</div>
+        <div class="topo-box srv" data-node="backend"><div class="tb-title">⚙️ mbz-backend-1</div><div class="tb-sub">uvicorn :8000 · alembic</div></div>
+        <div class="topo-arrow">↗ /api</div>
+        <div class="topo-box data" data-node="mysql"><div class="tb-title">🗄️ mbz-mysql-1</div><div class="tb-sub">mysql:8.0 · 卷 mysql-data</div></div>
+        <div class="topo-arrow">→</div>
+        <div class="topo-box data" data-node="redis"><div class="tb-title">⚡ mbz-redis-1</div><div class="tb-sub">redis:7-alpine · 卷 redis-data</div></div>
+      </div>
+    </div>
+
+    <div class="topo-note">
+      补充：助教向量库在命名卷 <strong>vector-store</strong>；JWT 密钥在 <strong>auth-secret</strong>；课件与运行数据通过 <strong>./data</strong> 挂载到 <strong>/app/data</strong>。主域 youranfeng.cn 未备案，京东云返回 403 JDTP，所以演示统一使用 demo 子域。
+    </div>
+    <div class="topo-detail" id="topoDetail">点击上方任意组件查看说明。</div>
+  </section>
+
+  <!-- 3. Timeline -->
+  <section class="tab-panel panel" id="tab-timeline">
+    <h2>上线过程时间线</h2>
+    <p class="hint">2026-12-10 到 2026-12-15：从 compose 跑通、CI/CD 打通，到域名上线与助教真实课件接入。</p>
+    <div class="timeline" id="timeline"></div>
+  </section>
+
+  <!-- 4. Incidents -->
+  <section class="tab-panel panel" id="tab-incidents">
+    <h2>典型事故复盘</h2>
+    <p class="hint">每个问题都留下了自动化守卫或操作约定，避免再次发生。</p>
+    <div class="cards" id="incidents"></div>
+  </section>
+
+  <footer>
+    码帮智 · 部署与上线流程演示 · 配套文档：
+    <a href="./部署与上线流程总结.md">部署与上线流程总结.md</a> ·
+    <a href="./部署手册.md">部署手册.md</a>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------------- Tabs ---------------- */
+  var tabBtns = document.querySelectorAll(".tab-btn");
+  tabBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      tabBtns.forEach(function (b) {
+        b.classList.toggle("active", b === btn);
+        b.setAttribute("aria-selected", b === btn ? "true" : "false");
+      });
+      document.querySelectorAll(".tab-panel").forEach(function (p) {
+        p.classList.toggle("active", p.id === "tab-" + btn.dataset.tab);
+      });
+    });
+  });
+
+  /* ---------------- Pipeline ---------------- */
+  var steps = [
+    {
+      title: "提交 PR / push 分支",
+      actor: "开发者",
+      short: "提交 PR",
+      desc: "从 main 切出 feat/fix/docs 分支，完成改动后 push 并创建 PR。PR 描述写清改了什么、怎么验证，关联 Issue。",
+      code: "git switch -c fix/deploy-xxx\n# 修改代码 & 本地测试\ngit push -u origin fix/deploy-xxx\n# 在 GitHub 创建 PR → main",
+      facts: [
+        ["触发条件", "pull_request 事件启动 CI"],
+        ["保护规则", "main 不直接 push；PR 合并需 CI 绿"],
+        ["敏感文件", ".env 不入库；配置只在服务器"]
+      ]
+    },
+    {
+      title: "CI · 后端检查",
+      actor: "GitHub Actions · backend",
+      short: "后端检查",
+      desc: "Python 3.11 安装依赖，依次跑依赖方向契约、测试收集守卫、pytest 覆盖率门槛（≥80%）。",
+      code: "pip install -r requirements-dev.txt\nlint-imports --no-logo\npython scripts/check_test_collection.py\npytest  # 覆盖率 < 80% 即失败",
+      facts: [
+        ["运行环境", "ubuntu-latest / Python 3.11"],
+        ["强制契约", "5 条 import-linter 契约全 KEPT"],
+        ["测试守卫", "防止测试文件未被收集导致假绿"]
+      ]
+    },
+    {
+      title: "CI · 前端检查",
+      actor: "GitHub Actions · frontend",
+      short: "前端检查",
+      desc: "Node 22 执行 npm ci、npm test、npm run build，并对部署相关脚本跑自测（checkout、frontend、upload）。",
+      code: "npm ci\nnpm test\nnpm run build\nbash tests/deploy_checkout.sh\nbash tests/deploy_frontend.sh\nbash tests/deploy_upload.sh",
+      facts: [
+        ["运行环境", "ubuntu-latest / Node 22"],
+        ["产物", "frontend/dist"],
+        ["自测", "部署脚本逻辑有回归测试"]
+      ]
+    },
+    {
+      title: "合并 main，触发 deploy",
+      actor: "GitHub Actions · deploy",
+      short: "合并 main",
+      desc: "deploy job 仅在 main 分支且仓库 Variable DEPLOY_ENABLED=true 时执行；需要 backend、frontend 都通过。",
+      code: "needs: [backend, frontend]\nif: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'\nconcurrency:\n  group: mbz-deploy\n  cancel-in-progress: false",
+      facts: [
+        ["部署开关", "DEPLOY_ENABLED=true"],
+        ["并发策略", "同一时间只跑一个部署"],
+        ["完整历史", "checkout fetch-depth: 0（打 bundle 需要）"]
+      ]
+    },
+    {
+      title: "构建前端 dist 与校验清单",
+      actor: "runner",
+      short: "构建 dist",
+      desc: "runner 上重新构建 dist，生成 dist.sha256，并把与 public 原文件完全相同的图片从 dist 中去掉以减小传输量。",
+      code: "npm ci && npm run build\n(cd dist && find . -type f -print0 | xargs -0 sha256sum) > dist.sha256\n# 省略与 public 完全相同的 jpg/webp",
+      facts: [
+        ["产物", "frontend/dist + dist.sha256"],
+        ["校验", "服务器解包后逐个文件 sha256"],
+        ["省流量", "公共图片随 git 传输，不重复上传"]
+      ]
+    },
+    {
+      title: "SSH 分块上传增量代码与 dist",
+      actor: "scripts/deploy_upload.sh",
+      short: "分块上传",
+      desc: "校验 SSH 主机指纹 → 确认服务器当前 HEAD 是目标提交祖先 → 生成增量 git bundle → 与 dist 一起分块（4MB）最多 4 路并发传输并逐块 sha256 校验。",
+      code: "git bundle create deploy.bundle HEAD ^$base\n# tar + split -b 4M\ntar -czf - ... | split -b 4M -d -a 5 - part-\n# 每块: 传输后 sha256sum --quiet -c -",
+      facts: [
+        ["主机指纹", "drone-scp 协商到 ECDSA 主机密钥"],
+        ["代码通道", "bundle 经 SSH，不直连 GitHub"],
+        ["失败重试", "每块最多 3 次，全部通过才解包"]
+      ]
+    },
+    {
+      title: "服务器安全切换代码",
+      actor: "scripts/deploy_checkout.sh",
+      short: "切换代码",
+      desc: "检查 .env 存在、校验目标提交的 nginx/default.conf 是非空普通文件、安全处理同名目录/未跟踪文件，再强制 git checkout -B main 到目标提交并同步 origin/main。",
+      code: "test -f .env || exit 1\ngit show \"$target:scripts/deploy_checkout.sh\" > ...\nbash deploy_checkout.sh \"$target\"\n# 内部执行：git checkout -B main <target>",
+      facts: [
+        ["防误删", "nginx/default.conf 缺失直接停止"],
+        ["防分支漂移", "强制停在 main"],
+        ["防挂载坑", "目录/符号链接/内容不一致都会拦截"]
+      ]
+    },
+    {
+      title: "拉取依赖镜像（自动重试）",
+      actor: "服务器 · deploy 用户",
+      short: "镜像重试",
+      desc: "执行 docker compose pull --ignore-buildable --policy missing；Docker Hub 偶发 TLS 重置时最多重试 4 次，间隔 10 秒，已下载层会被缓存。",
+      code: "for attempt in 1 2 3 4; do\n  docker compose pull --ignore-buildable --policy missing --quiet && break\n  sleep 10\ndone",
+      facts: [
+        ["典型故障", "read: connection reset by peer"],
+        ["缓存复用", "已下载层无需重下"],
+        ["兜底", "4 次全失败才报错退出"]
+      ]
+    },
+    {
+      title: "重建 backend 容器",
+      actor: "scripts/docker-entrypoint.sh",
+      short: "重建 backend",
+      desc: "docker compose up -d --build backend；入口拼装编码后的 DATABASE_URL、必要时生成并持久化 JWT 密钥、执行 alembic upgrade head，再启动 uvicorn。",
+      code: "docker compose up -d --build backend\n# 容器入口：\n# build_mysql_url() → alembic upgrade head\n# exec uvicorn api.main:app --host 0.0.0.0 --port 8000",
+      facts: [
+        ["数据库", "mysql healthcheck 通过后才启动"],
+        ["迁移", "启动时自动 alembic upgrade head"],
+        ["持久化", "mysql-data / auth-secret / vector-store / redis-data"]
+      ]
+    },
+    {
+      title: "原子替换前端并重建 nginx",
+      actor: "scripts/deploy_frontend.sh",
+      short: "替换前端",
+      desc: "校验 dist 完整性，保留旧页面引用的资源，原子替换 index.html，force-recreate nginx 重新绑定挂载 inode，然后轮询健康检查与资源 sha256。",
+      code: "bash scripts/deploy_frontend.sh \"$stage/frontend/dist\" frontend/dist\ndocker compose up -d --no-deps --force-recreate nginx\n# 轮询 30 次 × 5s: /api/v1/health + 首页 + 入口 JS/CSS sha256",
+      facts: [
+        ["修复旧坑", "bind mount 替换后必须重建 nginx"],
+        ["校验", "首页、入口资源、API 三项比对"],
+        ["失败", "输出 backend 日志并 exit 1"]
+      ]
+    },
+    {
+      title: "公网访问新版本",
+      actor: "Cloudflare Tunnel",
+      short: "公网访问",
+      desc: "用户访问 https://demo.youranfeng.cn，Cloudflare 边缘经 cloudflared 隧道回源到 127.0.0.1:8081 → nginx → backend；部署结束清理暂存目录并 prune 旧镜像。",
+      code: "curl -fsS https://demo.youranfeng.cn/api/v1/health\n# {\"code\":0,\"message\":\"ok\",\"data\":{\"status\":\"up\",...}}",
+      facts: [
+        ["公网域", "demo.youranfeng.cn（子域橙云）"],
+        ["主域", "youranfeng.cn 未备案，暂走隧道"],
+        ["收尾", "删除 .deploy-* 暂存目录，docker image prune"]
+      ]
+    }
+  ];
+
+  var pipelineEl = document.getElementById("pipeline");
+  var current = 0;
+  var timer = null;
+  var playing = false;
+
+  var progressBar = document.getElementById("progressBar");
+  var stepCounter = document.getElementById("stepCounter");
+  var detailActor = document.getElementById("detailActor");
+  var detailTitle = document.getElementById("detailTitle");
+  var detailDesc = document.getElementById("detailDesc");
+  var detailCode = document.getElementById("detailCode");
+  var detailFacts = document.getElementById("detailFacts");
+  var playBtn = document.getElementById("playBtn");
+
+  steps.forEach(function (s, i) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "node";
+    b.innerHTML =
+      '<span class="num">' + (i + 1) + '</span>' +
+      '<span class="n-title"></span>' +
+      '<span class="n-actor"></span>';
+    b.querySelector(".n-title").textContent = s.short;
+    b.querySelector(".n-actor").textContent = s.actor;
+    b.addEventListener("click", function () {
+      stopPlaying();
+      render(i);
+    });
+    pipelineEl.appendChild(b);
+  });
+
+  function render(index) {
+    current = Math.max(0, Math.min(steps.length - 1, index));
+    var s = steps[current];
+    var nodes = pipelineEl.querySelectorAll(".node");
+    nodes.forEach(function (n, i) {
+      n.classList.toggle("active", i === current);
+      n.classList.toggle("done", i < current);
+    });
+    detailActor.textContent = s.actor;
+    detailTitle.textContent = (current + 1) + " · " + s.title;
+    detailDesc.textContent = s.desc;
+    detailCode.textContent = s.code;
+    detailFacts.innerHTML = "";
+    s.facts.forEach(function (kv) {
+      var row = document.createElement("div");
+      row.className = "kv";
+      var k = document.createElement("span"); k.textContent = kv[0];
+      var v = document.createElement("span"); v.textContent = kv[1];
+      row.appendChild(k); row.appendChild(v);
+      detailFacts.appendChild(row);
+    });
+    progressBar.style.width = ((current + 1) / steps.length * 100) + "%";
+    stepCounter.textContent = (current + 1) + " / " + steps.length;
+  }
+
+  function stopPlaying() {
+    playing = false;
+    if (timer) { clearInterval(timer); timer = null; }
+    playBtn.textContent = "▶ 播放演示";
+  }
+
+  function startPlaying() {
+    if (playing) { stopPlaying(); return; }
+    if (current === steps.length - 1) render(0);
+    playing = true;
+    playBtn.textContent = "⏸ 暂停";
+    timer = setInterval(function () {
+      if (current >= steps.length - 1) {
+        stopPlaying();
+        return;
+      }
+      render(current + 1);
+    }, 1800);
+  }
+
+  playBtn.addEventListener("click", startPlaying);
+  document.getElementById("prevBtn").addEventListener("click", function () {
+    stopPlaying(); render(current - 1);
+  });
+  document.getElementById("nextBtn").addEventListener("click", function () {
+    stopPlaying(); render(current + 1);
+  });
+  render(0);
+
+  /* ---------------- Topology ---------------- */
+  var topoInfo = {
+    browser: {
+      title: "浏览器 / 用户端",
+      body: "用户通过 <strong>https://demo.youranfeng.cn</strong> 访问。Cloudflare 边缘证书提供 HTTPS，不依赖服务器本机证书。主域 youranfeng.cn 未备案，京东云会把未备案 Host 拦成 403（JDTP），因此演示统一使用 demo 子域。"
+    },
+    cf: {
+      title: "Cloudflare 边缘",
+      body: "DNS 里 demo 的 CNAME 指向隧道地址并开启橙云（proxied=true）。Cloudflare 负责 TLS 终止、缓存与转发，请求不会直接落到京东云公网 IP 的 80/443。"
+    },
+    tunnel: {
+      title: "Cloudflare Tunnel（cloudflared）",
+      body: "服务器上以 systemd 服务运行，token 在 /etc/cloudflared/token（600）。隧道 ingress 把 demo.youranfeng.cn 转发到 <strong>http://127.0.0.1:8081</strong>。它不在 docker compose 里，重建/换机需重新安装。"
+    },
+    port: {
+      title: "宿主机端口 8081",
+      body: "compose 中 nginx 映射 <strong>${MBZ_HTTP_PORT:-8081}:80</strong>。宿主机 80/443 被本机 nginx 占用、8080 被 stu-ms 占用；安全组放行 8081，3306/8000 不暴露公网。"
+    },
+    nginx: {
+      title: "mbz-nginx-1",
+      body: "nginx:1.27-alpine，内存上限 64m。挂载 nginx/default.conf 与 frontend/dist（只读）。<strong>/</strong> 走 SPA try_files；<strong>/api</strong> 反代到 backend:8000（读超时 120s）；<strong>/docs、/openapi.json、/redoc</strong> 也透传给后端。"
+    },
+    frontend: {
+      title: "frontend/dist（SPA 静态资源）",
+      body: "由 CI 的 deploy job 在 runner 上构建并通过 SSH 分块上传。deploy_frontend.sh 原子替换 index.html、保留旧资源，再 force-recreate nginx 重新绑定挂载 inode，避免页面停在旧版本。"
+    },
+    backend: {
+      title: "mbz-backend-1",
+      body: "由仓库 Dockerfile 构建（python:3.11-slim，pip 走清华镜像），内存上限 384m。入口脚本拼接 URL 编码后的 DATABASE_URL、生成/复用 auth-secret、执行 alembic upgrade head，然后启动 uvicorn 单 worker。"
+    },
+    mysql: {
+      title: "mbz-mysql-1",
+      body: "mysql:8.0，utf8mb4，healthcheck 通过后 backend 才启动；数据在命名卷 mysql-data。首次部署执行 seed 写种子数据；CI 不会自动重灌数据。"
+    },
+    redis: {
+      title: "mbz-redis-1",
+      body: "redis:7-alpine，80m 上限，AOF 持久化 + maxmemory 48mb、allkeys-lru，用于多轮会话上下文，容器重建后上下文不丢。"
+    }
+  };
+  var topoDetail = document.getElementById("topoDetail");
+  document.querySelectorAll(".topo-box").forEach(function (box) {
+    box.addEventListener("click", function () {
+      var info = topoInfo[box.dataset.node];
+      if (!info) return;
+      topoDetail.innerHTML = "<strong>" + info.title + "</strong><br>" + info.body;
+    });
+  });
+
+  /* ---------------- Timeline ---------------- */
+  var timelineData = [
+    {
+      date: "2026-12-10",
+      title: "首次在京东云跑通 Docker Compose",
+      desc: "依次修复残缺 compose 插件、v1.29.2 http+docker、pip 镜像源、80 端口冲突改 8081、密码含 @ 导致 DB URL 解析错位、alembic 对 % 的插值报错。三容器 Up，health 200，seed 成功写入 MySQL。"
+    },
+    {
+      date: "2026-12-10",
+      title: "接入 GitHub Actions 自动部署",
+      desc: "服务器转为 git clone 仓库；建 deploy 用户与专用密钥；配置 Secrets/Variables；修复 deploy 健康检查端口、全量重建、.env 守卫与主机指纹（Go 客户端协商到 ECDSA）。首次真实部署成功。"
+    },
+    {
+      date: "2026-12-11",
+      title: "修复 GnuTLS 与前端发布链路",
+      desc: "服务器不再直连 GitHub：runner 打 git bundle 走 SSH 分块上传。前端 dist 改为原子替换 + force-recreate nginx + 资源 sha256 校验，解决目录 inode 导致页面停留旧版的问题。"
+    },
+    {
+      date: "2026-12-11",
+      title: "Cloudflare Tunnel 公网启用",
+      desc: "主域未备案被京东云 403 拦截；创建隧道 mbz，demo.youranfeng.cn CNAME 指向 cfargotunnel.com 并开启橙云，回源 127.0.0.1:8081，https://demo.youranfeng.cn 可公网访问。"
+    },
+    {
+      date: "2026-12-12",
+      title: "JWT 密钥自动持久化",
+      desc: "未显式设置 AUTH_SECRET_KEY 时，容器入口首次生成随机密钥并持久化到 auth-secret 命名卷；容器重建/CI 部署后已登录学员不会被登出。"
+    },
+    {
+      date: "2026-12-13~14",
+      title: "智能助教接入 22 份真实课件",
+      desc: "修复旧向量库只有 21 块种子内容的问题：PDF → md → 向量库（--source file），补全 /teaching/sources/{doc_id}/markdown 课件原文查看；提醒作废课件 PDF 截图中泄漏的 API key。"
+    },
+    {
+      date: "2026-12-14",
+      title: "PR #153 误删 nginx/default.conf 导致 502",
+      desc: "部署 checkout 后配置文件消失，Docker 把 bind mount 源建成目录，nginx exit 127。手动恢复配置，新增 deploy_checkout.sh 对目标提交配置合法性的强校验。"
+    },
+    {
+      date: "2026-12-14",
+      title: "清理工作树并重建向量库",
+      desc: "删除残留 .deploy-*、缓存、43 个旧导出 md、FAQ 向量缓存；用剩余 22 份正式课件重建向量库（1144 块），重启 backend 后助教问答免登录可正常溯源。"
+    },
+    {
+      date: "2026-12-15",
+      title: "Docker Hub 拉取 redis 失败加固",
+      desc: "新增 redis 服务首次拉取时连接被重置（connection reset by peer）。手动拉取恢复，并在 deploy 中加 docker compose pull 重试 4 次（PR #162），后续部署全部成功。"
+    }
+  ];
+  var timelineEl = document.getElementById("timeline");
+  timelineData.forEach(function (item) {
+    var el = document.createElement("div");
+    el.className = "tl-item";
+    el.innerHTML = '<div class="tl-date"></div><div class="tl-title"></div><p class="tl-desc"></p>';
+    el.querySelector(".tl-date").textContent = item.date;
+    el.querySelector(".tl-title").textContent = item.title;
+    el.querySelector(".tl-desc").textContent = item.desc;
+    timelineEl.appendChild(el);
+  });
+
+  /* ---------------- Incidents ---------------- */
+  var incidents = [
+    {
+      sev: "red",
+      title: "nginx/default.conf 被误删 → 全站 502",
+      symptom: "nginx exit 127: not a directory: Are you trying to mount a directory onto a file",
+      cause: "PR #153 的 diff 混入删除 nginx/default.conf；部署 checkout 后文件消失，Docker 自动把 bind mount 源创建成目录。",
+      fix: "从历史提交恢复配置；deploy_checkout.sh 部署前校验目标提交配置必须为 100644 非空 blob，否则停止部署。"
+    },
+    {
+      sev: "amber",
+      title: "Docker Hub 拉取 redis 连接重置",
+      symptom: "failed to copy: read tcp ...:443: read: connection reset by peer",
+      cause: "国内访问 Docker Hub 偶发 TLS 重置；新增 redis 镜像首次拉取撞上，整次部署失败。",
+      fix: "手动 docker pull 完成缓存；CI 增加 docker compose pull --ignore-buildable --policy missing，失败最多重试 4 次 × 10 秒。"
+    },
+    {
+      sev: "amber",
+      title: "服务器直连 GitHub 拉代码失败",
+      symptom: "fatal: unable to access 'https://github.com/...': GnuTLS recv error (-110)",
+      cause: "国内机房到 GitHub HTTPS 链路不稳，大一点的 git pull 会被中途截断。",
+      fix: "runner 用完整历史打 git bundle，经 SSH 分块上传到服务器，服务器不再直连 GitHub。"
+    },
+    {
+      sev: "blue",
+      title: "前端发布后页面仍是旧版",
+      symptom: "浏览器一直加载旧 index.html / 旧资源",
+      cause: "frontend/dist 是 nginx bind mount 源，CI 替换目录后旧容器仍指向已删除的 inode。",
+      fix: "deploy_frontend.sh 原子替换 dist，随后 force-recreate nginx，并逐文件校验首页、入口 JS/CSS 的 sha256。"
+    },
+    {
+      sev: "blue",
+      title: "新服务器 deploy 主机指纹不匹配",
+      symptom: "ssh: handshake failed: ssh: host key fingerprint mismatch",
+      cause: "drone-scp（Go 客户端）协商到 ECDSA 主机密钥，与 OpenSSH 默认的 ed25519 指纹不同。",
+      fix: "SSH_FINGERPRINT 填 Go 客户端实际协商到的 ECDSA 指纹；后续可考虑在 sshd 固定 HostKeyAlgorithms。"
+    },
+    {
+      sev: "blue",
+      title: "首次 compose 部署的六连坑",
+      symptom: "unknown command: docker compose / http+docker / pydantic / % interpolation / port in use / seed child row",
+      cause: "残缺 cli-plugin、Python 版 compose 与 Docker 29 不兼容、pip 直连超时、密码 @ 破坏 URL、% 未转义、MySQL 外键插入顺序。",
+      fix: "修插件软链、切清华 pip 源、URL 编码拼装 DATABASE_URL、alembic %% 转义、端口改 8081、seed 按依赖顺序 flush；全部写入部署手册与回归测试。"
+    }
+  ];
+  var incidentsEl = document.getElementById("incidents");
+  incidents.forEach(function (it) {
+    var card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML =
+      '<div class="c-head"><span class="sev ' + it.sev + '"></span><h3></h3></div>' +
+      '<div class="symptom"></div>' +
+      '<p class="cause"></p>' +
+      '<p class="fix"></p>';
+    card.querySelector("h3").textContent = it.title;
+    card.querySelector(".symptom").textContent = it.symptom;
+    card.querySelector(".cause").textContent = "原因：" + it.cause;
+    card.querySelector(".fix").textContent = "修复：" + it.fix;
+    incidentsEl.appendChild(card);
+  });
+})();
+</script>
+</body>
+</html>
