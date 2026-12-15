@@ -3,7 +3,14 @@ import { computed } from 'vue'
 import { fetchPracticeDetail } from '@/api/practice'
 import RequestState from '@/components/RequestState.vue'
 import { useRequest } from '@/composables/useRequest'
-import { answerText, exportPaperMarkdown, isSubmittedPaper, submittedTime, typeNames } from './review.js'
+import {
+  answerText,
+  exportPaperMarkdown,
+  exportQuestionsMarkdown,
+  isSubmittedPaper,
+  submittedTime,
+  typeNames,
+} from './review.js'
 
 const props = defineProps({ record: { type: Object, required: true } })
 const { data: paper, loading, error, retry } = useRequest(
@@ -28,13 +35,24 @@ const rows = computed(() => {
     <header class="summary">
       <div class="line spread">
         <h3>{{ paper.courseTitle || record.courseTitle || '未命名课程' }}</h3>
-        <button
-          type="button"
-          class="action secondary"
-          @click="exportPaperMarkdown(paper, record)"
-        >
-          导出 Markdown
-        </button>
+        <div class="export-actions" aria-label="导出历史试卷">
+          <button
+            type="button"
+            class="action secondary"
+            aria-label="导出不含答案的试题 Markdown"
+            @click="exportQuestionsMarkdown(paper, record)"
+          >
+            导出试题
+          </button>
+          <button
+            type="button"
+            class="action secondary"
+            aria-label="导出包含作答与解析的完整试卷 Markdown"
+            @click="exportPaperMarkdown(paper, record)"
+          >
+            导出完整试卷
+          </button>
+        </div>
       </div>
       <div>
         <span v-if="paper.practiceId.startsWith('demo_an_')">演示记录 · </span>
@@ -97,6 +115,14 @@ const rows = computed(() => {
 }
 .summary { background: var(--mbz-brand-soft); color: var(--mbz-muted); }
 .summary h3 { margin: 0; color: var(--mbz-ink); font-size: 18px; }
+.export-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.export-actions .action { white-space: nowrap; }
+
 .summary .line { margin-top: 10px; }
 .summary .spread { align-items: center; margin-top: 0; }
 .summary strong { color: var(--mbz-brand-dark); font-size: 18px; }
