@@ -186,3 +186,137 @@ def test_ask_retries_with_previous_topic_when_first_search_empty(fakes):
     assert "RAG" in emb.texts[1]
     assert "流程图是什么" in emb.texts[1]
     assert fakes["repo"].calls[0]["question"] == "流程图是什么"
+
+
+def test_ask_multihop_merges_second_hop_evidence(fakes, monkeypatch):
+    """多跳：第一跳命中入口段，第二跳用桥接词命中关联段，来源合并去重。"""
+    from contexts.teaching_assistant.domain.models import RetrievalHit
+
+    class RecordingRetrieval:
+        def __init__(self):
+            self.queries = []
+            self.round = 0
+
+        def search(self, query_vector, *, top_k, min_score):
+            self.queries.append(list(query_vector))
+            self.round += 1
+            if self.round == 1:
+                return [RetrievalHit("a1", "12_RAG", "向量库选型", "## 向量库选型",
+                                     "Chroma 是本地嵌入式向量库，Milvus 需独立服务", 0.7)]
+            if self.round == 2:
+                return [RetrievalHit("b2", "12_RAG", "部署约束", "## 部署约束",
+                                     "2核2G 的 ECS 部署不动 Milvus 独立服务", 0.65),
+                        RetrievalHit("a1", "12_RAG", "向量库选型", "## 向量库选型",
+                                     "Chroma 是本地嵌入式向量库", 0.7)]
+            return []
+
+    retrieval = RecordingRetrieval()
+    svc = AskService(fakes["embedding"], retrieval,
+                     fakes["explainer"], fakes["repo"])
+    result = svc.ask(conversation_id="c_mh", student_id="s",
+                     question="为什么不用独立向量服务？")
+
+    assert result.has_evidence is True
+    assert len(retrieval.queries) == 2  # 确实发生了第二跳
+    ids = [s.chapter_id for s in result.sources]
+    assert "12_RAG" in ids
+    assert len(result.sources) == len({s.anchor for s in result.sources})  # 按 anchor 去重
+    assert any("部署约束" in s.anchor for s in result.sources)  # 关联段进入依据
+    assert fakes["repo"].calls[0]["question"] == "为什么不用独立向量服务？"  # 落库原文
+
+
+def test_ask_multihop_disabled_skips_second_hop(fakes, monkeypatch):
+    monkeypatch.setenv("TA_MULTIHOP_HOPS", "0")
+
+    class CountingRetrieval:
+        def __init__(self):
+            self.calls = 0
+        def search(self, query_vector, *, top_k, min_score):
+            self.calls += 1
+            return [RetrievalHit("a1", "d", "标题", "# 标题", "内容", 0.7)]
+
+    retrieval = CountingRetrieval()
+    svc = AskService(fakes["embedding"], retrieval,
+                     fakes["explainer"], fakes["repo"])
+    svc.ask(conversation_id="c_mh_off", student_id="s",
+            question="为什么不用独立向量服务？")
+    assert retrieval.calls == 1  # 关闭多跳后只有第一跳
+
+
+def test_ask_topic_switch_does_not_borrow_previous_context(fakes):
+    """同一会话换话题时，不得借上一轮旧问题重试，避免答非所问。"""
+    from datetime import datetime
+
+    from contexts.teaching_assistant.domain.models import ConversationMessageItem
+
+    class RecordingEmbedding:
+        def __init__(self):
+            self.texts = []
+
+        def embed(self, texts):
+            self.texts.extend(texts)
+            return [[0.2, 0.4, 0.6, 0.8] for _ in texts]
+
+    class EmptyRetrieval:
+        def search(self, query_vector, *, top_k, min_score):
+            return []  # 任何检索都无依据
+
+    class QueryRepo:
+        messages = [ConversationMessageItem(
+            role="user", message="域名怎么购买", sources=None,
+            create_time=datetime(2026, 12, 15, 16, 10),
+        )]
+
+        def list_messages(self, *, conversation_id):
+            return self.messages
+
+    emb = RecordingEmbedding()
+    svc = AskService(emb, EmptyRetrieval(), fakes["explainer"],
+                     fakes["repo"], query_repo=QueryRepo())
+    result = svc.ask(conversation_id="c_switch", student_id="s",
+                     question="雷欧是谁")
+
+    assert result.has_evidence is False
+    assert result.answer == NO_EVIDENCE_ANSWER
+    # 关键：只编码了原问题一次，没有把"域名怎么购买"拼进来重试
+    assert all("域名" not in t for t in emb.texts)
+    assert len(emb.texts) == 1
+    # 落库仍是用户原文
+    assert fakes["repo"].calls[0]["question"] == "雷欧是谁"
+
+
+def test_ask_same_topic_followup_still_borrows_context(fakes):
+    """同话题追问仍应借上一轮主题词，确保原修复不被破坏。"""
+    from datetime import datetime
+
+    from contexts.teaching_assistant.domain.models import ConversationMessageItem
+
+    class RecordingEmbedding:
+        def __init__(self):
+            self.texts = []
+
+        def embed(self, texts):
+            self.texts.extend(texts)
+            return [[0.2, 0.4, 0.6, 0.8] for _ in texts]
+
+    class EmptyRetrieval:
+        def search(self, query_vector, *, top_k, min_score):
+            return []
+
+    class QueryRepo:
+        messages = [ConversationMessageItem(
+            role="user", message="RAG的流程是什么", sources=None,
+            create_time=datetime(2026, 12, 14, 9, 50),
+        )]
+
+        def list_messages(self, *, conversation_id):
+            return self.messages
+
+    emb = RecordingEmbedding()
+    svc = AskService(emb, EmptyRetrieval(), fakes["explainer"],
+                     fakes["repo"], query_repo=QueryRepo())
+    svc.ask(conversation_id="c_same", student_id="s", question="流程图是什么")
+
+    # 首轮 + 借上下文重试各一次，第二次带 RAG 主题
+    assert len(emb.texts) == 2
+    assert "RAG" in emb.texts[1]
