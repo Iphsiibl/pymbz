@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import LearnIcon from './LearnIcon.vue'
 
 const props = defineProps({
+  courseId: { type: [String, Number], default: '' },
   chapterTitle: { type: String, default: '' },
   chapterVideos: { type: Array, default: () => [] },
   courseReadyCount: { type: Number, default: 0 },
@@ -12,6 +13,15 @@ const props = defineProps({
 const chapterReadyCount = computed(
   () => props.chapterVideos.filter((video) => video.examReady).length,
 )
+const practiceTarget = computed(() => ({
+  path: '/practice',
+  query: {
+    courseId: String(props.courseId || ''),
+    videoIds: props.chapterVideos.map((video) => video.videoId).filter(Boolean).join(','),
+  },
+}))
+const examTarget = computed(() => ({ path: '/exam', query: { courseId: String(props.courseId || '') } }))
+
 const chapterPercent = computed(() =>
   props.chapterVideos.length
     ? Math.round((chapterReadyCount.value / props.chapterVideos.length) * 100)
@@ -28,7 +38,7 @@ const chapterPercent = computed(() =>
           <h3>自主练习</h3>
         </div>
         <p>按章节选择范围生成练习，提交后获得判分与解析，巩固刚学的内容。</p>
-        <RouterLink to="/practice" class="lp-btn lp-btn--secondary">
+        <RouterLink :to="practiceTarget" class="lp-btn lp-btn--secondary">
           去自主练习<LearnIcon name="arrow" :size="16" />
         </RouterLink>
       </section>
@@ -66,7 +76,7 @@ const chapterPercent = computed(() =>
           </li>
         </ul>
 
-        <RouterLink to="/exam" class="lp-btn lp-btn--primary">
+        <RouterLink :to="examTarget" class="lp-btn lp-btn--primary">
           去章节考试<LearnIcon name="arrow" :size="16" />
         </RouterLink>
       </section>

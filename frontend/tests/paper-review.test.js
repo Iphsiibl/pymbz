@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { answerText, isSubmittedPaper, paperToMarkdown, submittedTime } from '../src/views/practice/review.js'
+import {
+  answerText,
+  isSubmittedPaper,
+  paperToMarkdown,
+  questionsToMarkdown,
+  submittedTime,
+} from '../src/views/practice/review.js'
 
 test('仅允许回顾与选中记录编号、类型一致的已提交试卷', () => {
   for (const sessionType of ['practice', 'chapter_exam']) {
@@ -126,4 +132,56 @@ test('场景与代码题导出保留场景引用和代码围栏，空缺字段�
   assert.ok(md.includes('```'))
   assert.ok(md.includes('def f():'))
   assert.ok(md.includes('## 第 1 题 · 代码填空题（正确，5 分）'))
+})
+
+test('试题 Markdown 只导出题面，不泄露任何作答、答案、成绩或解析', () => {
+  const paper = {
+    sessionType: 'chapter_exam',
+    courseTitle: '算法基础',
+    submittedAt: '2026-12-15T10:00:00+08:00',
+    totalScore: 90,
+    questions: [
+      {
+        type: 'indefinite',
+        stem: '哪些属于排序算法？',
+        options: [
+          { label: 'A', text: '快速排序' },
+          { label: 'B', text: '二分查找' },
+        ],
+        myAnswer: [0],
+        referenceAnswer: { answer: [0] },
+        isCorrect: true,
+        score: 5,
+        feedback: '作答正确',
+        explanation: '快速排序是排序算法。',
+      },
+      {
+        type: 'code',
+        scenario: '补充函数实现',
+        stem: '补全返回语句',
+        code: 'def answer():\n    pass',
+        myAnswer: ['return 42'],
+        referenceAnswer: { answer: ['return 42'] },
+        explanation: '解析保密',
+      },
+    ],
+  }
+  const md = questionsToMarkdown(paper, null)
+  assert.ok(md.includes('# 算法基础 · 章节考试试题'))
+  assert.ok(md.includes('哪些属于排序算法？'))
+  assert.ok(md.includes('- **A.** 快速排序'))
+  assert.ok(md.includes('> 场景：补充函数实现'))
+  assert.ok(md.includes('def answer():'))
+  const forbiddenContent = [
+    '我的作答',
+    '参考答案',
+    '快速排序是排序算法',
+    '作答正确',
+    '解析保密',
+    'return 42',
+    '90',
+  ]
+  for (const secret of forbiddenContent) {
+    assert.ok(!md.includes(secret), `试题导出不应包含：${secret}`)
+  }
 })

@@ -69,6 +69,27 @@ export function paperToMarkdown(paper, record) {
   return `${lines.join('\n')}\n`
 }
 
+/** 试题 Markdown：只导出题面，不包含作答、参考答案、得分或批改反馈。 */
+export function questionsToMarkdown(paper, record) {
+  if (!paper) return ''
+  const typeLabel = paper.sessionType === 'chapter_exam' ? '章节考试试题' : '自主练习试题'
+  const title = paper.courseTitle || record?.courseTitle || '未命名课程'
+  const questions = paper.questions || []
+  const lines = [`# ${title} · ${typeLabel}`, '', `- 题目数量：${questions.length} 题`]
+
+  questions.forEach((question, index) => {
+    lines.push('', '---', '', `## 第 ${index + 1} 题 · ${typeNames[question.type] || question.type}`, '')
+    if (question.scenario) lines.push(`> 场景：${question.scenario}`, '')
+    lines.push(`**题干：** ${question.stem || ''}`)
+    if (question.code) lines.push('', '```', question.code, '```')
+    if (question.options?.length) {
+      lines.push('')
+      question.options.forEach((option) => lines.push(`- **${option.label}.** ${option.text}`))
+    }
+  })
+  return `${lines.join('\n')}\n`
+}
+
 export function downloadText(filename, text) {
   const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -86,4 +107,13 @@ export function exportPaperMarkdown(paper, record) {
   const date = (paper.submittedAt || '').slice(0, 10)
   const safeName = (paper.courseTitle || record?.courseTitle || '试卷').replace(/[\\/:*?"<>|]/g, '_')
   downloadText(`${typeLabel}回顾-${safeName}-${date}.md`, paperToMarkdown(paper, record))
+}
+
+/** 导出仅含题面的 Markdown 文件，不带作答、答案、评分或解析。 */
+export function exportQuestionsMarkdown(paper, record) {
+  if (!paper) return
+  const typeLabel = paper.sessionType === 'chapter_exam' ? '考试试题' : '练习试题'
+  const date = (paper.submittedAt || '').slice(0, 10)
+  const safeName = (paper.courseTitle || record?.courseTitle || '试卷').replace(/[\\/:*?"<>|]/g, '_')
+  downloadText(`${typeLabel}-${safeName}-${date}.md`, questionsToMarkdown(paper, record))
 }
