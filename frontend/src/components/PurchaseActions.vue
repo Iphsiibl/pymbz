@@ -6,7 +6,7 @@ import { useAuthStore } from '@/stores/auth'
 import { fetchVip } from '@/api/vip'
 import { notifyAccessChanged, useEntitlementExpiry } from '@/composables/useEntitlementExpiry'
 import { fetchPurchaseStatus, purchaseCourse, cancelPurchase } from '@/api/me'
-import { isActivePurchase } from '@/utils/courses'
+import { courseActionState, isActivePurchase } from '@/utils/courses'
 import { useRequest } from '@/composables/useRequest'
 import Icon from './Icon.vue'
 
@@ -32,24 +32,35 @@ const { data, loading, error, retry } = useRequest(
   },
 )
 const owned = computed(() => isActivePurchase(data.value, id))
-const { data: vip, retry: refreshVip } = useRequest(
+const { data: vip, loading: vipLoading, error: vipError, retry: refreshVip } = useRequest(
   () => auth.token,
   token => token ? fetchVip() : null,
 )
+const state = computed(() => courseActionState({
+  owned: owned.value,
+  loading: loading.value,
+  error: error.value,
+  vipLoading: vipLoading.value,
+  vipError: vipError.value,
+  vipActive: vip.value?.current?.active === true,
+}))
+function refreshAccess() {
+  // 另一标签页改变权益时，原确认框不能从购买变成退课，或反过来。
+  show.value = false
+  refreshVip()
+  retry()
+}
 useEntitlementExpiry(() => vip.value?.current && {
   active: true,
   expiresAt: vip.value.current.periodEnd,
   serverTime: vip.value.serverTime,
-}, () => {
-  refreshVip()
-  retry()
-})
+}, refreshAccess)
 function confirm() {
   if (!auth.isLoggedIn) return router.push({ path: '/login', query: { redirect: route.fullPath } })
   show.value = true
 }
 async function submit() {
-  if (submitting.value || loading.value || error.value) return
+  if (!show.value || submitting.value || state.value === 'loading' || state.value === 'error') return
   submitting.value = true
   const cancelling = owned.value
   try {
@@ -77,9 +88,9 @@ async function submit() {
 </script>
 <template>
   <div class="line">
-    <span v-if="loading" class="muted">正在查询购课状态…</span>
-    <button v-else-if="error" class="action secondary" @click="retry">重新查询购课状态</button>
-    <template v-else-if="owned || vip?.current">
+    <span v-if="state === 'loading'" class="muted">正在查询学习权限…</span>
+    <button v-else-if="state === 'error'" class="action secondary" @click="refreshAccess">重新查询学习权限</button>
+    <template v-else-if="state === 'learn'">
       <RouterLink class="action" :to="{ name: 'learn', params: { courseId: id } }"
         >进入学习<Icon name="arrow"
       /></RouterLink>

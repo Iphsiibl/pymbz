@@ -1,4 +1,5 @@
 <script setup>
+import { vNearImage } from '../nearImage.js'
 import { computed } from 'vue'
 import Icon from '@/components/Icon.vue'
 
@@ -93,7 +94,7 @@ const visible = computed(() => directions.filter((dir) => !props.loaded || props
           </div>
           <div class="dir-art">
             <img
-              :src="dir.image"
+              v-near-image="dir.image"
               :width="dir.w"
               :height="dir.h"
               loading="lazy"

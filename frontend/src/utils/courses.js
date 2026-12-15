@@ -52,3 +52,13 @@ export function chapters(items) {
 export function isActivePurchase(status, id) {
   return status?.courseId === id && status.purchased === true && status.status === 'active'
 }
+
+// 单课已购可以直接学习。其余情况需等会员查询完成，不能把慢响应或失败当成未开通。
+export function courseActionState({ owned, loading, error, vipLoading, vipError, vipActive }) {
+  if (loading) return 'loading'
+  if (error) return 'error'
+  if (owned) return 'learn'
+  if (vipLoading) return 'loading'
+  if (vipError) return 'error'
+  return vipActive ? 'learn' : 'buy'
+}
