@@ -274,12 +274,15 @@ def test_use_case_respects_scan_limit() -> None:
     assert audit.calls[0][0] == 3
 
 
-def test_use_case_passes_time_window() -> None:
+def test_use_case_passes_time_window(monkeypatch) -> None:
+    """Use a fixed clock so the seven-day boundary does not depend on wall time."""
+    from contexts.sales_assistant.application import admin
+
+    monkeypatch.setattr(admin, "cn_now_naive", lambda: NOW)
     use_case, audit, _ = _use_case([])
     use_case.execute(UnmatchedQueryParams(days=7))
     since = audit.calls[0][1]
-    assert since is not None
-    assert (NOW - since).days >= 6
+    assert since == NOW - timedelta(days=7)
 
 
 def test_use_case_reports_scan_counts() -> None:
