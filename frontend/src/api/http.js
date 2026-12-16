@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { computed, onScopeDispose, shallowReactive } from 'vue'
 import { ElMessage } from 'element-plus'
 
 /**
@@ -22,6 +23,20 @@ const http = axios.create({
   timeout: 30000,
 })
 
+// 仅观察订阅期间发起的 POST。按请求对象配对，避免离开页面后旧响应结束新一轮等待。
+const postObservers = new Set()
+export function usePendingPost(url) {
+  const pending = shallowReactive(new Set())
+  function observe(config, started) {
+    if (config?.method !== 'post' || config.url !== url) return
+    if (started) pending.add(config)
+    else pending.delete(config)
+  }
+  postObservers.add(observe)
+  onScopeDispose(() => postObservers.delete(observe))
+  return computed(() => pending.size > 0)
+}
+
 // 请求拦截：统一带上令牌
 http.interceptors.request.use(
   (config) => {
@@ -30,6 +45,7 @@ http.interceptors.request.use(
       config.headers = config.headers || {}
       config.headers.Authorization = `Bearer ${token}`
     }
+    for (const observe of postObservers) observe(config, true)
     return config
   },
   (error) => Promise.reject(error),
@@ -37,6 +53,7 @@ http.interceptors.request.use(
 
 http.interceptors.response.use(
   (response) => {
+    for (const observe of postObservers) observe(response.config, false)
     const body = response.data
     if (body && typeof body === 'object' && 'code' in body) {
       if (body.code === 0) return body.data
@@ -49,6 +66,7 @@ http.interceptors.response.use(
     return body
   },
   (error) => {
+    for (const observe of postObservers) observe(error?.config, false)
     // 页面切换、重试或重置会话时可能主动取消在途请求，不属于业务错误，不弹全局提示。
     if (
       error?.code === 'ERR_CANCELED' ||
