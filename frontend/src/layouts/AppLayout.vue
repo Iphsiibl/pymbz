@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import GenerationWait from '@/components/GenerationWait.vue'
 import SalesAssistant from '@/components/SalesAssistant.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import SearchBox from '@/components/SearchBox.vue'
@@ -87,6 +88,11 @@ function logout() {
   >
     <RouterView />
   </main>
+  <GenerationWait
+    v-if="route.name === 'practice' || route.name === 'exam'"
+    :key="route.name"
+    :exam="route.name === 'exam'"
+  />
   <SalesAssistant v-if="showSales" :key="auth.user?.studentId || 'guest'" />
   <footer
     :class="{ 'with-sales': showSales }"
