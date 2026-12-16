@@ -67,6 +67,7 @@ watch(
 )
 const {
   knowledgePoints, loadingPoints, pointsError, retryPoints, selectedPoints, togglePoint, watchKnown,
+  pointLockReason, preselectPoints,
 } = usePracticePoints(
   selectedCourse,
   (courseId) => fetchAvailableVideos(studentId.value, courseId),
@@ -79,14 +80,13 @@ watch(
   () => [knowledgePoints.value, route.query.videoIds, selectedCourse.value?.courseId],
   ([points, rawVideoIds, courseId]) => {
     const queryValue = Array.isArray(rawVideoIds) ? rawVideoIds[0] : rawVideoIds
-    if (!courseId || !points?.length || !queryValue) return
+    const target = route.query.courseId
+    if (!courseId || String(courseId) !== (Array.isArray(target) ? target[0] : target)) return
+    if (!points?.length || !queryValue) return
     const key = `${courseId}:${queryValue}`
     if (key === appliedVideoSelectionKey) return
     const videoIds = new Set(String(queryValue).split(',').filter(Boolean))
-    selectedPoints.value.splice(0)
-    for (const point of points) {
-      if (videoIds.has(String(point.videoId))) togglePoint(point)
-    }
+    preselectPoints(videoIds)
     appliedVideoSelectionKey = key
   },
   { immediate: true },
@@ -111,12 +111,9 @@ const selectedCount = computed(() => selectedPoints.value.length)
  *
  * 观看记录取不到时（`watchKnown` 为 false）不设门槛，避免把页面卡死。
  */
-const readyPoints = computed(() =>
-  watchKnown.value ? knowledgePoints.value.filter((item) => item.examReady) : knowledgePoints.value,
-)
-/** 没看完的知识点 → 提醒卡里逐条给「去观看」。 */
+// 未达标的小节仍保留原编号，方便对照补看提示。
 const pendingPoints = computed(() =>
-  watchKnown.value ? knowledgePoints.value.filter((item) => !item.examReady) : [],
+  watchKnown.value ? (knowledgePoints.value || []).filter((item) => !item.examReady) : [],
 )
 
 /** 时长是否落在 45–120 分钟区间。 */
@@ -307,21 +304,23 @@ function backToSetup() {
             :course-id="selectedCourse.courseId"
             title="这些视频还没看完，补看后即可出题"
           />
-          <div v-if="readyPoints.length" class="points">
+          <p class="point-guide">请从第 1 节开始依次选择。取消某一节时，后续已选小节也会一并取消。</p>
+          <div class="points">
             <button
-              v-for="(point, index) in readyPoints"
+              v-for="(point, index) in knowledgePoints"
               :key="point.videoId"
               class="point"
-              :class="{ 'point--active': selectedPoints.some((item) => item.videoId === point.videoId) }"
+              :class="{ 'point--active': index < selectedCount }"
               type="button"
-              :disabled="generating || !point.hasContent"
+              :aria-pressed="index < selectedCount"
+              :disabled="generating || Boolean(pointLockReason(index))"
+              :title="pointLockReason(index) || undefined"
               @click="togglePoint(point)"
             >
-              {{ index + 1 }}、{{ displayTitle(point.title) }}{{ point.hasContent ? '' : '（暂无课件）' }}
+              {{ index + 1 }}、{{ displayTitle(point.title) }}
+              <span v-if="point.hasContent === false">（暂无课件）</span>
+              <span v-else-if="watchKnown && !point.examReady">（待补看）</span>
             </button>
-          </div>
-          <div v-else class="hint hint--empty">
-            这门课还没有看完到 80% 的视频——补看完就能出题了
           </div>
           <div class="duration" :class="`duration--${durationState}`">
             <div class="duration__row">
@@ -488,7 +487,18 @@ function backToSetup() {
   transition: all 0.2s ease;
 }
 
-.point:hover {
+.point-guide {
+  margin: 16px 24px 0;
+  font-size: 14px;
+  color: var(--mbz-muted);
+}
+.point:disabled {
+  background: #f6f7f9;
+  border-color: #e4e7ed;
+  color: #727c8d;
+  cursor: not-allowed;
+}
+.point:not(:disabled):hover {
   border-color: var(--mbz-brand);
   color: var(--mbz-brand);
 }

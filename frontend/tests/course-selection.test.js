@@ -154,3 +154,46 @@ test('出题时锁定课程、分页和知识点，解锁后翻页清空所选�
   assert.deepEqual(state.knowledgePoints.value, [])
   assert.deepEqual(state.selectedPoints.value, [])
 })
+
+test('自主练习只能逐节选，取消中间一节会撤销后续，学习页预选不能跳节', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const fetchPoints = async () => ({ items: ['a', 'b', 'c'].map(videoId => ({ videoId })) })
+  const state = scope.run(() => usePracticePoints(ref({ courseId: 'A' }), fetchPoints, ref(false)))
+  await flush()
+  const [a, b, c] = state.knowledgePoints.value
+  state.togglePoint(b)
+  assert.deepEqual(state.selectedPoints.value, [])
+  state.togglePoint(a)
+  state.togglePoint(c)
+  assert.deepEqual(state.selectedPoints.value, [a])
+  state.togglePoint(b)
+  state.togglePoint(c)
+  assert.deepEqual(state.selectedPoints.value, [a, b, c])
+  state.togglePoint(b)
+  assert.deepEqual(state.selectedPoints.value, [a])
+  assert.ok(state.pointLockReason(2))
+  state.preselectPoints(new Set(['b', 'c']))
+  assert.deepEqual(state.selectedPoints.value, [])
+  state.preselectPoints(new Set(['a', 'c']))
+  assert.deepEqual(state.selectedPoints.value, [a])
+  state.preselectPoints(new Set(['a', 'b', 'c']))
+  assert.deepEqual(state.selectedPoints.value, [a, b, c])
+})
+
+test('观看不足或没有课件时，不能越过被锁的小节选择下一节', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  for (const hasContent of [true, false]) {
+    const items = [{ videoId: 'a', hasContent }, { videoId: 'b', hasContent: true }]
+    const videos = [{ videoId: 'a', examReady: !hasContent }, { videoId: 'b', examReady: true }]
+    const state = scope.run(() => usePracticePoints(
+      ref({ courseId: 'A' }), async () => ({ items }), ref(false), async () => ({ chapters: [{ videos }] }),
+    ))
+    await flush()
+    state.preselectPoints(new Set(['a', 'b']))
+    assert.deepEqual(state.selectedPoints.value, [])
+    for (const point of state.knowledgePoints.value) state.togglePoint(point)
+    assert.deepEqual(state.selectedPoints.value, [])
+  }
+})

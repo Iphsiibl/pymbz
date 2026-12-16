@@ -54,32 +54,27 @@ export function useCourseSelection(fetchCourses, generating, purpose = 'practice
  * 并置 `watchKnown = true`；不传（单测 / 观看记录取不到）就不设门槛。
  */
 export function usePracticePoints(selectedCourse, fetchPoints, generating, fetchWatchOutline = null) {
-  const selectedPoints = ref([])
-  const watchKnown = ref(false)
+  const selectedCount = ref(0)
   watch(selectedCourse, () => {
-    selectedPoints.value = []
+    selectedCount.value = 0
   })
   const {
-    data: knowledgePoints,
+    data: result,
     loading: loadingPoints,
     error: pointsError,
     retry: retryPoints,
   } = useRequest(selectedCourse, async (course) => {
-    if (!course) return []
+    if (!course) return { items: [], watchKnown: false }
     const [data, outline] = await Promise.all([
       fetchPoints(course.courseId),
       fetchWatchOutline ? fetchWatchOutline(course.courseId).catch(() => null) : null,
     ])
-    if (!fetchWatchOutline) {
-      watchKnown.value = false
-      return data?.items || []
-    }
-    watchKnown.value = Boolean(outline)
+    if (!fetchWatchOutline) return { items: data?.items || [], watchKnown: false }
     const progressMap = new Map()
     for (const chapter of outline?.chapters || []) {
       for (const video of chapter.videos || []) progressMap.set(video.videoId, video)
     }
-    return (data?.items || []).map((item) => {
+    const items = (data?.items || []).map((item) => {
       const watch = progressMap.get(item.videoId)
       return {
         ...item,
@@ -87,14 +82,35 @@ export function usePracticePoints(selectedCourse, fetchPoints, generating, fetch
         examReady: watch?.examReady ?? false,
       }
     })
+    return { items, watchKnown: Boolean(outline) }
   })
 
+  // 选中范围始终是课程开头连续的 N 节，不能跨过未达标的小节。
+  const knowledgePoints = computed(() => result.value?.items ?? null)
+  const watchKnown = computed(() => result.value?.watchKnown ?? false)
+  const selectedPoints = computed(() => knowledgePoints.value?.slice(0, selectedCount.value) ?? [])
+
+  function pointLockReason(index) {
+    const point = knowledgePoints.value?.[index]
+    if (!point || point.hasContent === false) return '暂无课件'
+    if (watchKnown.value && !point.examReady) return '观看进度需达到 80%'
+    if (index > selectedCount.value) return '请先选择第 ' + (selectedCount.value + 1) + ' 节'
+    return ''
+  }
+
   function togglePoint(point) {
-    if (generating.value || point.hasContent === false || !knowledgePoints.value?.includes(point)) return
-    if (watchKnown.value && point.examReady === false) return
-    const index = selectedPoints.value.findIndex((item) => item.videoId === point.videoId)
-    if (index === -1) selectedPoints.value.push(point)
-    else selectedPoints.value.splice(index, 1)
+    const index = knowledgePoints.value?.indexOf(point) ?? -1
+    if (generating.value || index < 0 || pointLockReason(index)) return
+    selectedCount.value = index < selectedCount.value ? index : index + 1
+  }
+
+  function preselectPoints(videoIds) {
+    if (generating.value) return
+    selectedCount.value = 0
+    for (const point of knowledgePoints.value || []) {
+      if (!videoIds.has(String(point.videoId)) || pointLockReason(selectedCount.value)) break
+      selectedCount.value++
+    }
   }
 
   return {
@@ -104,6 +120,8 @@ export function usePracticePoints(selectedCourse, fetchPoints, generating, fetch
     retryPoints,
     selectedPoints,
     togglePoint,
+    pointLockReason,
+    preselectPoints,
     watchKnown,
   }
 }
