@@ -21,6 +21,7 @@ from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
 from contexts.exam_paper_generation.infrastructure.sanitizer import LLMContentSanitizer
 from contexts.self_practice.application.graph import PracticeGraph
+from contexts.self_practice.application.sessions import PracticeSessionService
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
 from shared.infrastructure.db.session import get_session
@@ -93,6 +94,13 @@ def get_repository(session: Session = Depends(get_session)) -> PracticeRepositor
     return SqlPracticeRepository(session=session)
 
 
+def get_session_service(
+    repository: PracticeRepository = Depends(get_repository),
+) -> PracticeSessionService:
+    """请求级会话服务：草稿与复用旧卷用例。"""
+    return PracticeSessionService(repository)
+
+
 def get_graph(
     repository: PracticeRepository = Depends(get_repository),
     llm: LLMPort = Depends(get_llm),
@@ -114,4 +122,9 @@ def get_graph(
     )
 
 
-__all__ = ["DEFAULT_CHECKPOINT_PATH", "get_graph", "get_repository"]
+__all__ = [
+    "DEFAULT_CHECKPOINT_PATH",
+    "get_graph",
+    "get_repository",
+    "get_session_service",
+]

@@ -14,10 +14,11 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { fetchKnowledgePoints } from '@/api/catalog'
-import { startChapterExam } from '@/api/practice'
+import { retryPractice, startChapterExam } from '@/api/practice'
+import { retryConfirmMessage } from '@/utils/practiceSession'
 import { fetchCourseVideos } from '@/api/me'
 import { fetchLearningCourses } from '@/api/vip'
 import CourseAccessFilters from '@/components/CourseAccessFilters.vue'
@@ -58,6 +59,7 @@ watch(
   { immediate: true },
 )
 const session = ref(null)
+const retrying = ref(false)
 
 const recordsVisible = ref(false)
 
@@ -175,6 +177,39 @@ async function startExam() {
 function backToSetup() {
   phase.value = 'setup'
 }
+
+/** 复用已提交旧卷再次考试：确认后重建会话，章节考试不提供暂存。 */
+async function retrySession(target) {
+  const practiceId = target?.practiceId || session.value?.practiceId
+  if (!practiceId || retrying.value) return
+  try {
+    await ElMessageBox.confirm(retryConfirmMessage('chapter_exam'), '再次考试', {
+      confirmButtonText: '再次考试',
+      cancelButtonText: '取消',
+      type: 'info',
+      distinguishCancelAndClose: true,
+    })
+  } catch {
+    return
+  }
+  retrying.value = true
+  try {
+    const data = await retryPractice(practiceId)
+    session.value = {
+      practiceId: data.practiceId,
+      courseTitle:
+        data.courseTitle || target?.courseTitle || session.value?.courseTitle || '',
+      questions: data.questions || [],
+      warnings: data.warnings || [],
+    }
+    recordsVisible.value = false
+    phase.value = 'answer'
+  } catch (error) {
+    if (error?.code == null) ElMessage.error('再次考试失败，请稍后重试')
+  } finally {
+    retrying.value = false
+  }
+}
 </script>
 
 <template>
@@ -189,11 +224,14 @@ function backToSetup() {
 
     <QuestionSheet
       v-if="phase === 'answer' && session"
+      :key="session.practiceId"
       title="章节考试"
+      session-type="chapter_exam"
       :subtitle="session.courseTitle"
       :practice-id="session.practiceId"
       :questions="session.questions"
       @back="backToSetup"
+      @retry="retrySession(session)"
     />
 
     <template v-else>
@@ -277,6 +315,7 @@ function backToSetup() {
       v-model="recordsVisible"
       :student-id="studentId"
       session-type="chapter_exam"
+      @retry="retrySession"
     />
   </div>
 </template>

@@ -16,9 +16,15 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { fetchAvailableVideos, generatePractice } from '@/api/practice'
+import {
+  fetchAvailableVideos,
+  fetchPracticeDetail,
+  generatePractice,
+  retryPractice,
+} from '@/api/practice'
+import { retryConfirmMessage } from '@/utils/practiceSession'
 import { fetchCourseVideos } from '@/api/me'
 import { fetchLearningCourses } from '@/api/vip'
 import CourseAccessFilters from '@/components/CourseAccessFilters.vue'
@@ -92,6 +98,7 @@ watch(
   { immediate: true },
 )
 const session = ref(null)
+const retrying = ref(false)
 
 const recordsVisible = ref(false)
 
@@ -211,6 +218,58 @@ async function generate() {
 function backToSetup() {
   phase.value = 'setup'
 }
+
+/** 从练习记录继续已暂存的草稿：详情接口会回填每题 myAnswer。 */
+async function resumeDraft(record) {
+  if (!record?.practiceId) return
+  try {
+    const paper = await fetchPracticeDetail(record.practiceId)
+    session.value = {
+      practiceId: paper.practiceId || record.practiceId,
+      courseTitle: paper.courseTitle || record.courseTitle || '',
+      questions: paper.questions || [],
+      warnings: [],
+    }
+    recordsVisible.value = false
+    phase.value = 'answer'
+  } catch (error) {
+    // http 拦截器已展示接口错误，避免重复弹窗。
+    if (error?.code == null) ElMessage.error('加载草稿失败，请稍后重试')
+  }
+}
+
+/** 复用旧卷再次练习：确认后重建会话，题目不做任何修改。 */
+async function retrySession(target) {
+  const practiceId = target?.practiceId || session.value?.practiceId
+  if (!practiceId || retrying.value) return
+  try {
+    await ElMessageBox.confirm(retryConfirmMessage('practice'), '再次练习', {
+      confirmButtonText: '再次练习',
+      cancelButtonText: '取消',
+      type: 'info',
+      distinguishCancelAndClose: true,
+    })
+  } catch {
+    return
+  }
+  retrying.value = true
+  try {
+    const data = await retryPractice(practiceId)
+    session.value = {
+      practiceId: data.practiceId,
+      courseTitle:
+        data.courseTitle || target?.courseTitle || session.value?.courseTitle || '',
+      questions: data.questions || [],
+      warnings: data.warnings || [],
+    }
+    recordsVisible.value = false
+    phase.value = 'answer'
+  } catch (error) {
+    if (error?.code == null) ElMessage.error('再次练习失败，请稍后重试')
+  } finally {
+    retrying.value = false
+  }
+}
 </script>
 
 <template>
@@ -225,11 +284,14 @@ function backToSetup() {
 
     <QuestionSheet
       v-if="phase === 'answer' && session"
+      :key="session.practiceId"
       title="练习答题"
+      session-type="practice"
       :subtitle="session.courseTitle"
       :practice-id="session.practiceId"
       :questions="session.questions"
       @back="backToSetup"
+      @retry="retrySession(session)"
     />
 
     <template v-else>
@@ -350,6 +412,8 @@ function backToSetup() {
       v-model="recordsVisible"
       :student-id="studentId"
       session-type="practice"
+      @resume="resumeDraft"
+      @retry="retrySession"
     />
   </div>
 </template>

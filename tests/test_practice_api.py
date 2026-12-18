@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, time, timedelta
 from typing import Any
 
 import pytest
@@ -22,7 +23,7 @@ from sqlalchemy.orm import Session
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
 from contexts.self_practice.application.graph import PracticeGraph
-from contexts.self_practice.domain.ports import Question, QuestionPlan, VideoContent
+from contexts.self_practice.domain.ports import GradeResult, Question, QuestionPlan, VideoContent
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
 from contexts.self_practice.interface.dependencies import (
     _batch_timeout,
@@ -31,9 +32,16 @@ from contexts.self_practice.interface.dependencies import (
     get_repository,
 )
 from contexts.self_practice.interface.routes import router
-from shared.common.enums import SessionType
+from shared.common.enums import PracticeStatus, QuestionType, SessionType
 from shared.common.exception import AppError, ErrorCode, LLMUnavailableError
-from shared.infrastructure.db.models import Course, PracticeSession, Video
+from shared.common.util.date_util import today_cn
+from shared.infrastructure.db.models import (
+    Course,
+    PracticeAnswer,
+    PracticeQuestion,
+    PracticeSession,
+    Video,
+)
 from shared.infrastructure.db.session import get_session, init_db
 from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
 
@@ -440,7 +448,7 @@ def _submit_practice(api_client: TestClient, student_id: str) -> dict[str, Any]:
     """发起并提交一次练习，返回 generate 的 data。"""
     generated = api_client.post(
         "/api/v1/practice/generate",
-        json={"studentId": student_id, "videos": [{"videoId": "v1"}]},
+        json={"studentId": student_id, "courseTitle": "课程", "videos": [{"videoId": "v1"}]},
     ).json()["data"]
     answers = [
         {"questionId": question["questionId"], "answer": [0]}
@@ -511,3 +519,524 @@ def test_history_rejects_invalid_session_type(api_client: TestClient) -> None:
     )
     assert response.status_code == 422
     assert response.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
+
+
+# ---------------------------------------------------------------- 决策 D-25：暂存与复用旧卷
+
+
+def _yesterday_noon() -> datetime:
+    return datetime.combine(today_cn() - timedelta(days=1), time(12, 0, 0))
+
+
+def _seed_submitted_session(
+    session: Session,
+    *,
+    practice_id: str,
+    student_id: str,
+    session_type: SessionType = SessionType.PRACTICE,
+) -> str:
+    """直接落库一条昨天的已提交会话（带 1 道不定项题与作答），返回 question_id。"""
+    ts = _yesterday_noon()
+    repo = SqlPracticeRepository(session=session)
+    repo.create_session(
+        practice_id=practice_id,
+        student_id=student_id,
+        session_type=session_type,
+        course_id="c1",
+        course_title="课程",
+        chapter_id="ch1" if session_type == SessionType.CHAPTER_EXAM else None,
+        video_ids=["v1"],
+        started_at=ts,
+    )
+    question_id = f"q_{practice_id}"
+    repo.save_questions(
+        practice_id=practice_id,
+        questions=[
+            Question(
+                question_id=question_id,
+                video_id="v1",
+                question_type=QuestionType.INDEFINITE,
+                content={
+                    "stem": f"旧题 {practice_id}",
+                    "options": [
+                        {"label": "A", "text": "分类"},
+                        {"label": "B", "text": "聚类"},
+                    ],
+                },
+                reference_answer={"answer": [0]},
+                explanation="旧解析",
+            )
+        ],
+    )
+    repo.save_answers(
+        practice_id=practice_id,
+        student_id=student_id,
+        answers=[
+            GradeResult(question_id=question_id, is_correct=True, score=1.0, feedback="正确")
+        ],
+        answer_contents={question_id: [0]},
+        manual_ids=[],
+    )
+    repo.submit_session(
+        practice_id=practice_id, total_score=1.0, full_score=1.0, submitted_at=ts
+    )
+    repo.commit()
+    return question_id
+
+
+def _question_ids(payload: dict[str, Any]) -> list[str]:
+    return [item["questionId"] for item in payload["questions"]]
+
+
+def test_save_draft_resume_and_submit_clears_draft(
+    api_client: TestClient, session: Session
+) -> None:
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_draft", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    questions = generated["questions"]
+    first_id = questions[0]["questionId"]
+    repo = SqlPracticeRepository(session=session)
+    assert repo.count_today(student_id="stu_draft", session_type=SessionType.PRACTICE) == 1
+
+    saved = api_client.put(
+        f"/api/v1/practice/{practice_id}/draft",
+        json={"answers": [{"questionId": first_id, "answer": [0]}]},
+    )
+    assert saved.status_code == 200, saved.json()
+    assert saved.json()["data"]["practiceId"] == practice_id
+    assert saved.json()["data"]["savedAt"].endswith("+08:00")
+    assert repo.count_today(student_id="stu_draft", session_type=SessionType.PRACTICE) == 1
+
+    detail = api_client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    assert detail["status"] == "in_progress"
+    assert detail["draftSavedAt"].endswith("+08:00")
+    first = next(q for q in detail["questions"] if q["questionId"] == first_id)
+    assert first["myAnswer"] == [0]
+    assert "referenceAnswer" not in first
+    assert "explanation" not in first
+    assert all("referenceAnswer" not in q for q in detail["questions"])
+
+    history = api_client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_draft", "sessionType": "practice"},
+    ).json()["data"]["sessions"]
+    assert len(history) == 1
+    draft_record = history[0]
+    assert draft_record["practiceId"] == practice_id
+    assert draft_record["status"] == "in_progress"
+    assert draft_record["submittedAt"] is None
+    assert draft_record["totalScore"] is None
+    assert draft_record["fullScore"] is None
+    assert draft_record["correctCount"] == 0
+    assert draft_record["questionCount"] == len(questions)
+    assert draft_record["draftSavedAt"].endswith("+08:00")
+
+    # 再次暂存覆盖旧草稿
+    overwritten = api_client.put(
+        f"/api/v1/practice/{practice_id}/draft",
+        json={"answers": [{"questionId": first_id, "answer": []}]},
+    )
+    assert overwritten.status_code == 200
+    detail = api_client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    first = next(q for q in detail["questions"] if q["questionId"] == first_id)
+    assert first["myAnswer"] == []
+
+    # 提交后草稿清空、历史只显示 submitted
+    answers = [{"questionId": q["questionId"], "answer": [0]} for q in questions]
+    graded = api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": answers}
+    )
+    assert graded.status_code == 200
+    row = session.get(PracticeSession, practice_id)
+    assert row is not None
+    assert row.draft_answers is None
+    assert row.draft_saved_at is None
+    history = api_client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_draft", "sessionType": "practice"},
+    ).json()["data"]["sessions"]
+    assert len(history) == 1
+    assert history[0]["status"] == "submitted"
+    assert history[0]["draftSavedAt"] is None
+
+
+def test_save_draft_validation_rules(api_client: TestClient) -> None:
+    exam = api_client.post(
+        "/api/v1/practice/chapter-exam",
+        json={
+            "studentId": "stu_draft_exam",
+            "videos": [{"videoId": "v1", "title": "视频", "summary": "摘要" * 10}],
+        },
+    ).json()["data"]
+    exam_draft = api_client.put(
+        f"/api/v1/practice/{exam['practiceId']}/draft",
+        json={"answers": [{"questionId": exam["questions"][0]["questionId"], "answer": [0]}]},
+    )
+    assert exam_draft.status_code == 422
+    assert exam_draft.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
+
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_draft_bad", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    unknown = api_client.put(
+        f"/api/v1/practice/{practice_id}/draft",
+        json={"answers": [{"questionId": "q_not_mine", "answer": [0]}]},
+    )
+    assert unknown.status_code == 404
+    assert unknown.json()["code"] == int(ErrorCode.PRACTICE_QUESTION_NOT_FOUND)
+
+    missing = api_client.put(
+        "/api/v1/practice/pr_missing/draft", json={"answers": []}
+    )
+    assert missing.status_code == 404
+    assert missing.json()["code"] == int(ErrorCode.PRACTICE_NOT_FOUND)
+
+    answers = [{"questionId": q["questionId"], "answer": [0]} for q in generated["questions"]]
+    assert api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": answers}
+    ).status_code == 200
+    submitted = api_client.put(
+        f"/api/v1/practice/{practice_id}/draft", json={"answers": []}
+    )
+    assert submitted.status_code == 409
+    assert submitted.json()["code"] == int(ErrorCode.PRACTICE_ALREADY_SUBMITTED)
+
+
+def test_save_draft_does_not_call_llm_or_consume_quota(
+    api_client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_draft_free", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    repo = SqlPracticeRepository(session=session)
+    before = repo.count_today(student_id="stu_draft_free", session_type=SessionType.PRACTICE)
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("暂存不应调用 LLM")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeLLMAdapter, "complete_json", explode)
+        response = api_client.put(
+            f"/api/v1/practice/{practice_id}/draft",
+            json={
+                "answers": [
+                    {"questionId": generated["questions"][0]["questionId"], "answer": [0]}
+                ]
+            },
+        )
+    assert response.status_code == 200
+    assert (
+        repo.count_today(student_id="stu_draft_free", session_type=SessionType.PRACTICE)
+        == before
+    )
+    # 草稿练习不会因为暂存而多扣一次：当天仍可再发起一次练习，第三次才超限
+    assert api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_draft_free", "videos": [{"videoId": "v1"}]},
+    ).status_code == 200
+    assert api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_draft_free", "videos": [{"videoId": "v1"}]},
+    ).status_code == 429
+
+
+def test_retry_practice_reuses_paper_and_submit_consumes_quota(
+    api_client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generated = _submit_practice(api_client, "stu_retry_p1")
+    old_id = generated["practiceId"]
+    old_questions = generated["questions"]
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("再次练习不应调用 LLM")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeLLMAdapter, "complete_json", explode)
+        retried = api_client.post(f"/api/v1/practice/{old_id}/retry")
+    assert retried.status_code == 200, retried.json()
+    data = retried.json()["data"]
+    new_id = data["practiceId"]
+    assert new_id != old_id
+    assert data["sessionType"] == "practice"
+    assert data["courseTitle"] == "课程"
+    assert data["warnings"] == []
+    assert len(data["questions"]) == len(old_questions)
+    assert all(
+        new["type"] == old["type"] and new.get("stem") == old.get("stem")
+        for new, old in zip(data["questions"], old_questions, strict=True)
+    )
+    assert set(_question_ids(data)).isdisjoint(_question_ids(generated))
+    assert all("referenceAnswer" not in q and "explanation" not in q for q in data["questions"])
+
+    repo = SqlPracticeRepository(session=session)
+    assert repo.count_today(student_id="stu_retry_p1", session_type=SessionType.PRACTICE) == 1
+    old_row = session.get(PracticeSession, old_id)
+    new_row = session.get(PracticeSession, new_id)
+    assert old_row is not None and old_row.archived_at is not None
+    assert new_row is not None and new_row.reused_from == old_id
+
+    # 原记录从历史消失；复用会话未暂存前也不出现
+    history = api_client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_retry_p1"}
+    ).json()["data"]["sessions"]
+    assert history == []
+    # 旧详情仍可访问，旧作答保留供学情
+    old_detail = api_client.get(f"/api/v1/practice/{old_id}").json()["data"]
+    assert old_detail["status"] == "submitted"
+    old_answers = session.scalars(
+        select(PracticeAnswer).where(PracticeAnswer.practice_id == old_id)
+    ).all()
+    assert len(old_answers) == len(old_questions)
+
+    # 复用会话可暂存，暂存后出现在历史且提交前不扣次
+    new_qid = data["questions"][0]["questionId"]
+    draft = api_client.put(
+        f"/api/v1/practice/{new_id}/draft",
+        json={"answers": [{"questionId": new_qid, "answer": [0]}]},
+    )
+    assert draft.status_code == 200
+    assert repo.count_today(student_id="stu_retry_p1", session_type=SessionType.PRACTICE) == 1
+    history = api_client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_retry_p1"}
+    ).json()["data"]["sessions"]
+    assert [item["practiceId"] for item in history] == [new_id]
+    assert history[0]["status"] == "in_progress"
+
+    # 复用会话提交走 grade_existing（无 checkpoint）并扣当天 1 次
+    answers = [{"questionId": q["questionId"], "answer": [0]} for q in data["questions"]]
+    graded = api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": new_id, "answers": answers}
+    )
+    assert graded.status_code == 200, graded.json()
+    assert graded.json()["data"]["correctCount"] == len(data["questions"])
+    assert repo.count_today(student_id="stu_retry_p1", session_type=SessionType.PRACTICE) == 2
+    history = api_client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_retry_p1"}
+    ).json()["data"]["sessions"]
+    assert [item["practiceId"] for item in history] == [new_id]
+    assert history[0]["status"] == "submitted"
+    assert history[0]["draftSavedAt"] is None
+
+    # 当天次数用完：新出题与再次练习都被拦截
+    assert api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_retry_p1", "videos": [{"videoId": "v1"}]},
+    ).status_code == 429
+    blocked = api_client.post(f"/api/v1/practice/{new_id}/retry")
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == int(ErrorCode.PRACTICE_DAILY_LIMIT_EXCEEDED)
+
+
+def test_retry_exam_reuses_paper_and_exam_daily_limit(
+    api_client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_id = "pr_old_exam"
+    old_qid = _seed_submitted_session(
+        session,
+        practice_id=old_id,
+        student_id="stu_retry_exam",
+        session_type=SessionType.CHAPTER_EXAM,
+    )
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("再次考试不应调用 LLM")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeLLMAdapter, "complete_json", explode)
+        retried = api_client.post(f"/api/v1/practice/{old_id}/retry")
+    assert retried.status_code == 200, retried.json()
+    data = retried.json()["data"]
+    new_id = data["practiceId"]
+    assert data["sessionType"] == "chapter_exam"
+    assert len(data["questions"]) == 1
+    assert data["questions"][0]["stem"] == f"旧题 {old_id}"
+    assert data["questions"][0]["questionId"] != old_qid
+    assert "referenceAnswer" not in data["questions"][0]
+    assert "explanation" not in data["questions"][0]
+
+    # 考试不允许暂存
+    draft = api_client.put(
+        f"/api/v1/practice/{new_id}/draft",
+        json={"answers": [{"questionId": data["questions"][0]["questionId"], "answer": [0]}]},
+    )
+    assert draft.status_code == 422
+    assert draft.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
+
+    history = api_client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_retry_exam", "sessionType": "chapter_exam"},
+    ).json()["data"]["sessions"]
+    assert history == []
+
+    graded = api_client.post(
+        "/api/v1/practice/grade",
+        json={
+            "practiceId": new_id,
+            "answers": [
+                {"questionId": data["questions"][0]["questionId"], "answer": [0]}
+            ],
+        },
+    )
+    assert graded.status_code == 200, graded.json()
+    repo = SqlPracticeRepository(session=session)
+    assert (
+        repo.count_today(student_id="stu_retry_exam", session_type=SessionType.CHAPTER_EXAM)
+        == 1
+    )
+    history = api_client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_retry_exam", "sessionType": "chapter_exam"},
+    ).json()["data"]["sessions"]
+    assert [item["practiceId"] for item in history] == [new_id]
+    assert history[0]["status"] == "submitted"
+
+    # 旧记录仍可按旧 id 访问，旧作答保留（学情读取全部 practice_answer）
+    old_detail = api_client.get(f"/api/v1/practice/{old_id}").json()["data"]
+    assert old_detail["status"] == "submitted"
+    assert old_detail["questions"][0]["myAnswer"] == [0]
+    assert "referenceAnswer" in old_detail["questions"][0]
+    assert (
+        session.scalar(
+            select(PracticeQuestion.question_id).where(PracticeQuestion.practice_id == old_id)
+        )
+        == old_qid
+    )
+    assert len(
+        session.scalars(
+            select(PracticeAnswer).where(PracticeAnswer.practice_id == old_id)
+        ).all()
+    ) == 1
+
+    # 当天考试次数已用完，再次考试在开始时即被拦截
+    blocked = api_client.post(f"/api/v1/practice/{new_id}/retry")
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == int(ErrorCode.PRACTICE_DAILY_LIMIT_EXCEEDED)
+
+
+def test_retry_exam_blocked_same_day_after_exam(
+    api_client: TestClient,
+) -> None:
+    exam = api_client.post(
+        "/api/v1/practice/chapter-exam",
+        json={
+            "studentId": "stu_exam_today",
+            "videos": [{"videoId": "v1", "title": "视频", "summary": "摘要" * 10}],
+        },
+    ).json()["data"]
+    practice_id = exam["practiceId"]
+    answers = [{"questionId": q["questionId"], "answer": [0]} for q in exam["questions"]]
+    assert api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": answers}
+    ).status_code == 200
+    blocked = api_client.post(f"/api/v1/practice/{practice_id}/retry")
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == int(ErrorCode.PRACTICE_DAILY_LIMIT_EXCEEDED)
+
+
+def test_retry_rejects_in_progress_and_archived_sessions(
+    api_client: TestClient, session: Session
+) -> None:
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_retry_bad", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    before = len(session.scalars(select(PracticeSession)).all())
+
+    in_progress = api_client.post(f"/api/v1/practice/{practice_id}/retry")
+    assert in_progress.status_code == 409
+    assert len(session.scalars(select(PracticeSession)).all()) == before
+
+    missing = api_client.post("/api/v1/practice/pr_missing/retry")
+    assert missing.status_code == 404
+    assert missing.json()["code"] == int(ErrorCode.PRACTICE_NOT_FOUND)
+
+    answers = [{"questionId": q["questionId"], "answer": [0]} for q in generated["questions"]]
+    assert api_client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": answers}
+    ).status_code == 200
+    first_retry = api_client.post(f"/api/v1/practice/{practice_id}/retry")
+    assert first_retry.status_code == 200
+    after_first = len(session.scalars(select(PracticeSession)).all())
+    assert after_first == before + 1
+
+    archived = api_client.post(f"/api/v1/practice/{practice_id}/retry")
+    assert archived.status_code == 409
+    assert len(session.scalars(select(PracticeSession)).all()) == after_first
+    source = session.get(PracticeSession, practice_id)
+    assert source is not None
+    assert source.status is PracticeStatus.SUBMITTED
+
+
+def test_retry_grade_rechecks_daily_limit(
+    api_client: TestClient, session: Session
+) -> None:
+    old_id = "pr_old_recheck"
+    _seed_submitted_session(
+        session,
+        practice_id=old_id,
+        student_id="stu_recheck",
+        session_type=SessionType.PRACTICE,
+    )
+    retried = api_client.post(f"/api/v1/practice/{old_id}/retry")
+    assert retried.status_code == 200, retried.json()
+    new_id = retried.json()["data"]["practiceId"]
+    new_qid = retried.json()["data"]["questions"][0]["questionId"]
+
+    # 提交前把当天新出题次数用完（限额 2）
+    for _ in range(2):
+        response = api_client.post(
+            "/api/v1/practice/generate",
+            json={"studentId": "stu_recheck", "videos": [{"videoId": "v1"}]},
+        )
+        assert response.status_code == 200
+    repo = SqlPracticeRepository(session=session)
+    assert repo.count_today(student_id="stu_recheck", session_type=SessionType.PRACTICE) == 2
+
+    blocked = api_client.post(
+        "/api/v1/practice/grade",
+        json={"practiceId": new_id, "answers": [{"questionId": new_qid, "answer": [0]}]},
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == int(ErrorCode.PRACTICE_DAILY_LIMIT_EXCEEDED)
+    row = session.get(PracticeSession, new_id)
+    assert row is not None
+    assert row.status is PracticeStatus.IN_PROGRESS
+    assert (
+        session.scalars(
+            select(PracticeAnswer).where(PracticeAnswer.practice_id == new_id)
+        ).all()
+        == []
+    )
+
+
+def test_retry_precheck_blocks_when_daily_limit_reached(
+    api_client: TestClient, session: Session
+) -> None:
+    old_id = "pr_old_blocked"
+    _seed_submitted_session(
+        session,
+        practice_id=old_id,
+        student_id="stu_precheck",
+        session_type=SessionType.PRACTICE,
+    )
+    for _ in range(2):
+        assert api_client.post(
+            "/api/v1/practice/generate",
+            json={"studentId": "stu_precheck", "videos": [{"videoId": "v1"}]},
+        ).status_code == 200
+    before = len(session.scalars(select(PracticeSession)).all())
+    blocked = api_client.post(f"/api/v1/practice/{old_id}/retry")
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == int(ErrorCode.PRACTICE_DAILY_LIMIT_EXCEEDED)
+    assert len(session.scalars(select(PracticeSession)).all()) == before
+    source = session.get(PracticeSession, old_id)
+    assert source is not None
+    assert source.archived_at is None

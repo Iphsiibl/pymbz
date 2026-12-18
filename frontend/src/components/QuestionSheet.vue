@@ -11,10 +11,15 @@
  * - code       → list[str]（按挖空顺序）
  * - essay / scenario → str
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { gradePractice } from '@/api/practice'
+import { gradePractice, savePracticeDraft } from '@/api/practice'
+import {
+  DRAFT_SAVED_MESSAGE,
+  initialAnswers,
+  retryLabel,
+} from '@/utils/practiceSession'
 
 const props = defineProps({
   /** 面板标题：练习答题 / 章节考试 */
@@ -24,9 +29,11 @@ const props = defineProps({
   practiceId: { type: String, required: true },
   questions: { type: Array, default: () => [] },
   submitLabel: { type: String, default: '提交' },
+  /** practice 支持暂存；chapter_exam 不允许暂存（后端同样拒绝）。 */
+  sessionType: { type: String, default: 'practice' },
 })
 
-const emit = defineEmits(['submitted', 'back'])
+const emit = defineEmits(['submitted', 'back', 'retry'])
 
 /** 题型分节：顺序与上游一致；没有题的节不渲染。 */
 const SECTIONS = [
@@ -36,10 +43,19 @@ const SECTIONS = [
   { type: 'scenario', title: '四、场景分析题', hint: '根据场景设计方案', kind: 'text' },
 ]
 
-/** questionId → 作答内容 */
-const answers = ref({})
+/** questionId → 作答内容（继续草稿时从题目 myAnswer 恢复） */
+const answers = ref(initialAnswers(props.questions))
 const result = ref(null)
 const submitting = ref(false)
+const savingDraft = ref(false)
+
+watch(
+  () => [props.practiceId, props.questions],
+  () => {
+    answers.value = initialAnswers(props.questions)
+    result.value = null
+  },
+)
 
 const sections = computed(() =>
   SECTIONS.map((section) => ({
@@ -127,6 +143,21 @@ function buildAnswers() {
   })
 }
 
+/** 手动暂存草稿：不判分、不扣次数；章节考试不渲染本按钮，后端也会拒绝。 */
+async function saveDraft() {
+  if (savingDraft.value || !props.questions.length) return
+  savingDraft.value = true
+  try {
+    await savePracticeDraft(props.practiceId, buildAnswers())
+    ElMessage.success(DRAFT_SAVED_MESSAGE)
+  } catch (error) {
+    // http 拦截器已展示接口错误，只在没有业务码时兜底提示。
+    if (error?.code == null) ElMessage.error('暂存失败，请稍后重试')
+  } finally {
+    savingDraft.value = false
+  }
+}
+
 async function submit() {
   if (submitting.value) return
   const unanswered = props.questions.length - answeredCount.value
@@ -207,6 +238,9 @@ function referenceText(question, detail) {
         <p class="result__meta">
           答对 {{ result.correctCount ?? 0 }} 题 · 共 {{ result.questionCount ?? 0 }} 题
         </p>
+        <button class="result__retry" type="button" @click="emit('retry')">
+          {{ retryLabel(sessionType) }}
+        </button>
       </div>
 
       <section
@@ -336,14 +370,25 @@ function referenceText(question, detail) {
               <strong>{{ answeredCount === questions.length ? '所有题目都已完成' : `还有 ${questions.length - answeredCount} 题未作答` }}</strong>
               <span>提交后将开始批改，未作答题目按错误计分</span>
             </div>
-            <button
-              class="sheet__submit"
-              type="button"
-              :disabled="submitting || !questions.length"
-              @click="submit"
-            >
-              {{ submitting ? '正在批改…' : submitLabel }}
-            </button>
+            <div class="sheet__action-buttons">
+              <button
+                v-if="sessionType === 'practice'"
+                class="sheet__draft"
+                type="button"
+                :disabled="savingDraft || submitting || !questions.length"
+                @click="saveDraft"
+              >
+                {{ savingDraft ? '暂存中…' : '暂存' }}
+              </button>
+              <button
+                class="sheet__submit"
+                type="button"
+                :disabled="submitting || !questions.length"
+                @click="submit"
+              >
+                {{ submitting ? '正在批改…' : submitLabel }}
+              </button>
+            </div>
           </div>
         </main>
 
@@ -666,6 +711,29 @@ function referenceText(question, detail) {
 .sheet__tip { display: flex; flex-direction: column; gap: 4px; margin: 0; color: var(--mbz-muted); font-size: 12px; }
 .sheet__tip strong { color: var(--mbz-ink); font-size: 13px; }
 
+.sheet__action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.sheet__draft {
+  min-width: 104px;
+  height: 46px;
+  padding: 0 20px;
+  border: 1px solid var(--mbz-brand);
+  border-radius: 12px;
+  background: var(--mbz-surface);
+  color: var(--mbz-brand);
+  font-size: 15px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .15s ease;
+}
+.sheet__draft:hover:not(:disabled) { background: var(--mbz-brand-soft); }
+.sheet__draft:disabled { border-color: var(--mbz-line); color: var(--mbz-muted); cursor: not-allowed; }
+
 .sheet__submit {
   flex: 0 0 auto;
   min-width: 160px;
@@ -682,6 +750,7 @@ function referenceText(question, detail) {
 }
 .sheet__submit:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
 .sheet__submit:disabled { background: var(--mbz-brand-soft); color: var(--mbz-muted); cursor: not-allowed; }
+.sheet__draft:focus-visible { outline: 3px solid color-mix(in srgb, var(--mbz-brand) 38%, transparent); outline-offset: 2px; }
 
 /* ---------------- 判分结果 ---------------- */
 
@@ -711,6 +780,23 @@ function referenceText(question, detail) {
   font-size: 14px;
   opacity: 0.9;
 }
+
+.result__retry {
+  margin-left: auto;
+  height: 38px;
+  padding: 0 18px;
+  border: 1px solid rgb(255 255 255 / 70%);
+  border-radius: 10px;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s ease;
+}
+.result__retry:hover { background: rgb(255 255 255 / 16%); }
+.result__retry:focus-visible { outline: 3px solid rgb(255 255 255 / 46%); outline-offset: 2px; }
 
 .result__item {
   background: var(--mbz-surface);
@@ -802,8 +888,10 @@ function referenceText(question, detail) {
   .section__head, .question { padding-left: 16px; padding-right: 16px; }
   .section__head { padding-top: 14px; padding-bottom: 14px; }
   .sheet__actions { bottom: 8px; align-items: stretch; flex-direction: column; gap: 10px; padding: 12px; }
-  .sheet__submit { width: 100%; }
+  .sheet__action-buttons { width: 100%; }
+  .sheet__submit, .sheet__draft { flex: 1; width: 100%; min-width: 0; }
   .sheet__tip { text-align: center; }
+  .result__score { flex-wrap: wrap; }
   .question__textarea { min-height: 130px; }
   .option { grid-template-columns: 18px 24px minmax(0, 1fr); padding: 11px; }
 }

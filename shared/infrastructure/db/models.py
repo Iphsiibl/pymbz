@@ -179,6 +179,16 @@ class PracticeSession(Base):
     status: Mapped[PracticeStatus] = mapped_column(
         _enum(PracticeStatus), default=PracticeStatus.IN_PROGRESS, nullable=False
     )
+    # [补充] 2026-12-18（决策 D-25）：复用旧卷再次练习 / 考试时记录来源 practice_id；
+    # 新出题为 NULL。用于区分次数口径与复用会话判分路径。
+    reused_from: Mapped[str | None] = mapped_column(String(64))
+    # [补充] 被再次练习 / 考试替换的旧会话归档时间；历史列表过滤已归档记录，
+    # 旧会话与原作答保留供学情分析统计。
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # [补充] 自主练习草稿（[{questionId, answer}]）；章节考试不写本列。
+    draft_answers: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    # [补充] 最近一次暂存时间（naive 北京时间）。
+    draft_saved_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class PracticeQuestion(Base):

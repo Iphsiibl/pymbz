@@ -55,7 +55,24 @@ export async function startChapterExam(payload) {
 }
 
 /**
- * 练习 / 考试记录（只列已提交的）。
+ * 暂存自主练习草稿（仅练习可用；不判分、不扣次数）。
+ * @param {string} practiceId
+ * @param {Array<{questionId: string, answer: any}>} answers
+ */
+export async function savePracticeDraft(practiceId, answers) {
+  return http.put(`/practice/${encodeURIComponent(practiceId)}/draft`, { answers })
+}
+
+/**
+ * 复用已提交旧卷再次练习 / 考试（不调用 LLM）。
+ * @param {string} practiceId
+ */
+export async function retryPractice(practiceId) {
+  return http.post(`/practice/${encodeURIComponent(practiceId)}/retry`, {}, { timeout: 30000 })
+}
+
+/**
+ * 练习 / 考试记录（未归档已提交记录 + 已暂存的练习草稿）。
  * @param {string} studentId
  * @param {'practice' | 'chapter_exam'} [sessionType]
  * @returns {Promise<{sessions: Array}>}

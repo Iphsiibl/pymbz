@@ -6,8 +6,10 @@ collect_answers / grade / persist_answers / summarize。
 两条流程共用一张图：
 - `mode="generate"`：START → prepare → plan → generate → persist_questions →
   await_answer（`interrupt()` 中断，返回 `__interrupt__` 给调用方）；
-- `mode="grade"`：START → collect_answers（调用方用 `Command(resume=...)` 恢复，
-  从 await_answer 之后继续，答案由 interrupt 返回值带入）。
+- `mode="grade"`：START → await_answer（调用方用 `Command(resume=...)` 恢复，
+  从 await_answer 之后继续，答案由 interrupt 返回值带入）；
+- `mode="grade_existing"`：START → collect_answers（复用旧卷的新会话没有
+  checkpoint，直接从答案开始判分）。
 
 state 瘦身：`persist_questions` 之后清空 contents / questions / warnings，
 判分时从 `practice_question` 读回（checkpoint 体积百字节级）。
@@ -18,7 +20,6 @@ state 瘦身：`persist_questions` 之后清空 contents / questions / warnings�
 
 from __future__ import annotations
 
-import os
 import threading
 from collections import Counter
 from collections.abc import Sequence
@@ -28,6 +29,11 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from contexts.self_practice.application.limits import (
+    DEFAULT_EXAM_DAILY_LIMIT,
+    DEFAULT_PRACTICE_DAILY_LIMIT,
+    daily_limit as _daily_limit,
+)
 from contexts.self_practice.application.state import PracticeState
 from contexts.self_practice.domain.ports import (
     GradeResult,
@@ -57,28 +63,20 @@ logger = get_logger(__name__)
 _GRADE_LOCKS: dict[str, threading.Lock] = {}
 _GRADE_LOCKS_GUARD = threading.Lock()
 
-#: 每日限额默认值（FR-040）：练习 2 次 / 考试 1 次。
-#: 可用环境变量覆盖，便于开发联调期放宽；生产环境保持默认。
-DEFAULT_PRACTICE_DAILY_LIMIT = 2
-DEFAULT_EXAM_DAILY_LIMIT = 1
-
-
-def _daily_limit(session_type: SessionType) -> int:
-    """读 `PRACTICE_DAILY_LIMIT` / `EXAM_DAILY_LIMIT`；非法或非正数回退默认值。"""
-    if session_type == SessionType.PRACTICE:
-        raw, default = os.getenv("PRACTICE_DAILY_LIMIT", ""), DEFAULT_PRACTICE_DAILY_LIMIT
-    else:
-        raw, default = os.getenv("EXAM_DAILY_LIMIT", ""), DEFAULT_EXAM_DAILY_LIMIT
-    try:
-        value = int(raw.strip()) if raw.strip() else default
-    except ValueError:
-        return default
-    return value if value > 0 else default
+#: 学员级判分锁：同一学员同时只允许一个复用旧卷会话进入判分，防止并发提交
+#: 多个复用会话绕过当日限额（进程内有效，多 worker 需数据库串行化）。
+_STUDENT_GRADE_LOCKS: dict[str, threading.Lock] = {}
+_STUDENT_GRADE_LOCKS_GUARD = threading.Lock()
 
 
 def _lock_for(practice_id: str) -> threading.Lock:
     with _GRADE_LOCKS_GUARD:
         return _GRADE_LOCKS.setdefault(practice_id, threading.Lock())
+
+
+def _student_lock_for(student_id: str) -> threading.Lock:
+    with _STUDENT_GRADE_LOCKS_GUARD:
+        return _STUDENT_GRADE_LOCKS.setdefault(student_id, threading.Lock())
 
 
 class PracticeGraph:
@@ -114,10 +112,22 @@ class PracticeGraph:
         graph.add_node("persist_answers", self._persist_answers)
         graph.add_node("summarize", self._summarize)
 
+        def _start_route(state: PracticeState) -> str:
+            mode = state.get("mode")
+            if mode == "grade":
+                return "resume"
+            if mode == "grade_existing":
+                return "collect"
+            return "prepare"
+
         graph.add_conditional_edges(
             START,
-            lambda state: "resume" if state.get("mode") == "grade" else "prepare",
-            {"resume": "await_answer", "prepare": "prepare"},
+            _start_route,
+            {
+                "resume": "await_answer",
+                "collect": "collect_answers",
+                "prepare": "prepare",
+            },
         )
         graph.add_edge("prepare", "plan")
         graph.add_edge("plan", "generate")
@@ -161,6 +171,31 @@ class PracticeGraph:
                 raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
             if session.status == PracticeStatus.SUBMITTED:
                 raise ConflictError("该练习已提交", code=ErrorCode.PRACTICE_ALREADY_SUBMITTED)
+            if session.reused_from:
+                # 复用旧卷会话没有 LangGraph checkpoint：直接从 collect_answers 判分，
+                # 并在学员级锁内再次校验当日额度（提交判分时才真正扣次）。
+                student_lock = _student_lock_for(session.student_id)
+                if not student_lock.acquire(blocking=False):
+                    raise ConflictError(
+                        "该学员正在提交判分，请稍后重试",
+                        code=ErrorCode.PRACTICE_ALREADY_SUBMITTED,
+                    )
+                try:
+                    if self._repo.count_today(
+                        student_id=session.student_id,
+                        session_type=session.session_type,
+                    ) >= _daily_limit(session.session_type):
+                        raise DailyLimitExceededError()
+                    return self._graph.invoke(
+                        {
+                            "mode": "grade_existing",
+                            "practice_id": thread_id,
+                            "answers": list(answers),
+                        },
+                        self._config(thread_id),
+                    )
+                finally:
+                    student_lock.release()
             result: dict[str, Any] = self._graph.invoke(
                 Command(
                     resume={"answers": list(answers)},

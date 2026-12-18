@@ -40,6 +40,8 @@ def test_openapi_is_available(client: TestClient) -> None:
         ("POST", "/api/v1/practice/generate"),
         ("POST", "/api/v1/practice/chapter-exam"),
         ("POST", "/api/v1/practice/grade"),
+        ("PUT", "/api/v1/practice/{practice_id}/draft"),
+        ("POST", "/api/v1/practice/{practice_id}/retry"),
         ("GET", "/api/v1/practice/{practice_id}"),
         # 平台门户
         ("GET", "/api/v1/catalog/courses"),

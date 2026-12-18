@@ -219,6 +219,93 @@ def test_repository_reads_all_three_chapter_cases_and_course_videos(session: Ses
     }
 
 
+def test_repository_keeps_archived_old_session_and_reused_session_answers(
+    session: Session,
+) -> None:
+    """再次练习归档旧会话后，旧作答与新复用会话作答都继续被学情读取。"""
+    _seed_analytics_fixture(session)
+    session.add_all(
+        [
+            PracticeSession(
+                practice_id="pr_old_archived",
+                student_id="stu_1001",
+                course_id="course_001",
+                chapter_id="chap_001",
+                video_ids=["vid_01"],
+                session_type=SessionType.PRACTICE,
+                status=PracticeStatus.SUBMITTED,
+                archived_at=datetime(2026, 12, 10, 12, 0, 0),
+            ),
+            PracticeSession(
+                practice_id="pr_reused_new",
+                student_id="stu_1001",
+                course_id="course_001",
+                chapter_id="chap_001",
+                video_ids=["vid_01"],
+                session_type=SessionType.PRACTICE,
+                status=PracticeStatus.SUBMITTED,
+                reused_from="pr_old_archived",
+            ),
+        ]
+    )
+    session.add_all(
+        [
+            PracticeQuestion(
+                question_id="q_old_archived",
+                practice_id="pr_old_archived",
+                video_id="vid_01",
+                question_type=QuestionType.INDEFINITE,
+                content={"stem": "旧会话题"},
+                reference_answer={"answer": [0]},
+            ),
+            PracticeQuestion(
+                question_id="q_reused_new",
+                practice_id="pr_reused_new",
+                video_id="vid_01",
+                question_type=QuestionType.INDEFINITE,
+                content={"stem": "复用会话题"},
+                reference_answer={"answer": [0]},
+            ),
+        ]
+    )
+    session.add_all(
+        [
+            PracticeAnswer(
+                answer_id="a_old_archived",
+                practice_id="pr_old_archived",
+                question_id="q_old_archived",
+                student_id="stu_1001",
+                answer_content=[0],
+                is_correct=True,
+                score=Decimal("1.00"),
+                feedback="正确",
+                answered_at=datetime(2026, 12, 10, 12, 5, 0),
+            ),
+            PracticeAnswer(
+                answer_id="a_reused_new",
+                practice_id="pr_reused_new",
+                question_id="q_reused_new",
+                student_id="stu_1001",
+                answer_content=[1],
+                is_correct=False,
+                score=Decimal("0.00"),
+                feedback="错误",
+                answered_at=datetime(2026, 12, 11, 12, 5, 0),
+            ),
+        ]
+    )
+    session.commit()
+
+    data = SqlAlchemyAnalyticsRepository(session).get_student_learning_data("stu_1001")
+    answers_by_id = {a.answer_id: a for a in data.answer_records}
+    assert "a_old_archived" in answers_by_id
+    assert "a_reused_new" in answers_by_id
+    assert answers_by_id["a_old_archived"].question_stem == "旧会话题"
+    assert answers_by_id["a_old_archived"].session_chapter_id == "chap_001"
+    assert answers_by_id["a_reused_new"].question_stem == "复用会话题"
+    assert answers_by_id["a_reused_new"].session_chapter_id == "chap_001"
+
+
 def test_repository_handles_student_with_no_records(session: Session) -> None:
     _seed_analytics_fixture(session)
     data = SqlAlchemyAnalyticsRepository(session).get_student_learning_data("stu_unknown")

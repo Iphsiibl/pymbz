@@ -20,12 +20,21 @@ from sqlalchemy.orm import Session
 
 from contexts.exam_grading.infrastructure.grader import LLMAnswerGrader
 from contexts.exam_paper_generation.infrastructure.generator import LLMQuestionGenerator
-from contexts.self_practice.application.graph import PracticeGraph, _daily_limit, _lock_for
+from contexts.self_practice.application.graph import (
+    PracticeGraph,
+    _daily_limit,
+    _lock_for,
+    _student_lock_for,
+)
 from contexts.self_practice.domain.ports import GradeResult, Question
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.infrastructure.practice_repository import SqlPracticeRepository
 from shared.common.enums import PracticeStatus, QuestionType, SessionType
-from shared.common.exception import ConflictError, LLMUnavailableError
+from shared.common.exception import (
+    ConflictError,
+    DailyLimitExceededError,
+    LLMUnavailableError,
+)
 from shared.infrastructure.db.models import Course, PracticeAnswer, Video
 from shared.infrastructure.db.session import init_db
 from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
@@ -418,3 +427,195 @@ def test_grade_rejected_while_grading(repo: PracticeRepository) -> None:
     with lock:
         with pytest.raises(ConflictError):
             graph.invoke_grade(thread_id=practice_id, answers=[])
+
+
+# ---------------------------------------------------------------- 决策 D-25：复用旧卷口径
+
+
+def _save_indefinite(repo: PracticeRepository, practice_id: str, question_id: str) -> None:
+    repo.save_questions(
+        practice_id=practice_id,
+        questions=[
+            Question(
+                question_id=question_id,
+                video_id="v1",
+                question_type=QuestionType.INDEFINITE,
+                content={
+                    "stem": "下列哪个是监督学习？",
+                    "options": [
+                        {"label": "A", "text": "分类"},
+                        {"label": "B", "text": "聚类"},
+                    ],
+                },
+                reference_answer={"answer": [0]},
+            )
+        ],
+    )
+
+
+def test_count_today_new_and_reused_rules(repo: PracticeRepository) -> None:
+    """新出题按 started_at；复用旧卷仅提交成功按 submitted_at；空卷不计。"""
+    day = datetime(2026, 12, 12, 12, 0, 0)
+    yesterday = datetime(2026, 12, 11, 12, 0, 0)
+    common = dict(
+        student_id="stu_rules",
+        session_type=SessionType.PRACTICE,
+        course_id=None,
+        course_title=None,
+        chapter_id=None,
+        video_ids=["v1"],
+    )
+    # 新出题：昨天发起不计今天，今天发起计今天
+    repo.create_session(practice_id="pr_new_y", started_at=yesterday, **common)
+    _save_test_question(repo, "pr_new_y")
+    repo.create_session(practice_id="pr_new_t", started_at=day, **common)
+    _save_test_question(repo, "pr_new_t")
+    # 复用旧卷：未提交不计；今天提交计今天；昨天提交不计今天
+    repo.create_session(
+        practice_id="pr_reused_open", started_at=day, reused_from="pr_new_y", **common
+    )
+    _save_test_question(repo, "pr_reused_open")
+    repo.create_session(
+        practice_id="pr_reused_done", started_at=yesterday, reused_from="pr_new_y", **common
+    )
+    _save_test_question(repo, "pr_reused_done")
+    repo.submit_session(
+        practice_id="pr_reused_done", total_score=1.0, full_score=1.0, submitted_at=day
+    )
+    repo.create_session(
+        practice_id="pr_reused_y", started_at=yesterday, reused_from="pr_new_y", **common
+    )
+    _save_test_question(repo, "pr_reused_y")
+    repo.submit_session(
+        practice_id="pr_reused_y", total_score=1.0, full_score=1.0, submitted_at=yesterday
+    )
+    # 空卷（无题目）即使提交也不计
+    repo.create_session(
+        practice_id="pr_reused_noq", started_at=day, reused_from="pr_new_y", **common
+    )
+    repo.submit_session(
+        practice_id="pr_reused_noq", total_score=0.0, full_score=0.0, submitted_at=day
+    )
+
+    assert repo.count_today(
+        student_id="stu_rules", session_type=SessionType.PRACTICE, now=day
+    ) == 2
+    # 已归档的复用提交仍计入当天（当天做题次数不会因再次练习被洗掉）
+    assert repo.archive_session(practice_id="pr_reused_done", archived_at=day)
+    assert repo.count_today(
+        student_id="stu_rules", session_type=SessionType.PRACTICE, now=day
+    ) == 2
+    # 次日归零
+    assert repo.count_today(
+        student_id="stu_rules",
+        session_type=SessionType.PRACTICE,
+        now=datetime(2026, 12, 13, 12, 0, 0),
+    ) == 0
+
+
+def test_grade_existing_for_reused_session_without_checkpoint(
+    repo: PracticeRepository,
+) -> None:
+    """复用旧卷的新会话没有 checkpoint，直接从 collect_answers 判分。"""
+    repo.create_session(
+        practice_id="pr_reused_grade",
+        student_id="stu_reused",
+        session_type=SessionType.PRACTICE,
+        course_id="c1",
+        course_title="课程",
+        chapter_id=None,
+        video_ids=["v1"],
+        reused_from="pr_source",
+    )
+    _save_indefinite(repo, "pr_reused_grade", "q_reused_1")
+    graph = _graph(repo, questions=[_indefinite_item()])
+    result = graph.invoke_grade(
+        thread_id="pr_reused_grade",
+        answers=[{"questionId": "q_reused_1", "answer": [0]}],
+    )
+    assert result["stage"] == "done"
+    assert result["correct_count"] == 1
+    assert result["total_score"] == 1.0
+    record = repo.get_session(practice_id="pr_reused_grade")
+    assert record is not None
+    assert record.status == PracticeStatus.SUBMITTED.value
+
+
+def test_grade_existing_checks_daily_limit_before_grading(
+    repo: PracticeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复用会话提交前在锁内再校验当日额度，超限不判分、不写答案。"""
+
+    class _CountingGrader:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def grade(self, *, question: Question, answer: Any) -> GradeResult:
+            self.calls += 1
+            return GradeResult(
+                question_id=question.question_id, is_correct=True, score=1.0, feedback="正确"
+            )
+
+    grader = _CountingGrader()
+    repo.create_session(
+        practice_id="pr_reused_limit",
+        student_id="stu_limit_reused",
+        session_type=SessionType.PRACTICE,
+        course_id=None,
+        course_title=None,
+        chapter_id=None,
+        video_ids=["v1"],
+        reused_from="pr_source",
+    )
+    _save_indefinite(repo, "pr_reused_limit", "q_reused_limit")
+    # 当天已有一次新出题（限额设为 1）
+    repo.create_session(
+        practice_id="pr_new_limit",
+        student_id="stu_limit_reused",
+        session_type=SessionType.PRACTICE,
+        course_id=None,
+        course_title=None,
+        chapter_id=None,
+        video_ids=["v1"],
+    )
+    _save_indefinite(repo, "pr_new_limit", "q_new_limit")
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", "1")
+    graph = _graph(repo, questions=[_indefinite_item()], grader=grader)
+    with pytest.raises(DailyLimitExceededError):
+        graph.invoke_grade(
+            thread_id="pr_reused_limit",
+            answers=[{"questionId": "q_reused_limit", "answer": [0]}],
+        )
+    assert grader.calls == 0
+    record = repo.get_session(practice_id="pr_reused_limit")
+    assert record is not None
+    assert record.status == PracticeStatus.IN_PROGRESS.value
+    assert repo.get_answers(practice_id="pr_reused_limit") == []
+
+
+def test_grade_existing_rejected_while_student_has_grade_lock(
+    repo: PracticeRepository,
+) -> None:
+    """同一学员同时只允许一个复用会话判分（防并发绕过限额）。"""
+    repo.create_session(
+        practice_id="pr_reused_lock_student",
+        student_id="stu_grade_lock",
+        session_type=SessionType.PRACTICE,
+        course_id=None,
+        course_title=None,
+        chapter_id=None,
+        video_ids=["v1"],
+        reused_from="pr_source",
+    )
+    _save_indefinite(repo, "pr_reused_lock_student", "q_reused_lock_student")
+    graph = _graph(repo, questions=[_indefinite_item()])
+    lock = _student_lock_for("stu_grade_lock")
+    with lock:
+        with pytest.raises(ConflictError):
+            graph.invoke_grade(
+                thread_id="pr_reused_lock_student",
+                answers=[{"questionId": "q_reused_lock_student", "answer": [0]}],
+            )
+    record = repo.get_session(practice_id="pr_reused_lock_student")
+    assert record is not None
+    assert record.status == PracticeStatus.IN_PROGRESS.value

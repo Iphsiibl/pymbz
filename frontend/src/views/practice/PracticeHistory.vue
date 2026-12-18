@@ -4,6 +4,7 @@ import { fetchHistory } from '@/api/practice'
 import Icon from '@/components/Icon.vue'
 import RequestState from '@/components/RequestState.vue'
 import { useRequest } from '@/composables/useRequest'
+import { isDraftRecord } from '@/utils/practiceSession'
 import PaperReview from './PaperReview.vue'
 import { submittedTime } from './review.js'
 
@@ -12,6 +13,7 @@ const props = defineProps({
   sessionType: { type: String, required: true },
 })
 const visible = defineModel({ type: Boolean, required: true })
+const emit = defineEmits(['resume', 'retry'])
 const label = computed(() => props.sessionType === 'chapter_exam' ? '考试' : '练习')
 const selected = ref(null)
 const backButton = ref(null)
@@ -39,6 +41,14 @@ async function backToList() {
   selected.value = null
   await nextTick()
   previousCard?.focus({ preventScroll: true })
+}
+
+function openRecordOrResume(record, event) {
+  if (isDraftRecord(record)) {
+    emit('resume', record)
+    return
+  }
+  openRecord(record, event)
 }
 </script>
 
@@ -72,19 +82,31 @@ async function backToList() {
           :key="record.practiceId"
           type="button"
           class="record"
-          @click="openRecord(record, $event)"
+          @click="openRecordOrResume(record, $event)"
         >
           <strong>
             {{ record.courseTitle || '未命名课程' }}
             <small v-if="record.practiceId.startsWith('demo_an_')">演示</small>
+            <small v-if="isDraftRecord(record)" class="record__draft">草稿</small>
           </strong>
-          <span>{{ sessionType === 'chapter_exam' ? '章节考试' : '自主练习' }} · {{ submittedTime(record.submittedAt) }}</span>
-          <span>{{ record.totalScore ?? '—' }} / {{ record.fullScore ?? '—' }} 分 · 答对 {{ record.correctCount ?? '—' }} 题</span>
+          <template v-if="isDraftRecord(record)">
+            <span>自主练习 · 已暂存于 {{ submittedTime(record.draftSavedAt) }}</span>
+            <span>共 {{ record.questionCount ?? 0 }} 题 · 点击继续答题</span>
+          </template>
+          <template v-else>
+            <span>{{ sessionType === 'chapter_exam' ? '章节考试' : '自主练习' }} · {{ submittedTime(record.submittedAt) }}</span>
+            <span>{{ record.totalScore ?? '—' }} / {{ record.fullScore ?? '—' }} 分 · 答对 {{ record.correctCount ?? '—' }} 题</span>
+          </template>
           <Icon name="next" />
         </button>
       </template>
     </div>
-    <PaperReview v-if="selected" :key="selected.practiceId" :record="selected" />
+    <PaperReview
+      v-if="selected"
+      :key="selected.practiceId"
+      :record="selected"
+      @retry="emit('retry', selected)"
+    />
   </el-drawer>
 </template>
 
@@ -132,6 +154,11 @@ h2 {
   background: var(--mbz-brand-soft);
   border-radius: 5px;
   font-size: 12px;
+}
+.record small.record__draft {
+  margin-left: 6px;
+  color: #8a5a00;
+  background: #fff7e8;
 }
 .record svg {
   grid-column: 2;

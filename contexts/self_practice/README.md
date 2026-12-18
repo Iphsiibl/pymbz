@@ -14,9 +14,10 @@
 
 **做**
 
-- 4 个 REST 接口：`generate` / `chapter-exam` / `grade` / `{practiceId}`
-- LangGraph 状态机：出题与判分两条流程共用一张图，`interrupt()` 等作答
-- 三张表的读写：`practice_session` / `practice_question` / `practice_answer`
+- 6 个 REST 接口：`generate` / `chapter-exam` / `grade` / `history` / `draft` / `retry` / `{practiceId}`（`history` 已于 2026-12-12 补齐）
+- LangGraph 状态机：出题与判分共用一张图，`generate` 用 `interrupt()` 等作答，`grade` 断点恢复，`grade_existing` 用于复用旧卷的新会话
+- 三张表的读写：`practice_session` / `practice_question` / `practice_answer`（`practice_session` 于 D-25 新增复用/归档/草稿 4 列）
+- 练习暂存（仅自主练习手动作答草稿）与复用旧卷再次练习 / 考试（不调用 LLM）
 - 每日限额、防作弊脱敏、批改异常转人工
 
 **不做（已裁量）**
@@ -38,7 +39,9 @@ contexts/self_practice/
     repositories.py       # PracticeRepository Protocol + SessionRecord / QuestionRecord / AnswerRecord
   application/            # 编排，只依赖 domain + shared.common
     state.py              # PracticeState（TypedDict）
-    graph.py              # PracticeGraph：9 节点 + 条件边 + 中断/恢复
+    graph.py              # PracticeGraph：9 节点 + 条件边 + 中断/恢复/grade_existing
+    limits.py             # 每日次数限额默认值与环境变量覆盖
+    sessions.py           # PracticeSessionService：暂存草稿 + 复用旧卷 retry
   infrastructure/         # 技术实现
     practice_repository.py# SQLAlchemy 实现三张表读写
   interface/              # 对外入口
@@ -84,9 +87,11 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 |---|---|---|---|
 | POST | `/generate` | 发起自主练习，返回 `practiceId` + 脱敏题目 + `warnings` | 10001、20001、20004、20008 |
 | POST | `/chapter-exam` | 发起章节考试（固定 20/5/1/1） | 10001、20001、20005、20008 |
-| POST | `/grade` | 提交作答，返回汇总 + `results`（含答案与解析） | 20002、20003、20006 |
-| GET | `/history` | 当前学生已提交的练习/考试记录，按时间倒序 | — |
-| GET | `/{practiceId}` | 回顾；未提交不返回答案与解析 | 20002 |
+| POST | `/grade` | 提交作答，返回汇总 + `results`（含答案与解析）；复用会话判分前再校验限额 | 20001、20002、20003、20006 |
+| GET | `/history` | 未归档已提交记录 + 已暂存的练习草稿，按时间倒序 | — |
+| PUT | `/{practiceId}/draft` | 暂存自主练习草稿（不判分、不扣次、不调 LLM；考试拒绝） | 20002、20003、20006、10001 |
+| POST | `/{practiceId}/retry` | 复用旧卷再次练习/考试（复制题目、不调 LLM；开始时预检查次数） | 20001、20002、409 |
+| GET | `/{practiceId}` | 回顾；未提交回填草稿 `myAnswer`，不返回答案与解析 | 20002 |
 
 **错误细分**（2026-12-12 起）
 
@@ -107,7 +112,7 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 
 | 表 | 写入时机 | 关键字段 |
 |---|---|---|
-| `practice_session` | `persist_questions` 建 1 条；`persist_answers` 更新 | `practice_id`、`student_id`、`session_type`、`video_ids`、`status`、`total_score`、`full_score`、`submitted_at` |
+| `practice_session` | `persist_questions` 建 1 条；`persist_answers` 更新；`save_draft` / `retry` / `archive_session` 更新 | `practice_id`、`student_id`、`session_type`、`video_ids`、`status`、`total_score`、`full_score`、`submitted_at`、`reused_from`、`archived_at`、`draft_answers`、`draft_saved_at` |
 | `practice_question` | `persist_questions` 批量插入 | `question_id`、`practice_id`、`video_id`、`question_type`、`content`、`reference_answer`、`explanation` |
 | `practice_answer` | `persist_answers` 批量插入 | `answer_id`、`practice_id`、`question_id`、`answer_content`、`is_correct`、`score`、`feedback` |
 
@@ -132,6 +137,9 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 | 出题上下文 | 后端从 `video.content_md` 读，组装 `VideoContent` | 决策 D-18 |
 | 多视频 | 并行出题、无单视频保底、失败隔离、缺额补题 | 决策 D-17 |
 | 每日限额 | 练习 2 次 / 考试 1 次，独立计数，中国自然日，校验在 LLM 之前 | FR-040 |
+| 限额口径（D-25） | 新出题（`reused_from IS NULL`）按 `started_at` 当天计数；复用旧卷仅 `submitted` 且 `submitted_at` 当天计数；暂存不扣次，`retry` 开始时预检查、提交判分锁内再校验 | D-25 |
+| 再次练习 / 考试（D-25） | 归档旧会话 + 新建复用会话 + 复制旧卷题目，单事务、不调 LLM；旧会话与旧作答保留供学情；历史过滤已归档 | D-25 |
+| 练习暂存（D-25） | 仅练习 `in_progress` 可暂存；章节考试拒绝；单列 JSON 覆盖写入，提交后清空 | D-25 |
 | 判分 | 不定项集合相等；代码逐空 strip 后严格相等；主观题 LLM 按**知识点覆盖**判（`temperature=0`） | FR-019 |
 | 主观题口径 | 只看要点覆盖，表达方式、逻辑结构、语言组织不扣分 | 2026-12-12 定 |
 | 计分 | 口径 A：每题 1 分；`fullScore` 恒等于 `questionCount` | API 契约 §2.8 |
@@ -142,14 +150,16 @@ self_practice 不得 import 生产者；装配只在 interface/dependencies.py
 
 ## 7. 状态机
 
-9 节点，两条流程共用一张图：
+9 节点，三条入口共用一张图：
 
 ```text
-generate: START → prepare → plan → generate → persist_questions → await_answer(interrupt)
-grade   : START → collect_answers → grade → persist_answers → summarize → END
+generate      : START → prepare → plan → generate → persist_questions → await_answer(interrupt)
+grade         : START → await_answer(Command resume) → collect_answers → grade → persist_answers → summarize → END
+grade_existing: START → collect_answers → grade → persist_answers → summarize → END
 ```
 
-- `thread_id = practiceId`，`grade` 用 `Command(resume=...)` 从断点恢复。
+- `thread_id = practiceId`，普通新出题 `grade` 用 `Command(resume=...)` 从断点恢复；复用旧卷会话没有 checkpoint，走 `mode="grade_existing"` 直接从 `collect_answers` 开始。
+- 复用会话判分前持有会话锁 + 学员级锁并再次校验当日次数，超限抛 `429/20001`。
 - `persist_questions` 之后清空 `contents` / `summaries` / `questions` / `plan`，题目从 DB 读回，checkpoint 只留轻量字段。
 - `results` 在 state 中存 dict（不存 dataclass），避免 checkpoint 反序列化自定义类型。
 - 入口幂等：已提交会话再次 `grade` 返回 20003。
@@ -209,10 +219,12 @@ grade   : START → collect_answers → grade → persist_answers → summarize 
 | `domain/ports.py` | 冻结端口与值对象（`Question` / `GradeResult` / `QuestionPlan` / `VideoContent` / `VideoSummary`） |
 | `domain/repositories.py` | 仓储 Protocol 与只读投影 |
 | `application/state.py` | `PracticeState` 定义与瘦身约定 |
-| `application/graph.py` | 9 节点、条件边、中断/恢复、判分与汇总 |
+| `application/graph.py` | 9 节点、条件边、中断/恢复/`grade_existing`、判分与汇总 |
+| `application/limits.py` | 每日次数限额与 `PRACTICE_DAILY_LIMIT` / `EXAM_DAILY_LIMIT` |
+| `application/sessions.py` | `PracticeSessionService`：暂存草稿与复用旧卷 `retry` |
 | `infrastructure/practice_repository.py` | 三表读写、限额统计、幂等写作答、事务提交 |
 | `interface/dependencies.py` | 装配生产者与 checkpointer（唯一跨上下文 import 点） |
-| `interface/routes.py` | 4 个接口与响应脱敏/回填 |
+| `interface/routes.py` | REST 接口（含 draft/retry/history）与响应脱敏/回填 |
 | `interface/schemas.py` | 请求模型 |
 | `interface/auth.py` | token 预留 |
 | `interface/dev_app.py` | 独立开发服务 |

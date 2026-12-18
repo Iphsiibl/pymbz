@@ -35,6 +35,10 @@ class SessionRecord:
     total_score: float | None
     full_score: float | None
     status: str
+    reused_from: str | None = None
+    archived_at: datetime | None = None
+    draft_answers: list[dict[str, Any]] | None = None
+    draft_saved_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +79,7 @@ class SessionSummary:
     full_score: float | None
     question_count: int
     correct_count: int
+    draft_saved_at: datetime | None = None
 
 
 @runtime_checkable
@@ -88,7 +93,14 @@ class PracticeRepository(Protocol):
         session_type: SessionType | str,
         now: datetime | None = None,
     ) -> int:
-        """按中国自然日统计已发起的会话数（FR-040 每日限额）。"""
+        """按中国自然日统计已消耗的次数（FR-040 每日限额）。
+
+        口径（决策 D-25）：
+        - 新出题（`reused_from IS NULL`）：按 `started_at` 落在当天计数；
+        - 复用旧卷（`reused_from IS NOT NULL`）：仅 `submitted` 且 `submitted_at`
+          落在当天时计数（开始时只预检查，提交判分才扣次）。
+        两种口径都只统计有题目的会话。
+        """
         ...
 
     def get_video_contents(self, *, video_ids: Sequence[str]) -> dict[str, str]:
@@ -106,8 +118,34 @@ class PracticeRepository(Protocol):
         chapter_id: str | None,
         video_ids: Sequence[str],
         started_at: datetime | None = None,
+        reused_from: str | None = None,
     ) -> None:
         """建一条 `practice_session`，状态 `in_progress`。"""
+        ...
+
+    def clone_questions(
+        self,
+        *,
+        source_practice_id: str,
+        target_practice_id: str,
+        new_question_ids: Sequence[str],
+    ) -> None:
+        """复制源会话的全部题目到目标会话（新 question_id，内容/答案/解析不变）。"""
+        ...
+
+    def archive_session(self, *, practice_id: str, archived_at: datetime) -> bool:
+        """条件归档会话；仅当 `archived_at IS NULL` 时更新，返回是否更新成功。"""
+        ...
+
+    def save_draft(
+        self,
+        *,
+        practice_id: str,
+        student_id: str,
+        answers: list[dict[str, Any]],
+        saved_at: datetime,
+    ) -> None:
+        """写入练习草稿与暂存时间。"""
         ...
 
     def save_questions(self, *, practice_id: str, questions: Sequence[Question]) -> None:
@@ -125,6 +163,15 @@ class PracticeRepository(Protocol):
         session_type: SessionType | str | None = None,
     ) -> list[SessionSummary]:
         """按学生列已提交会话（时间倒序），并聚合作答统计（契约 §2.10）。"""
+        ...
+
+    def list_history_sessions(
+        self,
+        *,
+        student_id: str,
+        session_type: SessionType | str | None = None,
+    ) -> list[SessionSummary]:
+        """按学生列历史记录：未归档的已提交会话 + 未归档且已暂存的练习草稿。"""
         ...
 
     def get_questions(self, *, practice_id: str) -> list[QuestionRecord]:
@@ -150,7 +197,7 @@ class PracticeRepository(Protocol):
     def submit_session(
         self, *, practice_id: str, total_score: float, full_score: float, submitted_at: datetime
     ) -> None:
-        """更新会话为 `submitted` 并写分数。"""
+        """更新会话为 `submitted` 并写分数，同时清空草稿字段。"""
         ...
 
     def commit(self) -> None:
@@ -159,6 +206,10 @@ class PracticeRepository(Protocol):
         请求级 session 由 `get_session` 在 finally 里 close（未提交会回滚），
         所以每个写节点结束必须显式提交，否则跨请求读不到数据。
         """
+        ...
+
+    def rollback(self) -> None:
+        """回滚当前事务（多步写入失败时保持旧记录可用）。"""
         ...
 
 
