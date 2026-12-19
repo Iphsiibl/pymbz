@@ -39,7 +39,7 @@ const routes = [
     component: () => import('@/views/vip/VipView.vue'),
   },
   {
-    path: '/admin/:section(login|courses|questions|leads|conversations)?',
+    path: '/admin/:section(login|courses|questions|leads|conversations|unmatched)?',
     name: 'admin',
     meta: { layout: 'admin' },
     component: () => import('@/views/admin/AdminView.vue'),
