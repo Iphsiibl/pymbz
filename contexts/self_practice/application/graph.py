@@ -44,7 +44,7 @@ from contexts.self_practice.domain.ports import (
     VideoSummary,
 )
 from contexts.self_practice.domain.repositories import PracticeRepository
-from shared.common.enums import PracticeStatus, QuestionType, SessionType
+from shared.common.enums import GenerationStatus, PracticeStatus, QuestionType, SessionType
 from shared.common.exception import (
     ConflictError,
     DailyLimitExceededError,
@@ -166,9 +166,13 @@ class PracticeGraph:
     # ------------------------------------------------------------------ 对外入口
 
     def invoke_generate(self, state: PracticeState, *, thread_id: str) -> dict[str, Any]:
-        """发起练习 / 章节考试，跑到 `await_answer` 中断。"""
+        """发起练习 / 章节考试，跑到 `await_answer` 中断。
+
+        `session_prepared=True`（决策 D-26 后台任务）表示接口层已校验限额并
+        预占会话，这里不再重复检查（`generating` 会话本身已计入当天次数）。
+        """
         session_type = SessionType(state.get("session_type") or SessionType.PRACTICE)
-        if self._repo.count_today(
+        if not state.get("session_prepared") and self._repo.count_today(
             student_id=state["student_id"], session_type=session_type
         ) >= _daily_limit(session_type):
             raise DailyLimitExceededError()
@@ -194,6 +198,10 @@ class PracticeGraph:
                 raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
             if session.status == PracticeStatus.SUBMITTED:
                 raise ConflictError("该练习已提交", code=ErrorCode.PRACTICE_ALREADY_SUBMITTED)
+            if session.generation_state == GenerationStatus.GENERATING.value:
+                raise ConflictError("试卷尚未生成完成，请稍后再试")
+            if session.generation_state == GenerationStatus.FAILED.value:
+                raise ConflictError("试卷生成失败，请重新出题")
             if session.reused_from:
                 # 复用旧卷会话没有 LangGraph checkpoint：直接从 collect_answers 判分，
                 # 并在学员级锁内再次校验当日额度（提交判分时才真正扣次）。
@@ -359,17 +367,26 @@ class PracticeGraph:
         # practice_id 由入口层生成并作为 thread_id，保证 grade 能按同一 id 恢复
         practice_id = state.get("practice_id") or f"pr_{__import__('uuid').uuid4().hex[:12]}"
         questions: list[Question] = state.get("questions") or []
-        self._repo.create_session(
-            practice_id=practice_id,
-            student_id=state["student_id"],
-            session_type=state["session_type"],
-            course_id=state.get("course_id"),
-            course_title=state.get("course_title"),
-            chapter_id=state.get("chapter_id"),
-            video_ids=state.get("video_ids") or [],
-            started_at=utc_now_naive(),
-        )
-        self._repo.save_questions(practice_id=practice_id, questions=questions)
+        if state.get("session_prepared"):
+            # 决策 D-26：会话已由接口层预占创建，这里只补题目并置为 ready。
+            self._repo.save_questions(practice_id=practice_id, questions=questions)
+            self._repo.update_generation_state(
+                practice_id=practice_id, state=GenerationStatus.READY.value
+            )
+        else:
+            self._repo.create_session(
+                practice_id=practice_id,
+                student_id=state["student_id"],
+                session_type=state["session_type"],
+                course_id=state.get("course_id"),
+                course_title=state.get("course_title"),
+                chapter_id=state.get("chapter_id"),
+                video_ids=state.get("video_ids") or [],
+                started_at=utc_now_naive(),
+                generation_state=GenerationStatus.READY.value,
+                generation_warnings=state.get("warnings") or [],
+            )
+            self._repo.save_questions(practice_id=practice_id, questions=questions)
         # 请求级 session 关闭会回滚，必须在此提交，grade 才能跨请求读到
         self._repo.commit()
         return {
@@ -413,6 +430,11 @@ class PracticeGraph:
             raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
         if session.status == PracticeStatus.SUBMITTED:
             raise ConflictError("该练习已提交", code=ErrorCode.PRACTICE_ALREADY_SUBMITTED)
+        if session.generation_state in (
+            GenerationStatus.GENERATING.value,
+            GenerationStatus.FAILED.value,
+        ):
+            raise ConflictError("试卷尚未生成完成，请稍后再试")
         answers = state.get("answers") or []
         if not isinstance(answers, list):
             raise ValidationError("answers 必须是数组")

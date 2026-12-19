@@ -26,7 +26,13 @@ from contexts.self_practice.domain.repositories import (
     SessionRecord,
     SessionSummary,
 )
-from shared.common.enums import PracticeStatus, QuestionStatus, QuestionType, SessionType
+from shared.common.enums import (
+    GenerationStatus,
+    PracticeStatus,
+    QuestionStatus,
+    QuestionType,
+    SessionType,
+)
 from shared.common.util.date_util import today_cn, utc_now_naive
 from shared.infrastructure.db.models import PracticeAnswer, PracticeQuestion, PracticeSession, Video
 
@@ -57,7 +63,7 @@ class SqlPracticeRepository:
         session_type: SessionType | str,
         now: datetime | None = None,
     ) -> int:
-        """按中国自然日统计有题目且已扣次的会话（决策 D-25），忽略历史空卷。"""
+        """按中国自然日统计已消耗次数的会话（决策 D-25 / D-26），忽略历史空卷与失败任务。"""
         start = datetime.combine(today_cn(now), time.min)
         end = start + timedelta(days=1)
         has_questions = (
@@ -65,7 +71,7 @@ class SqlPracticeRepository:
             .where(PracticeQuestion.practice_id == PracticeSession.practice_id)
             .exists()
         )
-        # 新出题：当天发起即扣次；复用旧卷：仅当天提交成功才扣次。
+        # 新出题：当天发起即预占（generating 或已生成题目）；失败任务不占次数。
         new_generated = and_(
             PracticeSession.reused_from.is_(None),
             PracticeSession.started_at >= start,
@@ -77,11 +83,22 @@ class SqlPracticeRepository:
             PracticeSession.submitted_at >= start,
             PracticeSession.submitted_at < end,
         )
+        counted = or_(
+            has_questions,
+            PracticeSession.generation_state == GenerationStatus.GENERATING.value,
+        )
+        not_failed = or_(
+            PracticeSession.generation_state.is_(None),
+            PracticeSession.generation_state != GenerationStatus.FAILED.value,
+        )
         return self._session.scalar(
-            select(func.count()).select_from(PracticeSession).where(
+            select(func.count())
+            .select_from(PracticeSession)
+            .where(
                 PracticeSession.student_id == student_id,
                 PracticeSession.session_type == SessionType(session_type),
-                has_questions,
+                counted,
+                not_failed,
                 or_(new_generated, reused_submitted),
             )
         ) or 0
@@ -109,6 +126,8 @@ class SqlPracticeRepository:
         video_ids: Sequence[str],
         started_at: datetime | None = None,
         reused_from: str | None = None,
+        generation_state: str | None = None,
+        generation_warnings: Sequence[dict[str, Any]] | None = None,
     ) -> None:
         self._session.add(
             PracticeSession(
@@ -121,9 +140,53 @@ class SqlPracticeRepository:
                 session_type=SessionType(session_type),
                 started_at=started_at or utc_now_naive(),
                 reused_from=reused_from,
+                generation_state=str(generation_state) if generation_state is not None else None,
+                generation_warnings=(
+                    [dict(item) for item in generation_warnings]
+                    if generation_warnings is not None
+                    else None
+                ),
             )
         )
         self._session.flush()
+
+    def update_generation_state(
+        self, *, practice_id: str, state: str, error: str | None = None
+    ) -> None:
+        row = self._session.get(PracticeSession, practice_id)
+        if row is None:
+            return
+        row.generation_state = str(state)
+        row.generation_error = error
+        self._session.flush()
+
+    def find_generating_session(
+        self, *, student_id: str, session_type: SessionType | str
+    ) -> SessionRecord | None:
+        row = self._session.scalars(
+            select(PracticeSession)
+            .where(
+                PracticeSession.student_id == student_id,
+                PracticeSession.session_type == SessionType(session_type),
+                PracticeSession.archived_at.is_(None),
+                PracticeSession.generation_state == GenerationStatus.GENERATING.value,
+            )
+            .order_by(PracticeSession.started_at.desc(), PracticeSession.practice_id.desc())
+            .limit(1)
+        ).first()
+        return self._to_session_record(row) if row is not None else None
+
+    def fail_stale_generations(self, *, error: str) -> int:
+        result = self._session.execute(
+            update(PracticeSession)
+            .where(PracticeSession.generation_state == GenerationStatus.GENERATING.value)
+            .values(
+                generation_state=GenerationStatus.FAILED.value,
+                generation_error=error,
+            )
+        )
+        self._session.flush()
+        return int(result.rowcount or 0)
 
     def clone_questions(
         self,
@@ -210,8 +273,10 @@ class SqlPracticeRepository:
 
     def get_session(self, *, practice_id: str) -> SessionRecord | None:
         row = self._session.get(PracticeSession, practice_id)
-        if row is None:
-            return None
+        return self._to_session_record(row) if row is not None else None
+
+    @staticmethod
+    def _to_session_record(row: PracticeSession) -> SessionRecord:
         return SessionRecord(
             practice_id=row.practice_id,
             student_id=row.student_id,
@@ -233,6 +298,13 @@ class SqlPracticeRepository:
                 else None
             ),
             draft_saved_at=row.draft_saved_at,
+            generation_state=row.generation_state,
+            generation_error=row.generation_error,
+            generation_warnings=(
+                [dict(item) for item in row.generation_warnings]
+                if row.generation_warnings is not None
+                else None
+            ),
         )
 
     def get_questions(self, *, practice_id: str) -> list[QuestionRecord]:
@@ -310,18 +382,29 @@ class SqlPracticeRepository:
         student_id: str,
         session_type: SessionType | str | None = None,
     ) -> list[SessionSummary]:
-        """契约 §2.10（决策 D-25）：未归档已提交 + 未归档且已暂存的练习草稿。"""
+        """契约 §2.10（决策 D-25 / D-26）：未归档已提交 + 已暂存练习草稿
+        + 新流程未归档的 generating/ready/failed 会话。"""
         draft_only = and_(
             PracticeSession.session_type == SessionType.PRACTICE,
             PracticeSession.status == PracticeStatus.IN_PROGRESS,
             PracticeSession.draft_saved_at.is_not(None),
+        )
+        # 决策 D-26：新流程（generation_state 非空）的未提交会话也要进入历史，
+        # 包括出题中、待作答（含考试）与出题失败；旧孤儿 in_progress 仍不展示。
+        generated_open = and_(
+            PracticeSession.status == PracticeStatus.IN_PROGRESS,
+            PracticeSession.generation_state.is_not(None),
         )
         stmt = (
             select(PracticeSession)
             .where(
                 PracticeSession.student_id == student_id,
                 PracticeSession.archived_at.is_(None),
-                or_(PracticeSession.status == PracticeStatus.SUBMITTED, draft_only),
+                or_(
+                    PracticeSession.status == PracticeStatus.SUBMITTED,
+                    draft_only,
+                    generated_open,
+                ),
             )
             .order_by(PracticeSession.started_at.desc(), PracticeSession.practice_id.desc())
         )
@@ -373,6 +456,8 @@ class SqlPracticeRepository:
                     question_count=question_count,
                     correct_count=correct,
                     draft_saved_at=row.draft_saved_at,
+                    generation_state=row.generation_state,
+                    generation_error=row.generation_error,
                 )
             )
         return summaries

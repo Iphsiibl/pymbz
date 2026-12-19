@@ -26,6 +26,7 @@ class PracticeState(TypedDict, total=False):
     mode: str  # "generate" | "grade" | "grade_existing"
     stage: str
     error: str | None
+    session_prepared: bool  # 决策 D-26：会话已由接口层预占创建
 
     # —— 入参 ——
     student_id: str

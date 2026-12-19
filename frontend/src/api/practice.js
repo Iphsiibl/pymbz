@@ -72,7 +72,8 @@ export async function retryPractice(practiceId) {
 }
 
 /**
- * 练习 / 考试记录（未归档已提交记录 + 已暂存的练习草稿）。
+ * 练习 / 考试记录（决策 D-26）：未归档已提交记录 + 已暂存的练习草稿
+ * + 出题中 / 待作答 / 出题失败的未完成会话。
  * @param {string} studentId
  * @param {'practice' | 'chapter_exam'} [sessionType]
  * @returns {Promise<{sessions: Array}>}

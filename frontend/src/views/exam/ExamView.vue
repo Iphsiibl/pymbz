@@ -12,13 +12,19 @@
  * - `POST /practice/grade` 判分
  * - `GET /practice/history` 和 `GET /practice/{practiceId}` 已提交记录与试卷回顾
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchKnowledgePoints } from '@/api/catalog'
-import { retryPractice, startChapterExam } from '@/api/practice'
-import { retryConfirmMessage, retryDialogTitle, retryLabel } from '@/utils/practiceSession'
+import { fetchPracticeDetail, retryPractice, startChapterExam } from '@/api/practice'
+import {
+  detailGenerationStatus,
+  recordState,
+  retryConfirmMessage,
+  retryDialogTitle,
+  retryLabel,
+} from '@/utils/practiceSession'
 import { fetchCourseVideos } from '@/api/me'
 import { fetchLearningCourses } from '@/api/vip'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -27,6 +33,7 @@ import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import WatchGateNotice from '@/components/WatchGateNotice.vue'
 import { PAGE_SIZE, useCourseSelection } from '../practice/useCourseSelection.js'
+import { useGenerationLeaveGuard, useGenerationTask } from '../practice/useGenerationTask.js'
 import PracticeHistory from '../practice/PracticeHistory.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -42,11 +49,70 @@ const studentId = computed(
 )
 
 const phase = ref('setup') // setup | answer
-const starting = ref(false)
+const submitting = ref(false)
+const session = ref(null)
+const retrying = ref(false)
+const retryConfirmVisible = ref(false)
+const retryTarget = ref(null)
+const recordsVisible = ref(false)
+
+/** 打开一份已就绪的试卷进入答题页。 */
+function openPaper(data, fallbackTitle = '') {
+  session.value = {
+    practiceId: data.practiceId,
+    courseTitle: data.courseTitle || fallbackTitle || '',
+    questions: data.questions || [],
+    warnings: data.warnings || [],
+  }
+  recordsVisible.value = false
+  phase.value = 'answer'
+}
+
+function handleGenerationReady(detail) {
+  if (!detail) {
+    ElMessage.error('出题失败，请稍后重试')
+    return
+  }
+  if (!(detail.questions || []).length) {
+    ElMessage.error(detail.generationError || '本次没有出成题目，请稍后重试')
+    return
+  }
+  openPaper(detail)
+}
+
+function handleGenerationFailed(detail) {
+  ElMessage.error(detail?.generationError || '出题失败，请稍后重试')
+}
+
+const {
+  waiting: taskWaiting,
+  begin: beginGeneration,
+  resume: resumeGeneration,
+} = useGenerationTask({
+  sessionType: 'chapter_exam',
+  studentId,
+  onReady: handleGenerationReady,
+  onFailed: handleGenerationFailed,
+})
+/** 同步请求中或后台出题等待中，都算忙碌（禁用选课并触发离开提醒）。 */
+const busy = computed(() => submitting.value || taskWaiting.value)
+
+const { leaveConfirmVisible, leaveCopy, confirmLeave, cancelLeave } = useGenerationLeaveGuard({
+  busy,
+  sessionType: 'chapter_exam',
+})
+
+onMounted(() => {
+  if (studentId.value) resumeGeneration()
+})
+watch(studentId, (id) => {
+  if (id) resumeGeneration()
+})
+
 const {
   page, coursePage, loadingCourses, courseError, retryCourses,
   selectedCourse, changePage, chooseCourse, scope, changeScope,
-} = useCourseSelection(fetchLearningCourses, starting, 'exam')
+} = useCourseSelection(fetchLearningCourses, busy, 'exam')
 
 // Learning-page shortcut preselects the course for this chapter exam.
 watch(
@@ -59,13 +125,6 @@ watch(
   },
   { immediate: true },
 )
-const session = ref(null)
-const retrying = ref(false)
-const retryConfirmVisible = ref(false)
-const retryTarget = ref(null)
-
-const recordsVisible = ref(false)
-
 /** 前往课程中心选课。 */
 function goBuyCourses() {
   router.push('/courses')
@@ -124,12 +183,12 @@ function chooseCourseWithScope(course) {
  */
 async function startExam() {
   const course = selectedCourse.value
-  if (!course || starting.value) return
+  if (!course || busy.value) return
   if (!studentId.value) {
     ElMessage.error('当前登录账号没有关联学员编号，请重新登录或联系管理员')
     return
   }
-  starting.value = true
+  submitting.value = true
   try {
     let videos = examVideos.value
     if (!outline.value) {
@@ -155,30 +214,89 @@ async function startExam() {
         summary: item.summary,
       })),
     })
+    const status = detailGenerationStatus(data)
+    if (status === 'failed') {
+      ElMessage.error(data.generationError || '出题失败，请稍后重试')
+      return
+    }
+    if (status === 'generating') {
+      // 接口立即返回会话 id，出题在后台继续；等待面板与轮询由任务标记驱动。
+      beginGeneration({
+        practiceId: data.practiceId,
+        courseTitle: data.courseTitle || course.title,
+        startedAt: Date.now(),
+      })
+      return
+    }
     // 兼容仍以空题目列表表示出题失败的旧服务。
     if (!(data.questions || []).length) {
       const detail = (data.warnings || []).join('；')
       ElMessage.warning(detail || '本次没有出成题目，请稍后重试')
       return
     }
-    session.value = {
-      practiceId: data.practiceId,
-      courseTitle: course.title,
-      questions: data.questions || [],
-      warnings: data.warnings || [],
-    }
-    phase.value = 'answer'
+    openPaper(data, course.title)
   } catch (error) {
     if (error?.code === 70007) retryCourses()
     // http 拦截器已展示接口错误，避免重复弹窗。
     if (error?.code == null) ElMessage.error('出题失败，请稍后重试')
   } finally {
-    starting.value = false
+    submitting.value = false
   }
 }
 
 function backToSetup() {
   phase.value = 'setup'
+}
+
+/**
+ * 从考试记录继续：出题中回到等待，待作答打开答题页，
+ * 失败记录给出原因（不占用次数，可重新开始）。
+ */
+function resumeRecord(record) {
+  if (!record?.practiceId) return
+  const state = recordState(record)
+  if (state === 'failed') {
+    ElMessage.error(record.generationError || '本次出题失败，请重新开始考试')
+    return
+  }
+  if (state === 'generating') {
+    recordsVisible.value = false
+    beginGeneration({
+      practiceId: record.practiceId,
+      courseTitle: record.courseTitle || '',
+      startedAt: record.startedAt ? Date.parse(record.startedAt) || Date.now() : Date.now(),
+    })
+    return
+  }
+  loadPaper(record)
+}
+
+async function loadPaper(record) {
+  try {
+    const paper = await fetchPracticeDetail(record.practiceId)
+    const status = detailGenerationStatus(paper)
+    if (status === 'generating') {
+      recordsVisible.value = false
+      beginGeneration({
+        practiceId: paper.practiceId || record.practiceId,
+        courseTitle: paper.courseTitle || record.courseTitle || '',
+        startedAt: paper.startedAt ? Date.parse(paper.startedAt) || Date.now() : Date.now(),
+      })
+      return
+    }
+    if (status === 'failed') {
+      ElMessage.error(paper.generationError || record.generationError || '本次出题失败，请重新开始考试')
+      return
+    }
+    if (!(paper.questions || []).length) {
+      ElMessage.warning((paper.warnings || []).join('；') || '本次没有出成题目，请稍后重试')
+      return
+    }
+    openPaper(paper, record.courseTitle || '')
+  } catch (error) {
+    // http 拦截器已展示接口错误，避免重复弹窗。
+    if (error?.code == null) ElMessage.error('加载试卷失败，请稍后重试')
+  }
 }
 
 /** 复用已提交旧卷再次考试：打开确认弹窗，确认后重建会话，章节考试不提供暂存。 */
@@ -251,14 +369,14 @@ async function confirmRetry() {
           <span v-if="coursePage" class="card__meta">共 {{ coursePage.total }} 门课程</span>
         </header>
 
-        <CourseAccessFilters class="access-tabs" :scope="scope" :disabled="starting" @change="changeScope" />
+        <CourseAccessFilters class="access-tabs" :scope="scope" :disabled="busy" @change="changeScope" />
         <div v-loading="loadingCourses" class="courses">
           <CourseCard
             v-for="course in coursePage?.items"
             :key="course.courseId"
             :course="course"
             selectable
-            :disabled="starting || !course.hasMaterial"
+            :disabled="busy || !course.hasMaterial"
             :selected="selectedCourse?.courseId === course.courseId"
             @click="chooseCourseWithScope(course)"
           />
@@ -293,7 +411,7 @@ async function confirmRetry() {
             :current-page="page"
             :page-size="PAGE_SIZE"
             :total="coursePage.total"
-            :disabled="starting"
+            :disabled="busy"
             @current-change="changePage"
           />
         </div>
@@ -303,10 +421,10 @@ async function confirmRetry() {
         <button
           class="exam__submit"
           type="button"
-          :disabled="!selectedCourse || starting || !canStartExam"
+          :disabled="!selectedCourse || busy || !canStartExam"
           @click="startExam"
         >
-          {{ starting ? '出题中…' : '开始考试' }}
+          {{ busy ? '出题中…' : '开始考试' }}
         </button>
         <div class="exam__notice">
           <span class="exam__notice__icon" aria-hidden="true">i</span>
@@ -324,8 +442,22 @@ async function confirmRetry() {
       v-model="recordsVisible"
       :student-id="studentId"
       session-type="chapter_exam"
+      @resume="resumeRecord"
       @retry="retrySession"
     />
+
+    <ConfirmDialog
+      v-model="leaveConfirmVisible"
+      :title="leaveCopy.title"
+      :eyebrow="leaveCopy.eyebrow"
+      tone="warning"
+      :confirm-text="leaveCopy.confirmText"
+      :cancel-text="leaveCopy.cancelText"
+      @confirm="confirmLeave"
+      @cancel="cancelLeave"
+    >
+      <p class="mbz-retry-lead">{{ leaveCopy.message }}</p>
+    </ConfirmDialog>
 
     <ConfirmDialog
       v-model="retryConfirmVisible"

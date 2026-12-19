@@ -10,6 +10,7 @@
 | 本次新增 | 2026-12-12 决策 **D-21**：新增 §2.21 `POST /auth/register` 学员自助注册（手机号 + 口令，注册即登录）；新增错误码 `70008` |
 | 本次新增 | 2026-12-14 性能优化（不删除、不改写任何旧接口）：新增 §2.24 首页聚合、§2.25 课程直查；§2.22 成功响应追加 `course` 卡片 |
 | 本次新增 | 2026-12-18 决策 **D-25**：新增 §2.29 练习暂存、§2.30 复用旧卷再次练习/考试；§2.10 历史增加练习草稿记录与 `draftSavedAt`；§2.11 未提交回归回填草稿 `myAnswer`；次数口径区分新出题 / 复用提交 |
+| 本次修订 | 2026-12-19 决策 **D-26**：§2.7 / §2.9 改为后台继续出题（立即返回 `generationStatus=generating` 与空 `questions`，轮询 §2.11）；§2.7 / §2.9 / §2.10 / §2.11 新增 `generationStatus` / `generationError`；§2.10 历史扩展出题中 / 待作答 / 出题失败会话；§2.8 / §2.29 对生成中或失败会话返回 `409` |
 
 ---
 
@@ -261,20 +262,26 @@ Query：`studentId`（必填）、`courseId`（可选）
 ```json
 { "practiceId": "pr_001",
   "sessionType": "practice",
-  "questions": [ /* 见 §0 题目对象 */ ],
+  "courseTitle": "机器学习入门",
+  "generationStatus": "generating",
+  "generationError": null,
+  "questions": [ /* 就绪时返回 §0 题目对象；generating / failed 为空数组 */ ],
   "warnings": [] }
 ```
 
-规则：
+规则（决策 D-26 后台继续出题）：
 
-- **每日限额 2 次**（中国时区自然日），超限返回 `429` + `20001`，**且不得触发 LLM 出题**（FR-040 `:656`）。**新出题在发起成功时即扣 1 次**（决策 D-25）；复用旧卷走 §2.30，仅在提交判分时扣次。
+- **同步预占 + 后台出题**：校验通过后创建 `generation_state=generating` 会话并提交，立即返回 `practiceId` + `generationStatus=generating` + `questions=[]`；后台线程池继续出题并落库。前端轮询 §2.11：`generating` 继续等待，`ready` 取脱敏题目进入答题，`failed` 展示 `generationError`（不占次数，可重新发起）。若后台任务极快完成（如测试同步执行器），本接口可能直接返回 `ready` + 脱敏题目。
+- **幂等**：同一学员同类型已有未归档 `generating` 会话时，重复发起返回原 `practiceId`（`generationStatus=generating`），不重复扣次、不重复调用 LLM。
+- **每日限额 2 次**（中国时区自然日），超限返回 `429` + `20001`，**且不得触发 LLM 出题**（FR-040 `:656`）。**新出题在预占成功时即扣 1 次**，`generating` 计入次数；**`failed` 不计次数**；复用旧卷走 §2.30，仅在提交判分时扣次。
+- `warnings` 在预占时写入（如课件缺失警告），生成中 / 完成后均返回。
 - 后端**不校验时长**（决策 D-01）。
 - **后端从 `video.content_md` 读取各视频内容**并按视频组装 `VideoContent` 列表（决策 D-17、D-18）。`courseDocument` 若传了则作为覆盖，**一般不传**。
 - **出题按视频并行**，单视频失败不阻塞其他视频，缺额从其他视频补题；题量按**合并后总长度**用 `plan_counts` 计算（决策 D-17、FR-014 `:428`、FR-016 `:436`）。
 - 代码填空仅当任一视频存在 ≥15 行代码块（FR-015 `:432`）。
 - 每次重新出题，不复用历史题目（决策 D-02）；该口径只约束本接口与 §2.9，§2.30 的再次练习/考试按复用旧卷处理。
 - 视频内容缺失 → 该视频不出题，在 `warnings` 里给一条 `{"videoId": "vid_03", "code": "VIDEO_CONTENT_MISSING", "message": "该视频暂无讲解内容，已跳过"}`（异常清单 `:778`）。
-- **响应里不含 `referenceAnswer` / `explanation`**（防作弊）。
+- **响应里不含 `referenceAnswer` / `explanation`**（防作弊）；`generating` / `failed` 时 `questions` 恒为空数组。
 
 ### 2.8 POST `/api/v1/practice/grade` — 提交判分
 
@@ -310,6 +317,7 @@ Query：`studentId`（必填）、`courseId`（可选）
 
 - `indefinite` / `code` 走确定性判分；`essay` / `scenario` 调批改 Agent（FR-019 `:448`）。
 - 已提交的练习重复提交 → `409` + `20003 PRACTICE_ALREADY_SUBMITTED`。
+- 会话 `generationStatus` 为 `generating`（出题中）或 `failed`（出题失败）时 → `409` + `10003 CONFLICT`，不判分、不写答案（决策 D-26）。
 - 提交后**批量**插入作答记录（数据一致性 `:865`），并清空该会话草稿字段。
 - 批改异常时该题标记转人工（`isCorrect=null`、`feedback` 写明），**不阻塞其它题**（`:785`、ACC-013 `:1140`）。
 - **复用旧卷会话（§2.30）提交**（决策 D-25）：没有 LangGraph checkpoint，从 `collect_answers` 直接判分；判分前在锁内再次校验当日次数（新出题次数 + 已提交复用次数），超限返回 `429` + `20001` 且不判分/不写答案；判分成功后扣当天 1 次。草稿/未提交不扣次。
@@ -330,14 +338,14 @@ Query：`studentId`（必填）、`courseId`（可选）
   ] }
 ```
 
-响应 `data`：同 2.7，`sessionType` 为 `"chapter_exam"`。
+响应 `data`：同 2.7，`sessionType` 为 `"chapter_exam"`（同样支持后台继续出题：通常返回 `generationStatus=generating` + `questions=[]`，轮询 §2.11；同一学员已有生成中考试时幂等返回原 `practiceId`）。
 
 规则：
 
 - 题量**固定 20 不定项 + 5 论述 + 1 代码填空 + 1 场景**（FR-037 `:634`）；无代码块时代码填空静默跳过（`:636`）。
 - 出题上下文 = 各视频「标题 + 摘要」按小节拼接，跳过空摘要（`:635`）。
 - 全部摘要为空 → `20005 PRACTICE_NO_EXAMABLE_CONTENT`，提示「该章节暂无可考内容」（FR-036 `:626`）。
-- **每日限额 1 次**，与练习限额**独立计数**（FR-040 `:656`）；新出题发起成功时即扣 1 次，复用旧卷走 §2.30（提交判分时扣次）。
+- **每日限额 1 次**，与练习限额**独立计数**（FR-040 `:656`）；新出题预占成功时即扣 1 次（`generating` 计入、`failed` 不计），复用旧卷走 §2.30（提交判分时扣次）。
 - 判分与结果展示复用 2.8（FR-038 `:641`）；落库用 `session_type=chapter_exam` 区分（`:644`）。
 - 章节考试**不支持暂存**（§2.29 返回 `422` + `10001`）。
 - 章节考试提交**不允许交白卷**（§2.8）：全部题目未作答返回 `422` + `10001`，允许部分作答。
@@ -357,7 +365,8 @@ Query：`studentId`（必填）、`sessionType`（可选，`practice` / `chapter
       "status": "submitted",
       "totalScore": 22.5, "fullScore": 27,
       "correctCount": 15, "questionCount": 27,
-      "draftSavedAt": null },
+      "draftSavedAt": null,
+      "generationStatus": "ready", "generationError": null },
     { "practiceId": "pr_002", "sessionType": "practice",
       "courseTitle": "机器学习入门",
       "startedAt": "2026-12-18T10:00:00+08:00",
@@ -365,15 +374,36 @@ Query：`studentId`（必填）、`sessionType`（可选，`practice` / `chapter
       "status": "in_progress",
       "totalScore": null, "fullScore": null,
       "correctCount": 0, "questionCount": 14,
-      "draftSavedAt": "2026-12-18T10:05:00+08:00" }
+      "draftSavedAt": "2026-12-18T10:05:00+08:00",
+      "generationStatus": "ready", "generationError": null },
+    { "practiceId": "pr_003", "sessionType": "practice",
+      "courseTitle": "机器学习入门",
+      "startedAt": "2026-12-19T10:00:00+08:00",
+      "submittedAt": null,
+      "status": "in_progress",
+      "totalScore": null, "fullScore": null,
+      "correctCount": 0, "questionCount": 0,
+      "draftSavedAt": null,
+      "generationStatus": "generating", "generationError": null },
+    { "practiceId": "pr_004", "sessionType": "practice",
+      "courseTitle": "机器学习入门",
+      "startedAt": "2026-12-19T10:10:00+08:00",
+      "submittedAt": null,
+      "status": "in_progress",
+      "totalScore": null, "fullScore": null,
+      "correctCount": 0, "questionCount": 0,
+      "draftSavedAt": null,
+      "generationStatus": "failed", "generationError": "出题失败，请稍后重试" }
   ] }
 ```
 
-规则（决策 D-25）：
+规则（决策 D-25、D-26）：
 
-- 返回**未归档的已提交记录** + **未归档且已暂存的自主练习草稿**（`status=in_progress`、`draftSavedAt` 非空），按发起时间倒序（FR-021 `:456`、FR-039 `:651`）；章节考试未提交会话不返回。
+- 返回**未归档的已提交记录** + **未归档且已暂存的自主练习草稿**（`status=in_progress`、`draftSavedAt` 非空）+ **D-26 新流程未归档的未提交会话**（`status=in_progress` 且 `generation_status` 非空：出题中 / 待作答 / 出题失败，练习与章节考试都包含），按发起时间倒序（FR-021 `:456`、FR-039 `:651`）。
+- 旧 `generation_state` 为空且未暂存的孤儿 `in_progress` 不返回；复用旧卷会话（`generation_state` 为空）在未暂存 / 未提交前仍不返回（D-25 口径）。
 - 再次练习/考试时被替换的旧会话记录归档（`archived_at` 非空），不再出现在历史列表，但旧会话与旧作答保留供学情分析统计。
-- 草稿记录的 `submittedAt=null`、`totalScore=null`、`fullScore=null`、`correctCount=0`，`questionCount` 为试卷题目数。
+- 草稿 / 待作答记录：`submittedAt=null`、`totalScore=null`、`fullScore=null`、`correctCount=0`，`questionCount` 为试卷题目数；`generating` 记录 `questionCount=0`；`failed` 记录带 `generationError` 且不占次数。
+- 每条记录带 `generationStatus`（`generating` / `ready` / `failed`；D-26 之前的旧记录与复用会话按 `ready` 返回）与 `generationError`（仅 `failed` 非空）。
 - 章节考试记录展示 `courseTitle`。
 
 ### 2.11 GET `/api/v1/practice/{practiceId}` — 练习回顾
@@ -385,6 +415,9 @@ Query：`studentId`（必填）、`sessionType`（可选，`practice` / `chapter
   "sessionType": "practice",
   "courseTitle": "机器学习入门",
   "status": "submitted",
+  "generationStatus": "ready",
+  "generationError": null,
+  "warnings": [],
   "startedAt": "2026-11-28T10:00:00+08:00",
   "submittedAt": "2026-11-28T10:20:00+08:00",
   "totalScore": 8.5, "fullScore": 10,
@@ -402,6 +435,7 @@ Query：`studentId`（必填）、`sessionType`（可选，`practice` / `chapter
 - `status != "submitted"` 时**不返回** `referenceAnswer` / `explanation`（防作弊）。
 - `myAnswer` 为 `null` 表示该题未作答；未提交练习已暂存草稿时，`myAnswer` 回填草稿对应答案（决策 D-25）。
 - 响应可带 `draftSavedAt`（ISO8601；未暂存为 `null`）。
+- **后台出题状态（决策 D-26）**：`generationStatus` 为 `generating` / `ready` / `failed`（旧记录与复用会话按 `ready`）；`generationError` 在 `failed` 时为可读失败原因；`warnings` 为出题时写入的警告列表（如 `VIDEO_CONTENT_MISSING`）。`generating` / `failed` 时 `questions=[]`、`questionCount=0`，不返回任何题目、答案或解析。
 - 不存在 → `404` + `20002 PRACTICE_NOT_FOUND`。
 
 ---
@@ -838,7 +872,7 @@ VIP 到期后仍可查看与导出）。响应 `data`：
 
 规则：
 
-- 仅 `sessionType=practice` 且 `status=in_progress` 会话可暂存；章节考试 → `422` + `10001`，已提交/已归档 → `409` + `20003`。
+- 仅 `sessionType=practice` 且 `status=in_progress` 会话可暂存；章节考试 → `422` + `10001`，已提交/已归档 → `409` + `20003`，出题中 / 出题失败（`generationStatus` 为 `generating` / `failed`）→ `409` + `10003`（决策 D-26）。
 - `answers` 中 `questionId` 必须属于该会话题目，否则 `404` + `20006`；空数组允许（清空草稿内容）。
 - 覆盖保存草稿；**不判分、不调用 LLM、不扣次数**。
 - 会话不存在 → `404` + `20002`。

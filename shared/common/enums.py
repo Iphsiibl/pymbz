@@ -32,6 +32,14 @@ class PracticeStatus(StrEnum):
     SUBMITTED = "submitted"
 
 
+class GenerationStatus(StrEnum):
+    """出题任务状态（决策 D-26）；旧会话该列为 NULL，读取时按 ready 处理。"""
+
+    GENERATING = "generating"
+    READY = "ready"
+    FAILED = "failed"
+
+
 class QuestionStatus(StrEnum):
     """题目状态（需求书 :932）。"""
 

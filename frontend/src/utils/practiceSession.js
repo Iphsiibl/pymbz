@@ -1,10 +1,46 @@
-/** 练习 / 考试草稿与复用旧卷的纯函数（便于单测）。 */
+/** 练习 / 考试草稿、复用旧卷与后台出题状态的纯函数（便于单测）。 */
 
 export const DRAFT_SAVED_MESSAGE = '已暂存，可在练习记录中继续答题'
 export const BLANK_EXAM_MESSAGE = '章节考试不允许交白卷，请至少作答一道题后再提交'
 
+/** 详情 / 历史响应里的出题状态；旧接口没有该字段时按 ready 处理。 */
+export function detailGenerationStatus(record) {
+  return record?.generationStatus || 'ready'
+}
+
+/** 历史记录状态：generating / failed / draft / ready / submitted。 */
+export function recordState(record) {
+  if (!record) return 'submitted'
+  const status = detailGenerationStatus(record)
+  if (status === 'generating') return 'generating'
+  if (status === 'failed') return 'failed'
+  if (record.status === 'in_progress') {
+    if (record.sessionType === 'practice' && record.draftSavedAt) return 'draft'
+    return 'ready'
+  }
+  return 'submitted'
+}
+
 export function isDraftRecord(record) {
-  return record?.status === 'in_progress'
+  return recordState(record) === 'draft'
+}
+
+/** 等待出题期间的页面提示（关闭/刷新不中断出题）。 */
+export function generationWaitHint(sessionType = 'practice') {
+  const target = sessionType === 'chapter_exam' ? '考试记录' : '练习记录'
+  return `现在关闭或刷新页面不会中断出题，完成后会出现在${target}中，可稍后继续作答。`
+}
+
+/** 页面内离开确认弹窗文案（刷新/关闭由浏览器原生确认框拦截）。 */
+export function generationLeaveCopy(sessionType = 'practice') {
+  const target = sessionType === 'chapter_exam' ? '考试记录' : '练习记录'
+  return {
+    title: '出题仍在后台继续',
+    eyebrow: '离开页面',
+    message: `现在离开不会中断出题，完成后会出现在${target}中；重新回到本页会自动接回等待或直接进入答题。`,
+    confirmText: '离开页面',
+    cancelText: '继续等待',
+  }
 }
 
 /** 从 GET /practice/{id} 的题目中恢复草稿作答（数组深拷贝，避免直接改原对象）。 */

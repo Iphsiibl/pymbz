@@ -1,12 +1,19 @@
 <script setup>
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { usePendingPost } from '@/api/http'
+import { activeGenerations } from '@/utils/generationStatus'
+import { generationWaitHint } from '@/utils/practiceSession'
 import Icon from './Icon.vue'
 
 const props = defineProps({ exam: Boolean })
 const StarCatch = defineAsyncComponent(() => import('./StarCatch.vue'))
 const AdventureRun = defineAsyncComponent(() => import('./AdventureRun.vue'))
+const sessionType = computed(() => (props.exam ? 'chapter_exam' : 'practice'))
 const pending = usePendingPost(props.exam ? '/practice/chapter-exam' : '/practice/generate')
+const activeTask = computed(() => activeGenerations[sessionType.value])
+// 发起请求的瞬间由 pending 驱动；接口返回 practiceId 后由后台任务标记接管，
+// 两者共同保持等待面板可见，直到题目就绪或失败（决策 D-26）。
+const busy = computed(() => pending.value || Boolean(activeTask.value))
 const gameMode = ref('stars')
 const lastGame = ref('adventure')
 const gameComponent = computed(() => (gameMode.value === 'stars' ? StarCatch : AdventureRun))
@@ -24,17 +31,18 @@ const elapsed = computed(() => {
   return [minutes, remainder].map((part) => String(part).padStart(2, '0')).join(':')
 })
 
-watch(pending, (busy, _, cleanup) => {
+watch(busy, (isBusy, _, cleanup) => {
   visible.value = false
-  if (!busy) return
-  const start = Date.now()
-  seconds.value = 0
+  if (!isBusy) return
+  const startedAt = Number(activeTask.value?.startedAt) || Date.now()
+  const start = startedAt <= Date.now() ? startedAt : Date.now()
+  seconds.value = Math.max(0, Math.floor((Date.now() - start) / 1000))
   gameMode.value = lastGame.value === 'stars' ? 'adventure' : 'stars'
   lastGame.value = gameMode.value
   folded.value = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   // 快速返回不闪屏，收起也不影响请求或计时。
   const delay = setTimeout(() => { visible.value = true }, 900)
-  const timer = setInterval(() => { seconds.value = Math.floor((Date.now() - start) / 1000) }, 1000)
+  const timer = setInterval(() => { seconds.value = Math.max(0, Math.floor((Date.now() - start) / 1000)) }, 1000)
   cleanup(() => {
     clearTimeout(delay)
     clearInterval(timer)
@@ -54,6 +62,7 @@ watch(pending, (busy, _, cleanup) => {
     </div>
     <template v-if="!folded">
       <p>题目准备好后会自动进入答题页。等待期间可以换一个小游戏。</p>
+      <p class="hint" role="note">{{ generationWaitHint(sessionType) }}</p>
       <button class="game-switch" type="button" @click="switchGame">
         <Icon name="sparkle" :size="15" />切换到{{ gameMode === 'stars' ? '小码闯关' : '接星星' }}
       </button>
@@ -120,6 +129,7 @@ button:hover, button:focus-visible, .folded button {
 }
 .wait:not(.folded) button svg { transform: rotate(90deg); }
 p { margin: 2px 6px 8px; font-size: 13px; color: var(--mbz-muted); }
+p.hint { color: var(--mbz-brand-dark); }
 .game-switch {
   margin: 0 6px 12px;
   padding: 6px 10px;

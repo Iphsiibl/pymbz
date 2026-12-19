@@ -3,9 +3,13 @@ import { test } from 'node:test'
 import {
   BLANK_EXAM_MESSAGE,
   DRAFT_SAVED_MESSAGE,
+  detailGenerationStatus,
+  generationLeaveCopy,
+  generationWaitHint,
   hasAnswer,
   initialAnswers,
   isDraftRecord,
+  recordState,
   retryConfirmMessage,
   retryDialogTitle,
   retryLabel,
@@ -33,7 +37,12 @@ test('继续草稿时恢复 myAnswer，数组做拷贝且跳过空作答', () =>
 })
 
 test('草稿记录识别与再次练习/考试文案', () => {
-  assert.equal(isDraftRecord({ status: 'in_progress' }), true)
+  assert.equal(
+    isDraftRecord({ status: 'in_progress', sessionType: 'practice', draftSavedAt: '2026-12-18T10:00:00+08:00' }),
+    true,
+  )
+  assert.equal(isDraftRecord({ status: 'in_progress', sessionType: 'practice' }), false)
+  assert.equal(isDraftRecord({ status: 'in_progress', sessionType: 'chapter_exam', draftSavedAt: '2026-12-18T10:00:00+08:00' }), false)
   assert.equal(isDraftRecord({ status: 'submitted' }), false)
   assert.equal(isDraftRecord(null), false)
   assert.equal(retryLabel('practice'), '再次练习')
@@ -43,6 +52,40 @@ test('草稿记录识别与再次练习/考试文案', () => {
   assert.equal(DRAFT_SAVED_MESSAGE, '已暂存，可在练习记录中继续答题')
   assert.equal(retryDialogTitle('practice'), '再次练习？')
   assert.equal(retryDialogTitle('chapter_exam'), '再次考试？')
+})
+
+test('后台出题状态识别：generating / failed / ready / draft / submitted', () => {
+  assert.equal(detailGenerationStatus({ generationStatus: 'generating' }), 'generating')
+  assert.equal(detailGenerationStatus({ generationStatus: 'failed' }), 'failed')
+  assert.equal(detailGenerationStatus({ generationStatus: 'ready' }), 'ready')
+  assert.equal(detailGenerationStatus({}), 'ready')
+  assert.equal(detailGenerationStatus(null), 'ready')
+
+  assert.equal(recordState({ status: 'in_progress', generationStatus: 'generating' }), 'generating')
+  assert.equal(recordState({ status: 'in_progress', generationStatus: 'failed' }), 'failed')
+  assert.equal(recordState({ status: 'in_progress', generationStatus: 'ready', sessionType: 'practice' }), 'ready')
+  assert.equal(recordState({ status: 'in_progress', generationStatus: 'ready', sessionType: 'chapter_exam' }), 'ready')
+  assert.equal(
+    recordState({ status: 'in_progress', generationStatus: 'ready', sessionType: 'practice', draftSavedAt: '2026-12-18T10:00:00+08:00' }),
+    'draft',
+  )
+  assert.equal(recordState({ status: 'submitted', generationStatus: 'ready' }), 'submitted')
+  assert.equal(recordState(null), 'submitted')
+})
+
+test('出题等待提示与离开确认文案按练习/考试区分', () => {
+  assert.equal(
+    generationWaitHint('practice'),
+    '现在关闭或刷新页面不会中断出题，完成后会出现在练习记录中，可稍后继续作答。',
+  )
+  assert.ok(generationWaitHint('chapter_exam').includes('考试记录'))
+  const practice = generationLeaveCopy('practice')
+  assert.equal(practice.title, '出题仍在后台继续')
+  assert.equal(practice.eyebrow, '离开页面')
+  assert.equal(practice.confirmText, '离开页面')
+  assert.equal(practice.cancelText, '继续等待')
+  assert.ok(practice.message.includes('练习记录'))
+  assert.ok(generationLeaveCopy('chapter_exam').message.includes('考试记录'))
 })
 
 test('hasAnswer 识别各类题型的有效作答与空白作答', () => {

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from api.main import app
 from contexts.platform.domain.membership import add_months, next_period
 from contexts.platform.infrastructure import membership
-from contexts.self_practice.interface.dependencies import get_graph
+from contexts.self_practice.interface.dependencies import get_generation_runner, get_graph
 from shared.infrastructure.auth.dependencies import token_service
 from shared.infrastructure.db import get_session
 from shared.infrastructure.db.models import (
@@ -212,7 +212,18 @@ def test_generation_checks_entitlement_before_quota(
     graph.invoke_generate.return_value = {
         "__interrupt__": [SimpleNamespace(value={"questions": [], "warnings": []})]
     }
+
+    class _GraphRunner:
+        """D-26：接口层预占后提交后台任务，测试里同步调用被 mock 的状态机。"""
+
+        def submit(self, *, practice_id: str, state: dict) -> None:
+            graph.invoke_generate(
+                {**state, "practice_id": practice_id, "session_prepared": True},
+                thread_id=practice_id,
+            )
+
     monkeypatch.setitem(app.dependency_overrides, get_graph, lambda: graph)
+    monkeypatch.setitem(app.dependency_overrides, get_generation_runner, lambda: _GraphRunner())
     path = "/api/v1/practice/" + action
     body = {"studentId": "one", "courseId": "c2", "videos": [{"videoId": "v2", "summary": "intro"}]}
     client.post(COURSE + "/purchase")

@@ -39,6 +39,9 @@ class SessionRecord:
     archived_at: datetime | None = None
     draft_answers: list[dict[str, Any]] | None = None
     draft_saved_at: datetime | None = None
+    generation_state: str | None = None
+    generation_error: str | None = None
+    generation_warnings: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +83,8 @@ class SessionSummary:
     question_count: int
     correct_count: int
     draft_saved_at: datetime | None = None
+    generation_state: str | None = None
+    generation_error: str | None = None
 
 
 @runtime_checkable
@@ -95,11 +100,12 @@ class PracticeRepository(Protocol):
     ) -> int:
         """按中国自然日统计已消耗的次数（FR-040 每日限额）。
 
-        口径（决策 D-25）：
+        口径（决策 D-25 / D-26）：
         - 新出题（`reused_from IS NULL`）：按 `started_at` 落在当天计数；
+          `generating` 预占即计数（失败后改为 `failed` 不再计数）；
         - 复用旧卷（`reused_from IS NOT NULL`）：仅 `submitted` 且 `submitted_at`
           落在当天时计数（开始时只预检查，提交判分才扣次）。
-        两种口径都只统计有题目的会话。
+        仅统计有题目或正处于 `generating` 的会话，忽略历史空卷与失败会话。
         """
         ...
 
@@ -119,8 +125,26 @@ class PracticeRepository(Protocol):
         video_ids: Sequence[str],
         started_at: datetime | None = None,
         reused_from: str | None = None,
+        generation_state: str | None = None,
+        generation_warnings: Sequence[dict[str, Any]] | None = None,
     ) -> None:
         """建一条 `practice_session`，状态 `in_progress`。"""
+        ...
+
+    def update_generation_state(
+        self, *, practice_id: str, state: str, error: str | None = None
+    ) -> None:
+        """更新出题任务状态（generating / ready / failed）与失败原因。"""
+        ...
+
+    def find_generating_session(
+        self, *, student_id: str, session_type: SessionType | str
+    ) -> SessionRecord | None:
+        """查找该学员同类型未归档的 `generating` 会话（幂等复用）。"""
+        ...
+
+    def fail_stale_generations(self, *, error: str) -> int:
+        """把所有残留的 `generating` 会话标记为 `failed`（启动恢复），返回条数。"""
         ...
 
     def clone_questions(
@@ -171,7 +195,8 @@ class PracticeRepository(Protocol):
         student_id: str,
         session_type: SessionType | str | None = None,
     ) -> list[SessionSummary]:
-        """按学生列历史记录：未归档的已提交会话 + 未归档且已暂存的练习草稿。"""
+        """按学生列历史记录（决策 D-25 / D-26）：未归档已提交 + 已暂存练习草稿
+        + 决策 D-26 新流程中未归档的 generating/ready/failed 会话。"""
         ...
 
     def get_questions(self, *, practice_id: str) -> list[QuestionRecord]:
