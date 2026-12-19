@@ -619,3 +619,133 @@ def test_grade_existing_rejected_while_student_has_grade_lock(
     record = repo.get_session(practice_id="pr_reused_lock_student")
     assert record is not None
     assert record.status == PracticeStatus.IN_PROGRESS.value
+
+
+# ---------------------------------------------------------------- 决策 D-26：后台出题
+
+
+def test_graph_generate_marks_session_ready_with_warnings(repo: PracticeRepository) -> None:
+    """旧直接调用路径也写 generation_state=ready 并保留跳过的视频警告。"""
+    graph = _graph(repo, questions=[_indefinite_item()])
+    out = graph.invoke_generate(
+        {
+            "student_id": "stu_ready_state",
+            "session_type": SessionType.PRACTICE,
+            "video_ids": ["v1", "missing"],
+        },
+        thread_id="pr_ready_state",
+    )
+    assert out["__interrupt__"][0].value["questions"]
+    record = repo.get_session(practice_id="pr_ready_state")
+    assert record is not None
+    assert record.generation_state == "ready"
+    assert record.generation_warnings == [
+        {
+            "videoId": "missing",
+            "code": "VIDEO_CONTENT_MISSING",
+            "message": "该视频暂无讲解内容，已跳过",
+        }
+    ]
+
+
+def test_prepared_generation_skips_quota_and_marks_ready(
+    repo: PracticeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """接口层预占的 generating 会话已计入次数，后台任务不再重复校验限额。"""
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", "1")
+    repo.create_session(
+        practice_id="pr_prepared",
+        student_id="stu_prepared",
+        session_type=SessionType.PRACTICE,
+        course_id="c1",
+        course_title="课程",
+        chapter_id=None,
+        video_ids=["v1"],
+        generation_state="generating",
+    )
+    repo.commit()
+    assert repo.count_today(student_id="stu_prepared", session_type=SessionType.PRACTICE) == 1
+    graph = _graph(repo, questions=[_indefinite_item()])
+    out = graph.invoke_generate(
+        {
+            "student_id": "stu_prepared",
+            "session_type": SessionType.PRACTICE,
+            "video_ids": ["v1"],
+            "session_prepared": True,
+        },
+        thread_id="pr_prepared",
+    )
+    assert out["__interrupt__"][0].value["questions"]
+    record = repo.get_session(practice_id="pr_prepared")
+    assert record is not None
+    assert record.generation_state == "ready"
+    assert repo.get_questions(practice_id="pr_prepared")
+
+
+def test_generation_state_repository_helpers(
+    repo: PracticeRepository, session: Session
+) -> None:
+    """预占、状态更新、生成中查询、重启恢复与历史过滤口径。"""
+    common = dict(
+        student_id="stu_gen_repo",
+        session_type=SessionType.PRACTICE,
+        course_id=None,
+        course_title="课程",
+        chapter_id=None,
+        video_ids=["v1"],
+    )
+    repo.create_session(
+        practice_id="pr_gen_repo",
+        generation_state="generating",
+        generation_warnings=[{"videoId": "v1", "code": "X", "message": "提示"}],
+        **common,
+    )
+    repo.commit()
+    found = repo.find_generating_session(
+        student_id="stu_gen_repo", session_type=SessionType.PRACTICE
+    )
+    assert found is not None
+    assert found.practice_id == "pr_gen_repo"
+    assert found.generation_warnings == [{"videoId": "v1", "code": "X", "message": "提示"}]
+    assert repo.count_today(student_id="stu_gen_repo", session_type=SessionType.PRACTICE) == 1
+
+    repo.update_generation_state(practice_id="pr_gen_repo", state="failed", error="出题失败")
+    repo.commit()
+    record = repo.get_session(practice_id="pr_gen_repo")
+    assert record is not None
+    assert record.generation_state == "failed"
+    assert record.generation_error == "出题失败"
+    assert (
+        repo.find_generating_session(
+            student_id="stu_gen_repo", session_type=SessionType.PRACTICE
+        )
+        is None
+    )
+    assert repo.count_today(student_id="stu_gen_repo", session_type=SessionType.PRACTICE) == 0
+
+    repo.create_session(practice_id="pr_gen_stale", generation_state="generating", **common)
+    # 旧孤儿 in_progress（无 generation_state）不应出现在历史里
+    repo.create_session(practice_id="pr_orphan", **common)
+    repo.commit()
+    assert repo.fail_stale_generations(error="服务重启") == 1
+    repo.commit()
+    session.expire_all()
+    stale = repo.get_session(practice_id="pr_gen_stale")
+    assert stale is not None
+    assert stale.generation_state == "failed"
+    assert stale.generation_error == "服务重启"
+    assert (
+        repo.find_generating_session(
+            student_id="stu_gen_repo", session_type=SessionType.PRACTICE
+        )
+        is None
+    )
+    history_ids = [
+        item.practice_id
+        for item in repo.list_history_sessions(
+            student_id="stu_gen_repo", session_type=SessionType.PRACTICE
+        )
+    ]
+    assert "pr_gen_repo" in history_ids
+    assert "pr_gen_stale" in history_ids
+    assert "pr_orphan" not in history_ids

@@ -28,6 +28,7 @@ from contexts.self_practice.infrastructure.practice_repository import SqlPractic
 from contexts.self_practice.interface.dependencies import (
     _batch_timeout,
     _generate_timeout,
+    get_generation_runner,
     get_graph,
     get_repository,
 )
@@ -46,8 +47,48 @@ from shared.infrastructure.db.session import get_session, init_db
 from shared.infrastructure.llm.fake_adapter import FakeLLMAdapter
 
 
-@pytest.fixture
-def api_client(session: Session) -> TestClient:
+class _InlineRunner:
+    """测试用同步执行器：POST 返回前跑完出题，便于断言即时快照。"""
+
+    def __init__(self, graph_factory: Any, session: Session) -> None:
+        self._graph_factory = graph_factory
+        self._session = session
+
+    def submit(self, *, practice_id: str, state: dict[str, Any]) -> None:
+        from contexts.self_practice.application.generation import execute_generation_job
+
+        execute_generation_job(
+            graph=self._graph_factory(),
+            repository=SqlPracticeRepository(session=self._session),
+            practice_id=practice_id,
+            state=state,
+        )
+
+
+class _DeferredRunner:
+    """测试用手动执行器：记录后台任务，由用例显式执行，模拟出题进行中。"""
+
+    def __init__(self, graph_factory: Any, session: Session) -> None:
+        self._graph_factory = graph_factory
+        self._session = session
+        self.jobs: list[tuple[str, dict[str, Any]]] = []
+
+    def submit(self, *, practice_id: str, state: dict[str, Any]) -> None:
+        self.jobs.append((practice_id, dict(state)))
+
+    def run_next(self) -> None:
+        from contexts.self_practice.application.generation import execute_generation_job
+
+        practice_id, state = self.jobs.pop(0)
+        execute_generation_job(
+            graph=self._graph_factory(),
+            repository=SqlPracticeRepository(session=self._session),
+            practice_id=practice_id,
+            state=state,
+        )
+
+
+def _build_api_client(session: Session, runner_builder: Any) -> TestClient:
     init_db()
     session.add(Course(course_id="c1", title="课程", subject_level1="计算机"))
     session.add(
@@ -109,10 +150,32 @@ def api_client(session: Session) -> TestClient:
         )
         return cached_graph["graph"]
 
+    runner = runner_builder(_graph, session)
     app.dependency_overrides[get_session] = lambda: session
     app.dependency_overrides[get_repository] = _repo
     app.dependency_overrides[get_graph] = _graph
+    app.dependency_overrides[get_generation_runner] = lambda: runner
     return TestClient(app)
+
+
+@pytest.fixture
+def api_client(session: Session) -> TestClient:
+    return _build_api_client(
+        session, lambda graph_factory, db: _InlineRunner(graph_factory, db)
+    )
+
+
+@pytest.fixture
+def deferred(session: Session) -> tuple[TestClient, _DeferredRunner]:
+    runners: dict[str, _DeferredRunner] = {}
+
+    def _build(graph_factory: Any, db: Session) -> _DeferredRunner:
+        runner = _DeferredRunner(graph_factory, db)
+        runners["runner"] = runner
+        return runner
+
+    client = _build_api_client(session, _build)
+    return client, runners["runner"]
 
 
 def test_generate_returns_questions_without_reference(api_client: TestClient) -> None:
@@ -511,7 +574,9 @@ def test_empty_papers_do_not_consume_quota_and_can_retry(
     assert "未扣除出题次数" in response.json()["message"]
     assert "服务异常" in response.json()["message"]
     assert response.json()["data"] is None
-    assert len(session.scalars(select(PracticeSession)).all()) == limit
+    rows = session.scalars(select(PracticeSession)).all()
+    assert len(rows) == limit + 1  # 决策 D-26：失败任务保留为 failed 记录
+    assert rows[-1].generation_state == "failed"
     assert repo.count_today(student_id="stu_retry", session_type=session_type) == 0
     for _ in range(limit):
         assert api_client.post(url, json=payload).json()["data"]["questions"]
@@ -623,18 +688,24 @@ def _submit_practice(api_client: TestClient, student_id: str) -> dict[str, Any]:
     return generated
 
 
-def test_history_lists_only_submitted_sessions(api_client: TestClient) -> None:
-    """契约 §2.10：只返回已提交记录。"""
+def test_history_lists_submitted_and_generated_unsubmitted_sessions(
+    api_client: TestClient,
+) -> None:
+    """契约 §2.10（决策 D-26）：已提交记录与新流程生成的待作答记录都返回。"""
     submitted = _submit_practice(api_client, "stu_hist")
-    # 再造一次未提交的会话
-    api_client.post(
+    generated = api_client.post(
         "/api/v1/practice/generate",
         json={"studentId": "stu_hist", "videos": [{"videoId": "v1"}]},
-    )
+    ).json()["data"]
     body = api_client.get(
         "/api/v1/practice/history", params={"studentId": "stu_hist"}
     ).json()["data"]
-    assert [item["practiceId"] for item in body["sessions"]] == [submitted["practiceId"]]
+    sessions = body["sessions"]
+    assert [item["practiceId"] for item in sessions] == [generated["practiceId"], submitted["practiceId"]]
+    assert sessions[0]["status"] == "in_progress"
+    assert sessions[0]["generationStatus"] == "ready"
+    assert sessions[0]["submittedAt"] is None
+    assert sessions[0]["questionCount"] == len(generated["questions"])
 
 
 def test_history_returns_stats_and_cn_time(api_client: TestClient) -> None:
@@ -1202,3 +1273,271 @@ def test_retry_precheck_blocks_when_daily_limit_reached(
     source = session.get(PracticeSession, old_id)
     assert source is not None
     assert source.archived_at is None
+
+
+# ---------------------------------------------------------------- 决策 D-26：后台继续出题
+
+
+def test_background_generation_lifecycle(
+    deferred: tuple[TestClient, _DeferredRunner], session: Session
+) -> None:
+    """发起后先返回 generating；完成后置 ready 并能作答，生成中拒绝暂存/判分。"""
+    client, runner = deferred
+    response = client.post(
+        "/api/v1/practice/generate",
+        json={
+            "studentId": "stu_bg",
+            "courseTitle": "课程",
+            "videos": [{"videoId": "v1"}],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["generationStatus"] == "generating"
+    assert data["generationError"] is None
+    assert data["questions"] == []
+    assert data["sessionType"] == "practice"
+    assert data["courseTitle"] == "课程"
+    practice_id = data["practiceId"]
+    assert len(runner.jobs) == 1
+
+    detail = client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    assert detail["generationStatus"] == "generating"
+    assert detail["questionCount"] == 0
+    assert detail["questions"] == []
+    assert "referenceAnswer" not in str(detail)
+
+    history = client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_bg"}
+    ).json()["data"]["sessions"]
+    assert [item["practiceId"] for item in history] == [practice_id]
+    assert history[0]["generationStatus"] == "generating"
+    assert history[0]["status"] == "in_progress"
+    assert history[0]["questionCount"] == 0
+
+    draft = client.put(f"/api/v1/practice/{practice_id}/draft", json={"answers": []})
+    assert draft.status_code == 409
+    grade = client.post(
+        "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": []}
+    )
+    assert grade.status_code == 409
+
+    repo = SqlPracticeRepository(session=session)
+    assert repo.count_today(student_id="stu_bg", session_type=SessionType.PRACTICE) == 1
+
+    runner.run_next()
+    detail = client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    assert detail["generationStatus"] == "ready"
+    assert detail["questions"]
+    assert detail["questionCount"] == len(detail["questions"])
+    assert all(
+        "referenceAnswer" not in question and "explanation" not in question
+        for question in detail["questions"]
+    )
+    history = client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_bg"}
+    ).json()["data"]["sessions"]
+    assert history[0]["generationStatus"] == "ready"
+    assert history[0]["questionCount"] == len(detail["questions"])
+
+    qid = detail["questions"][0]["questionId"]
+    draft = client.put(
+        f"/api/v1/practice/{practice_id}/draft",
+        json={"answers": [{"questionId": qid, "answer": [0]}]},
+    )
+    assert draft.status_code == 200
+
+
+def test_background_generation_failure_releases_quota_and_idempotent(
+    deferred: tuple[TestClient, _DeferredRunner],
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """生成中重复发起幂等返回原会话；失败不占次数、进入历史并可重新出题。"""
+    client, runner = deferred
+    monkeypatch.setenv("PRACTICE_DAILY_LIMIT", "1")
+    payload = {
+        "studentId": "stu_bg_fail",
+        "courseTitle": "课程",
+        "videos": [{"videoId": "v1"}],
+    }
+    first = client.post("/api/v1/practice/generate", json=payload)
+    assert first.status_code == 200
+    data = first.json()["data"]
+    practice_id = data["practiceId"]
+    assert data["generationStatus"] == "generating"
+    assert len(runner.jobs) == 1
+
+    # 同一学员同类型已有生成中任务：幂等返回原会话，不重复扣次 / 提交任务
+    duplicate = client.post("/api/v1/practice/generate", json=payload)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["data"]["practiceId"] == practice_id
+    assert duplicate.json()["data"]["generationStatus"] == "generating"
+    assert len(runner.jobs) == 1
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise LLMUnavailableError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeLLMAdapter, "complete_json", unavailable)
+        with pytest.raises(AppError) as exc_info:
+            runner.run_next()
+    assert "未扣除出题次数" in exc_info.value.message
+
+    detail = client.get(f"/api/v1/practice/{practice_id}").json()["data"]
+    assert detail["generationStatus"] == "failed"
+    assert detail["generationError"]
+    assert detail["questions"] == []
+    assert detail["questionCount"] == 0
+    assert len(runner.jobs) == 0
+
+    repo = SqlPracticeRepository(session=session)
+    assert repo.count_today(student_id="stu_bg_fail", session_type=SessionType.PRACTICE) == 0
+
+    history = client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_bg_fail"}
+    ).json()["data"]["sessions"]
+    assert [item["practiceId"] for item in history] == [practice_id]
+    assert history[0]["generationStatus"] == "failed"
+    assert history[0]["generationError"] == detail["generationError"]
+    assert history[0]["status"] == "in_progress"
+
+    # 失败任务拒绝暂存与判分
+    assert (
+        client.put(f"/api/v1/practice/{practice_id}/draft", json={"answers": []}).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/v1/practice/grade", json={"practiceId": practice_id, "answers": []}
+        ).status_code
+        == 409
+    )
+
+    # 失败不占次数：可以重新出题并成功
+    retry = client.post("/api/v1/practice/generate", json=payload)
+    assert retry.status_code == 200
+    retry_data = retry.json()["data"]
+    assert retry_data["practiceId"] != practice_id
+    assert retry_data["generationStatus"] == "generating"
+    assert len(runner.jobs) == 1
+    runner.run_next()
+    ready = client.get(f"/api/v1/practice/{retry_data['practiceId']}").json()["data"]
+    assert ready["generationStatus"] == "ready"
+    assert ready["questions"]
+
+    history = client.get(
+        "/api/v1/practice/history", params={"studentId": "stu_bg_fail"}
+    ).json()["data"]["sessions"]
+    by_id = {item["practiceId"]: item for item in history}
+    assert by_id[practice_id]["generationStatus"] == "failed"
+    assert by_id[retry_data["practiceId"]]["generationStatus"] == "ready"
+    assert (
+        client.post("/api/v1/practice/generate", json=payload).status_code == 429
+    )
+
+
+def test_background_chapter_exam_generating_in_history(
+    deferred: tuple[TestClient, _DeferredRunner],
+) -> None:
+    """章节考试出题中/待作答进入考试记录（不混入练习记录）。"""
+    client, runner = deferred
+    payload = {
+        "studentId": "stu_bg_exam",
+        "courseTitle": "课程",
+        "videos": [{"videoId": "v1", "title": "视频1", "summary": "摘要" * 10}],
+    }
+    response = client.post("/api/v1/practice/chapter-exam", json=payload)
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["sessionType"] == "chapter_exam"
+    assert data["generationStatus"] == "generating"
+    assert data["questions"] == []
+
+    history = client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_bg_exam", "sessionType": "chapter_exam"},
+    ).json()["data"]["sessions"]
+    assert [item["practiceId"] for item in history] == [data["practiceId"]]
+    assert history[0]["generationStatus"] == "generating"
+    assert history[0]["status"] == "in_progress"
+    assert history[0]["sessionType"] == "chapter_exam"
+    practice_history = client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_bg_exam", "sessionType": "practice"},
+    ).json()["data"]["sessions"]
+    assert practice_history == []
+
+    runner.run_next()
+    detail = client.get(f"/api/v1/practice/{data['practiceId']}").json()["data"]
+    assert detail["generationStatus"] == "ready"
+    assert detail["questions"]
+    history = client.get(
+        "/api/v1/practice/history",
+        params={"studentId": "stu_bg_exam", "sessionType": "chapter_exam"},
+    ).json()["data"]["sessions"]
+    assert history[0]["generationStatus"] == "ready"
+    assert history[0]["questionCount"] == len(detail["questions"])
+
+
+def test_background_generation_persists_skipped_video_warnings(
+    deferred: tuple[TestClient, _DeferredRunner],
+) -> None:
+    """缺失课件的视频警告在预占时写入，生成中/完成后都能读到。"""
+    client, runner = deferred
+    expected = [
+        {
+            "videoId": "missing",
+            "code": "VIDEO_CONTENT_MISSING",
+            "message": "该视频暂无讲解内容，已跳过",
+        }
+    ]
+    data = client.post(
+        "/api/v1/practice/generate",
+        json={
+            "studentId": "stu_bg_warn",
+            "videos": [{"videoId": "v1"}, {"videoId": "missing"}],
+        },
+    ).json()["data"]
+    assert data["generationStatus"] == "generating"
+    assert data["warnings"] == expected
+    detail = client.get(f"/api/v1/practice/{data['practiceId']}").json()["data"]
+    assert detail["warnings"] == expected
+    runner.run_next()
+    detail = client.get(f"/api/v1/practice/{data['practiceId']}").json()["data"]
+    assert detail["generationStatus"] == "ready"
+    assert detail["warnings"] == expected
+
+
+def test_recover_stale_generations_on_startup(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """服务重启清理残留 generating 会话并释放次数额度。"""
+    from sqlalchemy.orm import sessionmaker
+
+    from contexts.self_practice.interface import dependencies
+
+    repo = SqlPracticeRepository(session=session)
+    repo.create_session(
+        practice_id="pr_stale",
+        student_id="stu_stale",
+        session_type=SessionType.PRACTICE,
+        course_id=None,
+        course_title="课程",
+        chapter_id=None,
+        video_ids=["v1"],
+        generation_state="generating",
+    )
+    repo.commit()
+    factory = sessionmaker(
+        bind=session.get_bind(), autoflush=False, autocommit=False, future=True
+    )
+    monkeypatch.setattr(dependencies, "SessionLocal", factory)
+    assert dependencies.recover_stale_generations() == 1
+    session.expire_all()
+    row = session.get(PracticeSession, "pr_stale")
+    assert row is not None
+    assert row.generation_state == "failed"
+    assert row.generation_error == "服务重启导致出题中断，请重新出题"
+    assert repo.count_today(student_id="stu_stale", session_type=SessionType.PRACTICE) == 0
+    assert dependencies.recover_stale_generations() == 0

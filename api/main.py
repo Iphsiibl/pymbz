@@ -10,18 +10,46 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from dotenv import load_dotenv
 
 load_dotenv()  # .env 中的 DATABASE_URL / LLM_* 必须在任何 shared 导入前生效
 
 from fastapi import Depends, FastAPI  # noqa: E402
 
-from api import APP_VERSION
-from api.handlers import register_exception_handlers
-from api.routes import admin, analytics, auth, catalog, health, me, practice, sales, teaching
-from shared.infrastructure.auth.config import secret_key
-from shared.infrastructure.auth.dependencies import require_student
-from shared.infrastructure.observability import configure_logging
+from api import APP_VERSION  # noqa: E402
+from api.handlers import register_exception_handlers  # noqa: E402
+from api.routes import admin, analytics, auth, catalog, health, me, practice, sales, teaching  # noqa: E402
+from shared.infrastructure.auth.config import secret_key  # noqa: E402
+from shared.infrastructure.auth.dependencies import require_student  # noqa: E402
+from shared.infrastructure.observability import configure_logging, get_logger  # noqa: E402
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    """启动恢复残留出题任务；退出时关闭后台线程池（决策 D-26）。"""
+    try:
+        from contexts.self_practice.interface.dependencies import (  # noqa: PLC0415
+            recover_stale_generations,
+        )
+
+        recover_stale_generations()
+    except Exception as exc:  # 表尚未建好等场景不阻断启动
+        logger.warning("启动恢复出题任务跳过：%s", exc)
+    try:
+        yield
+    finally:
+        try:
+            from contexts.self_practice.interface.dependencies import (  # noqa: PLC0415
+                shutdown_generation_runner,
+            )
+
+            shutdown_generation_runner()
+        except Exception as exc:
+            logger.warning("关闭出题线程池失败：%s", exc)
 
 
 def create_app() -> FastAPI:
@@ -37,6 +65,7 @@ def create_app() -> FastAPI:
         description="DDD 限界上下文 + Ports & Adapters 的模块化单体",
         docs_url="/docs",
         openapi_url="/openapi.json",
+        lifespan=_lifespan,
     )
     register_exception_handlers(app)
 

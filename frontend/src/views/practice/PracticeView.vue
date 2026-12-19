@@ -14,7 +14,7 @@
  *
  * 时长准入按决策 D-01：**前端按 45–120 分钟校验，后端不校验**。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
@@ -24,7 +24,13 @@ import {
   generatePractice,
   retryPractice,
 } from '@/api/practice'
-import { retryConfirmMessage, retryDialogTitle, retryLabel } from '@/utils/practiceSession'
+import {
+  detailGenerationStatus,
+  recordState,
+  retryConfirmMessage,
+  retryDialogTitle,
+  retryLabel,
+} from '@/utils/practiceSession'
 import { fetchCourseVideos } from '@/api/me'
 import { fetchLearningCourses } from '@/api/vip'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -33,6 +39,7 @@ import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
 import WatchGateNotice from '@/components/WatchGateNotice.vue'
 import { PAGE_SIZE, useCourseSelection, usePracticePoints } from './useCourseSelection.js'
+import { useGenerationLeaveGuard, useGenerationTask } from './useGenerationTask.js'
 import PracticeHistory from './PracticeHistory.vue'
 import QuestionSheet from '@/components/QuestionSheet.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -55,11 +62,70 @@ const studentId = computed(
 )
 
 const phase = ref('setup') // setup | answer
-const generating = ref(false)
+const submitting = ref(false)
+const session = ref(null)
+const retrying = ref(false)
+const retryConfirmVisible = ref(false)
+const retryTarget = ref(null)
+const recordsVisible = ref(false)
+
+/** 打开一份已就绪的试卷进入答题页。 */
+function openPaper(data, fallbackTitle = '') {
+  session.value = {
+    practiceId: data.practiceId,
+    courseTitle: data.courseTitle || fallbackTitle || '',
+    questions: data.questions || [],
+    warnings: data.warnings || [],
+  }
+  recordsVisible.value = false
+  phase.value = 'answer'
+}
+
+function handleGenerationReady(detail) {
+  if (!detail) {
+    ElMessage.error('出题失败，请稍后重试')
+    return
+  }
+  if (!(detail.questions || []).length) {
+    ElMessage.error(detail.generationError || '本次没有出成题目，请稍后重试')
+    return
+  }
+  openPaper(detail)
+}
+
+function handleGenerationFailed(detail) {
+  ElMessage.error(detail?.generationError || '出题失败，请稍后重试')
+}
+
+const {
+  waiting: taskWaiting,
+  begin: beginGeneration,
+  resume: resumeGeneration,
+} = useGenerationTask({
+  sessionType: 'practice',
+  studentId,
+  onReady: handleGenerationReady,
+  onFailed: handleGenerationFailed,
+})
+/** 同步请求中或后台出题等待中，都算忙碌（禁用选课并触发离开提醒）。 */
+const busy = computed(() => submitting.value || taskWaiting.value)
+
+const { leaveConfirmVisible, leaveCopy, confirmLeave, cancelLeave } = useGenerationLeaveGuard({
+  busy,
+  sessionType: 'practice',
+})
+
+onMounted(() => {
+  if (studentId.value) resumeGeneration()
+})
+watch(studentId, (id) => {
+  if (id) resumeGeneration()
+})
+
 const {
   page, coursePage, loadingCourses, courseError, retryCourses,
   selectedCourse, changePage, chooseCourse, scope, changeScope,
-} = useCourseSelection(fetchLearningCourses, generating, 'practice')
+} = useCourseSelection(fetchLearningCourses, busy, 'practice')
 
 // Learning-page shortcuts pass the course and current chapter videos in the URL.
 watch(
@@ -78,7 +144,7 @@ const {
 } = usePracticePoints(
   selectedCourse,
   (courseId) => fetchAvailableVideos(studentId.value, courseId),
-  generating,
+  busy,
   (courseId) => fetchCourseVideos(courseId),
 )
 
@@ -98,13 +164,6 @@ watch(
   },
   { immediate: true },
 )
-const session = ref(null)
-const retrying = ref(false)
-const retryConfirmVisible = ref(false)
-const retryTarget = ref(null)
-
-const recordsVisible = ref(false)
-
 /** 选中的知识点总时长（分钟）。 */
 const selectedMinutes = computed(() => {
   const seconds = selectedPoints.value.reduce(
@@ -168,7 +227,7 @@ const durationBar = computed(() => ({
 }))
 
 const canGenerate = computed(
-  () => Boolean(selectedCourse.value) && selectedCount.value > 0 && durationOk.value && !generating.value,
+  () => Boolean(selectedCourse.value) && selectedCount.value > 0 && durationOk.value && !busy.value,
 )
 
 /** 前往课程中心选课。 */
@@ -184,7 +243,7 @@ async function generate() {
     return
   }
   const course = selectedCourse.value
-  generating.value = true
+  submitting.value = true
   try {
     const data = await generatePractice({
       studentId: studentId.value,
@@ -196,25 +255,33 @@ async function generate() {
         summary: item.summary,
       })),
     })
+    const status = detailGenerationStatus(data)
+    if (status === 'failed') {
+      ElMessage.error(data.generationError || '出题失败，请稍后重试')
+      return
+    }
+    if (status === 'generating') {
+      // 接口立即返回会话 id，出题在后台继续；等待面板与轮询由任务标记驱动。
+      beginGeneration({
+        practiceId: data.practiceId,
+        courseTitle: data.courseTitle || course.title,
+        startedAt: Date.now(),
+      })
+      return
+    }
     // 兼容仍以空题目列表表示出题失败的旧服务。
     if (!(data.questions || []).length) {
       const detail = (data.warnings || []).join('；')
       ElMessage.warning(detail || '本次没有出成题目，请稍后重试')
       return
     }
-    session.value = {
-      practiceId: data.practiceId,
-      courseTitle: course.title,
-      questions: data.questions || [],
-      warnings: data.warnings || [],
-    }
-    phase.value = 'answer'
+    openPaper(data, course.title)
   } catch (error) {
     if (error?.code === 70007) retryCourses()
     // http 拦截器已展示接口错误，避免重复弹窗。
     if (error?.code == null) ElMessage.error('出题失败，请稍后重试')
   } finally {
-    generating.value = false
+    submitting.value = false
   }
 }
 
@@ -222,22 +289,55 @@ function backToSetup() {
   phase.value = 'setup'
 }
 
-/** 从练习记录继续已暂存的草稿：详情接口会回填每题 myAnswer。 */
-async function resumeDraft(record) {
+/**
+ * 从练习记录继续：出题中回到等待，待作答/草稿打开答题页，
+ * 失败记录给出原因（不占用次数，可重新出题）。
+ */
+function resumeRecord(record) {
   if (!record?.practiceId) return
+  const state = recordState(record)
+  if (state === 'failed') {
+    ElMessage.error(record.generationError || '本次出题失败，请重新出题')
+    return
+  }
+  if (state === 'generating') {
+    recordsVisible.value = false
+    beginGeneration({
+      practiceId: record.practiceId,
+      courseTitle: record.courseTitle || '',
+      startedAt: record.startedAt ? Date.parse(record.startedAt) || Date.now() : Date.now(),
+    })
+    return
+  }
+  loadPaper(record)
+}
+
+/** 详情接口会回填草稿 myAnswer；同时兼容出题尚未完成 / 已失败的竞态。 */
+async function loadPaper(record) {
   try {
     const paper = await fetchPracticeDetail(record.practiceId)
-    session.value = {
-      practiceId: paper.practiceId || record.practiceId,
-      courseTitle: paper.courseTitle || record.courseTitle || '',
-      questions: paper.questions || [],
-      warnings: [],
+    const status = detailGenerationStatus(paper)
+    if (status === 'generating') {
+      recordsVisible.value = false
+      beginGeneration({
+        practiceId: paper.practiceId || record.practiceId,
+        courseTitle: paper.courseTitle || record.courseTitle || '',
+        startedAt: paper.startedAt ? Date.parse(paper.startedAt) || Date.now() : Date.now(),
+      })
+      return
     }
-    recordsVisible.value = false
-    phase.value = 'answer'
+    if (status === 'failed') {
+      ElMessage.error(paper.generationError || record.generationError || '本次出题失败，请重新出题')
+      return
+    }
+    if (!(paper.questions || []).length) {
+      ElMessage.warning((paper.warnings || []).join('；') || '本次没有出成题目，请稍后重试')
+      return
+    }
+    openPaper(paper, record.courseTitle || '')
   } catch (error) {
     // http 拦截器已展示接口错误，避免重复弹窗。
-    if (error?.code == null) ElMessage.error('加载草稿失败，请稍后重试')
+    if (error?.code == null) ElMessage.error('加载试卷失败，请稍后重试')
   }
 }
 
@@ -312,14 +412,14 @@ async function confirmRetry() {
           <span v-if="coursePage" class="card__meta">共 {{ coursePage.total }} 门课程</span>
         </header>
 
-        <CourseAccessFilters class="access-tabs" :scope="scope" :disabled="generating" @change="changeScope" />
+        <CourseAccessFilters class="access-tabs" :scope="scope" :disabled="busy" @change="changeScope" />
         <div v-loading="loadingCourses" class="courses">
           <CourseCard
             v-for="course in coursePage?.items"
             :key="course.courseId"
             :course="course"
             selectable
-            :disabled="generating || !course.hasMaterial"
+            :disabled="busy || !course.hasMaterial"
             :selected="selectedCourse?.courseId === course.courseId"
             @click="chooseCourse(course)"
           />
@@ -341,7 +441,7 @@ async function confirmRetry() {
             :current-page="page"
             :page-size="PAGE_SIZE"
             :total="coursePage.total"
-            :disabled="generating"
+            :disabled="busy"
             @current-change="changePage"
           />
         </div>
@@ -384,7 +484,7 @@ async function confirmRetry() {
               :class="{ 'point--active': index < selectedCount }"
               type="button"
               :aria-pressed="index < selectedCount"
-              :disabled="generating || Boolean(pointLockReason(index))"
+              :disabled="busy || Boolean(pointLockReason(index))"
               :title="pointLockReason(index) || undefined"
               @click="togglePoint(point)"
             >
@@ -411,7 +511,7 @@ async function confirmRetry() {
 
       <div class="practice__actions">
         <button class="practice__submit" type="button" :disabled="!canGenerate" @click="generate">
-          {{ generating ? '出题中…' : '出 题' }}
+          {{ busy ? '出题中…' : '出 题' }}
         </button>
       </div>
     </template>
@@ -421,9 +521,22 @@ async function confirmRetry() {
       v-model="recordsVisible"
       :student-id="studentId"
       session-type="practice"
-      @resume="resumeDraft"
+      @resume="resumeRecord"
       @retry="retrySession"
     />
+
+    <ConfirmDialog
+      v-model="leaveConfirmVisible"
+      :title="leaveCopy.title"
+      :eyebrow="leaveCopy.eyebrow"
+      tone="warning"
+      :confirm-text="leaveCopy.confirmText"
+      :cancel-text="leaveCopy.cancelText"
+      @confirm="confirmLeave"
+      @cancel="cancelLeave"
+    >
+      <p class="mbz-retry-lead">{{ leaveCopy.message }}</p>
+    </ConfirmDialog>
 
     <ConfirmDialog
       v-model="retryConfirmVisible"

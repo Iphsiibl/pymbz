@@ -1,10 +1,10 @@
 <script setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchHistory } from '@/api/practice'
 import Icon from '@/components/Icon.vue'
 import RequestState from '@/components/RequestState.vue'
 import { useRequest } from '@/composables/useRequest'
-import { isDraftRecord } from '@/utils/practiceSession'
+import { recordState } from '@/utils/practiceSession'
 import PaperReview from './PaperReview.vue'
 import { submittedTime } from './review.js'
 
@@ -30,6 +30,53 @@ const { data: records, loading, error, retry } = useRequest(query, async (params
   return data.sessions
 })
 
+const RECORD_BADGES = {
+  draft: '草稿',
+  generating: '出题中',
+  ready: '待作答',
+  failed: '出题失败',
+}
+
+function badgeText(record) {
+  return RECORD_BADGES[recordState(record)] || ''
+}
+
+/** 列表里存在出题中记录时静默轮询刷新，直到出题完成或失败（决策 D-26）。 */
+let refreshTimer = null
+let refreshing = false
+const hasGenerating = computed(
+  () => (records.value || []).some((record) => recordState(record) === 'generating'),
+)
+function stopRefresh() {
+  if (refreshTimer) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
+}
+function startRefresh() {
+  stopRefresh()
+  refreshTimer = setInterval(async () => {
+    if (refreshing || !visible.value || !props.studentId) return
+    refreshing = true
+    try {
+      const data = await fetchHistory(props.studentId, props.sessionType)
+      if (visible.value && data?.sessions) records.value = data.sessions
+    } catch {
+      // 静默刷新失败保留当前列表，下次继续尝试。
+    } finally {
+      refreshing = false
+    }
+  }, 2500)
+}
+watch(
+  () => [visible.value, hasGenerating.value],
+  ([open, generating]) => {
+    if (open && generating) startRefresh()
+    else stopRefresh()
+  },
+)
+onBeforeUnmount(stopRefresh)
+
 async function openRecord(record, event) {
   previousCard = event.currentTarget
   selected.value = record
@@ -44,7 +91,8 @@ async function backToList() {
 }
 
 function openRecordOrResume(record, event) {
-  if (isDraftRecord(record)) {
+  // 出题中 / 待作答 / 草稿 / 出题失败：交给页面接回等待、进入答题或提示失败原因。
+  if (recordState(record) !== 'submitted') {
     emit('resume', record)
     return
   }
@@ -76,7 +124,7 @@ function openRecordOrResume(record, event) {
         :description="`还没有${label}记录，去开始一次${label}吧`"
       />
       <template v-else>
-        <p class="intro">选择一条记录，查看原题、作答与解析</p>
+        <p class="intro">已提交记录可查看原题、作答与解析；未完成的可以继续作答</p>
         <button
           v-for="record in records"
           :key="record.practiceId"
@@ -87,9 +135,21 @@ function openRecordOrResume(record, event) {
           <strong>
             {{ record.courseTitle || '未命名课程' }}
             <small v-if="record.practiceId.startsWith('demo_an_')">演示</small>
-            <small v-if="isDraftRecord(record)" class="record__draft">草稿</small>
+            <small v-if="badgeText(record)" :class="`record__${recordState(record)}`">{{ badgeText(record) }}</small>
           </strong>
-          <template v-if="isDraftRecord(record)">
+          <template v-if="recordState(record) === 'generating'">
+            <span>{{ sessionType === 'chapter_exam' ? '章节考试' : '自主练习' }} · 题目生成中</span>
+            <span>可以离开页面，完成后会出现在这里 · 点击回到等待</span>
+          </template>
+          <template v-else-if="recordState(record) === 'failed'">
+            <span>{{ sessionType === 'chapter_exam' ? '章节考试' : '自主练习' }} · 出题失败</span>
+            <span>{{ record.generationError || '请稍后重新出题' }} · 不占用次数</span>
+          </template>
+          <template v-else-if="recordState(record) === 'ready'">
+            <span>{{ sessionType === 'chapter_exam' ? '章节考试' : '自主练习' }} · 题目已生成</span>
+            <span>共 {{ record.questionCount ?? 0 }} 题 · 点击开始作答</span>
+          </template>
+          <template v-else-if="recordState(record) === 'draft'">
             <span>自主练习 · 已暂存于 {{ submittedTime(record.draftSavedAt) }}</span>
             <span>共 {{ record.questionCount ?? 0 }} 题 · 点击继续答题</span>
           </template>
@@ -159,6 +219,24 @@ h2 {
   margin-left: 6px;
   color: #8a5a00;
   background: #fff7e8;
+}
+.record small.record__generating {
+  margin-left: 6px;
+  color: #0b5cad;
+  background: #eef5ff;
+}
+.record small.record__ready {
+  margin-left: 6px;
+  color: #166534;
+  background: #ebf9ef;
+}
+.record small.record__failed {
+  margin-left: 6px;
+  color: #b42318;
+  background: #fef0ef;
+}
+.record span {
+  overflow-wrap: anywhere;
 }
 .record svg {
   grid-column: 2;

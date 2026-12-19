@@ -189,6 +189,12 @@ class PracticeSession(Base):
     draft_answers: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     # [补充] 最近一次暂存时间（naive 北京时间）。
     draft_saved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # [补充] 2026-12-19（决策 D-26）：后台出题状态 generating/ready/failed；
+    # 旧数据与复用旧卷会话为 NULL（按 ready 处理）。
+    generation_state: Mapped[str | None] = mapped_column(String(16))
+    generation_error: Mapped[str | None] = mapped_column(Text)
+    # [补充] 出题警告（如视频暂无讲解内容被跳过），生成完成后随详情返回。
+    generation_warnings: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
 
 
 class PracticeQuestion(Base):

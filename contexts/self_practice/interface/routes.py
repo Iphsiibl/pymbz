@@ -10,16 +10,20 @@
 
 from __future__ import annotations
 
-import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
+from contexts.self_practice.application.generation import (
+    PracticeGenerationService,
+    StartGenerationResult,
+)
 from contexts.self_practice.application.graph import PracticeGraph
 from contexts.self_practice.application.sessions import PracticeSessionService
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.interface.auth import get_token
 from contexts.self_practice.interface.dependencies import (
+    get_generation_service,
     get_graph,
     get_repository,
     get_session_service,
@@ -30,7 +34,7 @@ from contexts.self_practice.interface.schemas import (
     GradeRequest,
     SaveDraftRequest,
 )
-from shared.common.enums import PracticeStatus, SessionType
+from shared.common.enums import GenerationStatus, PracticeStatus, SessionType
 from shared.common.exception import ErrorCode, NotFoundError, ValidationError
 from shared.common.util.date_util import to_cn
 from shared.infrastructure.web.response import ok
@@ -38,78 +42,78 @@ from shared.infrastructure.web.response import ok
 router = APIRouter()
 
 
-def _new_practice_id() -> str:
-    return f"pr_{uuid.uuid4().hex[:12]}"
+def _generation_payload(
+    repository: PracticeRepository, result: StartGenerationResult
+) -> dict[str, Any]:
+    """出题接口即时快照（决策 D-26）：生成中/失败返回空题目，已完成返回脱敏题目。"""
+    session = repository.get_session(practice_id=result.practice_id)
+    if session is None:
+        raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
+    generation_status = session.generation_state or GenerationStatus.READY.value
+    questions: list[dict[str, Any]] = []
+    if generation_status == GenerationStatus.READY.value:
+        questions = [
+            {
+                "questionId": question.question_id,
+                "videoId": question.video_id,
+                "type": question.question_type,
+                **question.content,
+            }
+            for question in repository.get_questions(practice_id=result.practice_id)
+        ]
+    return {
+        "practiceId": session.practice_id,
+        "sessionType": SessionType(session.session_type).value,
+        "courseTitle": session.course_title,
+        "generationStatus": generation_status,
+        "generationError": session.generation_error,
+        "questions": questions,
+        "warnings": session.generation_warnings or [],
+    }
 
 
 @router.post("/generate")
 def generate(
     request: GenerateRequest,
-    graph: PracticeGraph = Depends(get_graph),
+    service: PracticeGenerationService = Depends(get_generation_service),
+    repository: PracticeRepository = Depends(get_repository),
     token: str | None = Depends(get_token),
 ) -> dict[str, Any]:
-    """发起自主练习（D-18：后端按 videoId 读 content_md）。"""
-    practice_id = _new_practice_id()
-    result = graph.invoke_generate(
-        {
-            "practice_id": practice_id,
-            "student_id": request.studentId,
-            "course_id": request.courseId,
-            "course_title": request.courseTitle,
-            "session_type": SessionType.PRACTICE.value,
-            "video_ids": [item.videoId for item in request.videos],
-            "auth_token": token,
-        },
-        thread_id=practice_id,
+    """发起自主练习（D-18：后端按 videoId 读 content_md；D-26：后台出题）。"""
+    result = service.start_practice(
+        student_id=request.studentId,
+        course_id=request.courseId,
+        course_title=request.courseTitle,
+        video_ids=[item.videoId for item in request.videos],
+        auth_token=token,
     )
-    payload = result["__interrupt__"][0].value
-    return ok(
-        {
-            "practiceId": practice_id,
-            "sessionType": SessionType.PRACTICE.value,
-            "questions": payload["questions"],
-            "warnings": payload["warnings"],
-        }
-    )
+    return ok(_generation_payload(repository, result))
 
 
 @router.post("/chapter-exam")
 def chapter_exam(
     request: ChapterExamRequest,
-    graph: PracticeGraph = Depends(get_graph),
+    service: PracticeGenerationService = Depends(get_generation_service),
+    repository: PracticeRepository = Depends(get_repository),
     token: str | None = Depends(get_token),
 ) -> dict[str, Any]:
-    """发起章节考试（固定 20+5+1+1）。"""
-    practice_id = _new_practice_id()
-    result = graph.invoke_generate(
-        {
-            "practice_id": practice_id,
-            "student_id": request.studentId,
-            "course_id": request.courseId,
-            "course_title": request.courseTitle,
-            "chapter_id": request.chapterId,
-            "session_type": SessionType.CHAPTER_EXAM.value,
-            "summaries": [
-                {
-                    "video_id": item.videoId,
-                    "title": item.title or "",
-                    "summary": item.summary or "",
-                }
-                for item in request.videos
-            ],
-            "auth_token": token,
-        },
-        thread_id=practice_id,
+    """发起章节考试（固定 20+5+1+1；D-26：后台出题）。"""
+    result = service.start_chapter_exam(
+        student_id=request.studentId,
+        chapter_id=request.chapterId,
+        course_id=request.courseId,
+        course_title=request.courseTitle,
+        videos=[
+            {
+                "videoId": item.videoId,
+                "title": item.title or "",
+                "summary": item.summary or "",
+            }
+            for item in request.videos
+        ],
+        auth_token=token,
     )
-    payload = result["__interrupt__"][0].value
-    return ok(
-        {
-            "practiceId": practice_id,
-            "sessionType": SessionType.CHAPTER_EXAM.value,
-            "questions": payload["questions"],
-            "warnings": payload["warnings"],
-        }
-    )
+    return ok(_generation_payload(repository, result))
 
 
 @router.post("/grade")
@@ -179,6 +183,9 @@ def history(
                     "correctCount": item.correct_count,
                     "questionCount": item.question_count,
                     "draftSavedAt": _cn_iso(item.draft_saved_at),
+                    "generationStatus": item.generation_state
+                    or GenerationStatus.READY.value,
+                    "generationError": item.generation_error,
                 }
                 for item in sessions
             ]
@@ -227,7 +234,13 @@ def review(
     if session is None:
         raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
     submitted = session.status == PracticeStatus.SUBMITTED.value
-    questions = repository.get_questions(practice_id=practice_id)
+    generation_status = session.generation_state or GenerationStatus.READY.value
+    questions = (
+        []
+        if generation_status
+        in (GenerationStatus.GENERATING.value, GenerationStatus.FAILED.value)
+        else repository.get_questions(practice_id=practice_id)
+    )
     answers = {
         record.question_id: record for record in repository.get_answers(practice_id=practice_id)
     }
@@ -242,6 +255,9 @@ def review(
             "sessionType": session.session_type.value,
             "courseTitle": session.course_title,
             "status": session.status,
+            "generationStatus": generation_status,
+            "generationError": session.generation_error,
+            "warnings": session.generation_warnings or [],
             "startedAt": _cn_iso(session.started_at),
             "submittedAt": _cn_iso(session.submitted_at),
             "draftSavedAt": _cn_iso(session.draft_saved_at),

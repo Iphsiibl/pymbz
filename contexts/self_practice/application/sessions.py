@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from contexts.self_practice.application.limits import daily_limit
 from contexts.self_practice.domain.repositories import PracticeRepository
-from shared.common.enums import PracticeStatus, SessionType
+from shared.common.enums import GenerationStatus, PracticeStatus, SessionType
 from shared.common.exception import (
     ConflictError,
     DailyLimitExceededError,
@@ -49,6 +49,11 @@ class PracticeSessionService:
             raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
         if session.archived_at is not None or session.status == PracticeStatus.SUBMITTED.value:
             raise ConflictError("该练习已提交", code=ErrorCode.PRACTICE_ALREADY_SUBMITTED)
+        if session.generation_state in (
+            GenerationStatus.GENERATING.value,
+            GenerationStatus.FAILED.value,
+        ):
+            raise ConflictError("试卷尚未生成完成，请稍后再试")
         if session.session_type != SessionType.PRACTICE:
             raise ValidationError("章节考试不支持暂存")
         question_ids = {
