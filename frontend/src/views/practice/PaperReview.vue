@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { fetchPracticeDetail } from '@/api/practice'
 import RequestState from '@/components/RequestState.vue'
 import { useRequest } from '@/composables/useRequest'
+import { retryLabel } from '@/utils/practiceSession'
 import {
   answerText,
   exportPaperMarkdown,
@@ -13,6 +14,7 @@ import {
 } from './review.js'
 
 const props = defineProps({ record: { type: Object, required: true } })
+const emit = defineEmits(['retry'])
 const { data: paper, loading, error, retry } = useRequest(
   () => props.record.practiceId,
   fetchPracticeDetail,
@@ -35,7 +37,14 @@ const rows = computed(() => {
     <header class="summary">
       <div class="line spread">
         <h3>{{ paper.courseTitle || record.courseTitle || '未命名课程' }}</h3>
-        <div class="export-actions" aria-label="导出历史试卷">
+        <div class="export-actions" aria-label="历史试卷操作">
+          <button
+            type="button"
+            class="action secondary"
+            @click="emit('retry')"
+          >
+            {{ retryLabel(paper.sessionType || record.sessionType) }}
+          </button>
           <button
             type="button"
             class="action secondary"

@@ -6,8 +6,10 @@
   判分时从 `practice_question` 读回；checkpoint 只留标识与结果，体积百字节级。
 - **9 节点**：prepare / plan / generate / persist_questions / await_answer /
   collect_answers / grade / persist_answers / summarize；`stage` 记录进度。
-- **一条图两条流程**：`mode="generate"` 在 `await_answer` 处 interrupt；
-  `mode="grade"` 从 `collect_answers` 开始，由 `Command(resume=...)` 恢复。
+- **一条图三条入口**：`mode="generate"` 在 `await_answer` 处 interrupt；
+  `mode="grade"` 由 `Command(resume=...)` 从断点恢复；
+  `mode="grade_existing"` 用于复用旧卷的新会话（无 checkpoint），从
+  `collect_answers` 开始。
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ class PracticeState(TypedDict, total=False):
     """一次练习 / 考试的图状态。所有字段可选，节点自行校验必需项。"""
 
     # —— 控制 ——
-    mode: str  # "generate" | "grade"
+    mode: str  # "generate" | "grade" | "grade_existing"
     stage: str
     error: str | None
 

@@ -1,6 +1,7 @@
-"""自主练习 / 章节考试 REST 路由（4 个接口，决策 D-03）。
+"""自主练习 / 章节考试 REST 路由（决策 D-03 / D-25）。
 
-路径以 `docs/契约/API契约.md` 为准：generate / chapter-exam / grade / {practiceId}。
+路径以 `docs/契约/API契约.md` 为准：generate / chapter-exam / grade / history /
+{practiceId}，以及 D-25 新增的 draft / retry。
 路由函数一律 `return ok(...)`，不写 try/except（决策 D-04）；业务异常由
 `api/handlers.py` 统一转信封。
 
@@ -15,13 +16,19 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from contexts.self_practice.application.graph import PracticeGraph
+from contexts.self_practice.application.sessions import PracticeSessionService
 from contexts.self_practice.domain.repositories import PracticeRepository
 from contexts.self_practice.interface.auth import get_token
-from contexts.self_practice.interface.dependencies import get_graph, get_repository
+from contexts.self_practice.interface.dependencies import (
+    get_graph,
+    get_repository,
+    get_session_service,
+)
 from contexts.self_practice.interface.schemas import (
     ChapterExamRequest,
     GenerateRequest,
     GradeRequest,
+    SaveDraftRequest,
 )
 from shared.common.enums import PracticeStatus, SessionType
 from shared.common.exception import ErrorCode, NotFoundError, ValidationError
@@ -143,7 +150,7 @@ def history(
     session_type: str | None = Query(default=None, alias="sessionType"),
     repository: PracticeRepository = Depends(get_repository),
 ) -> dict[str, Any]:
-    """练习 / 考试记录（契约 §2.10）：只返回已提交，按发起时间倒序。
+    """练习 / 考试记录（契约 §2.10）：未归档已提交 + 已暂存的练习草稿，时间倒序。
 
     注意：该路由必须注册在 `/{practice_id}` 之前，否则会被当成 practiceId。
     """
@@ -154,7 +161,7 @@ def history(
         except ValueError as exc:
             raise ValidationError("sessionType 只能是 practice 或 chapter_exam") from exc
 
-    sessions = repository.list_submitted_sessions(
+    sessions = repository.list_history_sessions(
         student_id=student_id, session_type=normalized
     )
     return ok(
@@ -171,9 +178,41 @@ def history(
                     "fullScore": item.full_score,
                     "correctCount": item.correct_count,
                     "questionCount": item.question_count,
+                    "draftSavedAt": _cn_iso(item.draft_saved_at),
                 }
                 for item in sessions
             ]
+        }
+    )
+
+
+@router.put("/{practice_id}/draft")
+def save_draft(
+    practice_id: str,
+    request: SaveDraftRequest,
+    service: PracticeSessionService = Depends(get_session_service),
+) -> dict[str, Any]:
+    """暂存自主练习草稿（仅练习可用；不判分、不扣次数、不调用 LLM）。"""
+    saved_at = service.save_draft(
+        practice_id, [item.model_dump() for item in request.answers]
+    )
+    return ok({"practiceId": practice_id, "savedAt": _cn_iso(saved_at)})
+
+
+@router.post("/{practice_id}/retry")
+def retry(
+    practice_id: str,
+    service: PracticeSessionService = Depends(get_session_service),
+) -> dict[str, Any]:
+    """复用已提交旧卷再次练习 / 考试：复制题目，不调用 LLM。"""
+    result = service.retry(practice_id)
+    return ok(
+        {
+            "practiceId": result.practice_id,
+            "sessionType": result.session_type.value,
+            "courseTitle": result.course_title,
+            "questions": result.questions,
+            "warnings": result.warnings,
         }
     )
 
@@ -183,7 +222,7 @@ def review(
     practice_id: str,
     repository: PracticeRepository = Depends(get_repository),
 ) -> dict[str, Any]:
-    """练习回顾：未提交不返回参考答案与解析（防作弊）。"""
+    """练习回顾：未提交不返回参考答案与解析（防作弊），草稿回填 myAnswer。"""
     session = repository.get_session(practice_id=practice_id)
     if session is None:
         raise NotFoundError("练习不存在", code=ErrorCode.PRACTICE_NOT_FOUND)
@@ -192,6 +231,11 @@ def review(
     answers = {
         record.question_id: record for record in repository.get_answers(practice_id=practice_id)
     }
+    draft_answers: dict[str, Any] = {}
+    if not submitted:
+        for item in session.draft_answers or []:
+            if isinstance(item, dict) and item.get("questionId") is not None:
+                draft_answers[str(item["questionId"])] = item.get("answer")
     return ok(
         {
             "practiceId": session.practice_id,
@@ -200,12 +244,18 @@ def review(
             "status": session.status,
             "startedAt": _cn_iso(session.started_at),
             "submittedAt": _cn_iso(session.submitted_at),
+            "draftSavedAt": _cn_iso(session.draft_saved_at),
             "totalScore": session.total_score,
             "fullScore": session.full_score,
             "correctCount": sum(1 for record in answers.values() if record.is_correct),
             "questionCount": len(questions),
             "questions": [
-                _review_question(question, answers.get(question.question_id), submitted)
+                _review_question(
+                    question,
+                    answers.get(question.question_id),
+                    submitted,
+                    draft_answers,
+                )
                 for question in questions
             ],
         }
@@ -218,15 +268,22 @@ def _cn_iso(value: Any) -> str | None:
 
 
 def _review_question(
-    question: Any, answer: Any | None, submitted: bool
+    question: Any,
+    answer: Any | None,
+    submitted: bool,
+    draft_answers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """回顾题目：未提交只给题干与 myAnswer=null，不给答案与解析。"""
+    """回顾题目：未提交回填草稿 myAnswer，不给参考答案与解析。"""
+    if submitted:
+        my_answer = answer.answer_content if answer else None
+    else:
+        my_answer = (draft_answers or {}).get(question.question_id)
     payload = {
         "questionId": question.question_id,
         "type": question.question_type,
         "videoId": question.video_id,
         **question.content,
-        "myAnswer": answer.answer_content if answer else None,
+        "myAnswer": my_answer,
     }
     if submitted and answer is not None:
         payload["isCorrect"] = answer.is_correct

@@ -11,10 +11,19 @@
  * - code       → list[str]（按挖空顺序）
  * - essay / scenario → str
  */
-import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, nextTick, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 
-import { gradePractice } from '@/api/practice'
+import { gradePractice, savePracticeDraft } from '@/api/practice'
+import {
+  DRAFT_SAVED_MESSAGE,
+  hasAnswer,
+  initialAnswers,
+  retryLabel,
+  submissionCheck,
+  submitDialogCopy,
+} from '@/utils/practiceSession'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 const props = defineProps({
   /** 面板标题：练习答题 / 章节考试 */
@@ -24,9 +33,11 @@ const props = defineProps({
   practiceId: { type: String, required: true },
   questions: { type: Array, default: () => [] },
   submitLabel: { type: String, default: '提交' },
+  /** practice 支持暂存；chapter_exam 不允许暂存（后端同样拒绝）。 */
+  sessionType: { type: String, default: 'practice' },
 })
 
-const emit = defineEmits(['submitted', 'back'])
+const emit = defineEmits(['submitted', 'back', 'retry'])
 
 /** 题型分节：顺序与上游一致；没有题的节不渲染。 */
 const SECTIONS = [
@@ -36,10 +47,20 @@ const SECTIONS = [
   { type: 'scenario', title: '四、场景分析题', hint: '根据场景设计方案', kind: 'text' },
 ]
 
-/** questionId → 作答内容 */
-const answers = ref({})
+/** questionId → 作答内容（继续草稿时从题目 myAnswer 恢复） */
+const answers = ref(initialAnswers(props.questions))
 const result = ref(null)
 const submitting = ref(false)
+const savingDraft = ref(false)
+const confirmVisible = ref(false)
+
+watch(
+  () => [props.practiceId, props.questions],
+  () => {
+    answers.value = initialAnswers(props.questions)
+    result.value = null
+  },
+)
 
 const sections = computed(() =>
   SECTIONS.map((section) => ({
@@ -47,12 +68,6 @@ const sections = computed(() =>
     items: props.questions.filter((item) => item.type === section.type),
   })).filter((section) => section.items.length > 0),
 )
-
-function hasAnswer(value) {
-  if (value === undefined || value === null) return false
-  if (Array.isArray(value)) return value.some((item) => String(item ?? '').trim())
-  return Boolean(String(value).trim())
-}
 
 const questionNumbers = computed(
   () => new Map(props.questions.map((question, index) => [question.questionId, index + 1])),
@@ -70,6 +85,14 @@ const answeredCount = computed(
 const progressPercent = computed(() =>
   props.questions.length ? Math.round((answeredCount.value / props.questions.length) * 100) : 0,
 )
+const submission = computed(() =>
+  submissionCheck({
+    sessionType: props.sessionType,
+    questions: props.questions,
+    answers: answers.value,
+  }),
+)
+const submitDialog = computed(() => submitDialogCopy(props.sessionType))
 
 function jumpToQuestion(questionId) {
   document.getElementById(`question-${questionId}`)?.scrollIntoView({
@@ -127,25 +150,49 @@ function buildAnswers() {
   })
 }
 
+/** 手动暂存草稿：不判分、不扣次数；章节考试不渲染本按钮，后端也会拒绝。 */
+async function saveDraft() {
+  if (savingDraft.value || !props.questions.length) return
+  savingDraft.value = true
+  try {
+    await savePracticeDraft(props.practiceId, buildAnswers())
+    ElMessage.success(DRAFT_SAVED_MESSAGE)
+  } catch (error) {
+    // http 拦截器已展示接口错误，只在没有业务码时兜底提示。
+    if (error?.code == null) ElMessage.error('暂存失败，请稍后重试')
+  } finally {
+    savingDraft.value = false
+  }
+}
+
+function goToQuestion(questionId) {
+  confirmVisible.value = false
+  nextTick(() => jumpToQuestion(questionId))
+}
+
 async function submit() {
   if (submitting.value) return
-  const unanswered = props.questions.length - answeredCount.value
-  if (unanswered > 0) {
-    try {
-      await ElMessageBox.confirm(
-        `还有 ${unanswered} 道题未作答，未作答题目将按错误计分。确定现在提交吗？`,
-        '提交前确认',
-        {
-          confirmButtonText: '仍然提交',
-          cancelButtonText: '继续检查',
-          type: 'warning',
-          distinguishCancelAndClose: true,
-        },
-      )
-    } catch {
-      return
-    }
+  const check = submission.value
+  if (!check.allowed) {
+    ElMessage.warning(check.message)
+    const first = check.unansweredQuestions[0]
+    if (first) jumpToQuestion(first.questionId)
+    return
   }
+  if (check.needConfirm) {
+    confirmVisible.value = true
+    return
+  }
+  await doSubmit()
+}
+
+async function confirmSubmit() {
+  confirmVisible.value = false
+  await doSubmit()
+}
+
+async function doSubmit() {
+  if (submitting.value) return
   submitting.value = true
   try {
     const data = await gradePractice({
@@ -207,6 +254,9 @@ function referenceText(question, detail) {
         <p class="result__meta">
           答对 {{ result.correctCount ?? 0 }} 题 · 共 {{ result.questionCount ?? 0 }} 题
         </p>
+        <button class="result__retry" type="button" @click="emit('retry')">
+          {{ retryLabel(sessionType) }}
+        </button>
       </div>
 
       <section
@@ -336,14 +386,25 @@ function referenceText(question, detail) {
               <strong>{{ answeredCount === questions.length ? '所有题目都已完成' : `还有 ${questions.length - answeredCount} 题未作答` }}</strong>
               <span>提交后将开始批改，未作答题目按错误计分</span>
             </div>
-            <button
-              class="sheet__submit"
-              type="button"
-              :disabled="submitting || !questions.length"
-              @click="submit"
-            >
-              {{ submitting ? '正在批改…' : submitLabel }}
-            </button>
+            <div class="sheet__action-buttons">
+              <button
+                v-if="sessionType === 'practice'"
+                class="sheet__draft"
+                type="button"
+                :disabled="savingDraft || submitting || !questions.length"
+                @click="saveDraft"
+              >
+                {{ savingDraft ? '暂存中…' : '暂存' }}
+              </button>
+              <button
+                class="sheet__submit"
+                type="button"
+                :disabled="submitting || !questions.length"
+                @click="submit"
+              >
+                {{ submitting ? '正在批改…' : submitLabel }}
+              </button>
+            </div>
           </div>
         </main>
 
@@ -380,6 +441,46 @@ function referenceText(question, detail) {
         </aside>
       </div>
     </template>
+
+    <ConfirmDialog
+      v-model="confirmVisible"
+      :title="submitDialog.title"
+      eyebrow="提交前确认"
+      tone="warning"
+      :confirm-text="submitDialog.confirmText"
+      :cancel-text="submitDialog.cancelText"
+      @confirm="confirmSubmit"
+    >
+      <div class="submit-confirm">
+        <div class="submit-confirm__stats">
+          <div class="submit-confirm__stat">
+            <span>已作答</span>
+            <strong>{{ submission.answered }}<small>/{{ submission.total }}</small></strong>
+          </div>
+          <div class="submit-confirm__stat submit-confirm__stat--pending">
+            <span>未作答</span>
+            <strong>{{ submission.unanswered }}<small> 题</small></strong>
+          </div>
+        </div>
+        <div class="submit-confirm__bar" aria-hidden="true">
+          <span :style="{ width: `${progressPercent}%` }"></span>
+        </div>
+        <p class="submit-confirm__note">未作答的题目将按错误计分，提交后不可修改。</p>
+        <div v-if="submission.unansweredQuestions.length" class="submit-confirm__pending">
+          <span class="submit-confirm__pending-label">点击题号快速定位未作答题目</span>
+          <div class="submit-confirm__chips">
+            <button
+              v-for="question in submission.unansweredQuestions"
+              :key="question.questionId"
+              type="button"
+              @click="goToQuestion(question.questionId)"
+            >
+              第 {{ questionNumbers.get(question.questionId) }} 题
+            </button>
+          </div>
+        </div>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>
 
@@ -666,6 +767,29 @@ function referenceText(question, detail) {
 .sheet__tip { display: flex; flex-direction: column; gap: 4px; margin: 0; color: var(--mbz-muted); font-size: 12px; }
 .sheet__tip strong { color: var(--mbz-ink); font-size: 13px; }
 
+.sheet__action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.sheet__draft {
+  min-width: 104px;
+  height: 46px;
+  padding: 0 20px;
+  border: 1px solid var(--mbz-brand);
+  border-radius: 12px;
+  background: var(--mbz-surface);
+  color: var(--mbz-brand);
+  font-size: 15px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .15s ease;
+}
+.sheet__draft:hover:not(:disabled) { background: var(--mbz-brand-soft); }
+.sheet__draft:disabled { border-color: var(--mbz-line); color: var(--mbz-muted); cursor: not-allowed; }
+
 .sheet__submit {
   flex: 0 0 auto;
   min-width: 160px;
@@ -682,6 +806,7 @@ function referenceText(question, detail) {
 }
 .sheet__submit:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
 .sheet__submit:disabled { background: var(--mbz-brand-soft); color: var(--mbz-muted); cursor: not-allowed; }
+.sheet__draft:focus-visible { outline: 3px solid color-mix(in srgb, var(--mbz-brand) 38%, transparent); outline-offset: 2px; }
 
 /* ---------------- 判分结果 ---------------- */
 
@@ -711,6 +836,23 @@ function referenceText(question, detail) {
   font-size: 14px;
   opacity: 0.9;
 }
+
+.result__retry {
+  margin-left: auto;
+  height: 38px;
+  padding: 0 18px;
+  border: 1px solid rgb(255 255 255 / 70%);
+  border-radius: 10px;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s ease;
+}
+.result__retry:hover { background: rgb(255 255 255 / 16%); }
+.result__retry:focus-visible { outline: 3px solid rgb(255 255 255 / 46%); outline-offset: 2px; }
 
 .result__item {
   background: var(--mbz-surface);
@@ -783,6 +925,126 @@ function referenceText(question, detail) {
   color: var(--mbz-muted);
 }
 
+/* ---------------- 提交前二次确认弹窗内容 ---------------- */
+
+.submit-confirm__stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.submit-confirm__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--mbz-line);
+  border-radius: 14px;
+  background: #fafbfd;
+}
+
+.submit-confirm__stat span {
+  color: var(--mbz-muted);
+  font-size: 12px;
+}
+
+.submit-confirm__stat strong {
+  color: var(--mbz-ink);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.submit-confirm__stat small {
+  color: var(--mbz-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.submit-confirm__stat--pending {
+  border-color: #ffd9bf;
+  background: #fff7f0;
+}
+
+.submit-confirm__stat--pending strong {
+  color: var(--mbz-brand);
+}
+
+.submit-confirm__bar {
+  height: 7px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--mbz-brand-soft);
+  overflow: hidden;
+}
+
+.submit-confirm__bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--mbz-brand);
+  transition: width 0.2s ease;
+}
+
+.submit-confirm__note {
+  margin: 12px 0 0;
+  color: var(--mbz-ink);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.submit-confirm__pending {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--mbz-line);
+}
+
+.submit-confirm__pending-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--mbz-muted);
+  font-size: 12px;
+}
+
+.submit-confirm__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-height: 104px;
+  overflow-y: auto;
+}
+
+.submit-confirm__chips button {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid #ffd2b8;
+  border-radius: 999px;
+  background: var(--mbz-brand-soft);
+  color: var(--mbz-brand-dark);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    transform 0.15s ease;
+}
+
+.submit-confirm__chips button:hover {
+  background: #ffe2d0;
+  transform: translateY(-1px);
+}
+
+.submit-confirm__chips button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--mbz-brand) 38%, transparent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .submit-confirm__stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 900px) {
   .sheet__layout { grid-template-columns: minmax(0, 1fr) 235px; gap: 14px; }
   .navigator-card { padding: 14px; }
@@ -802,8 +1064,10 @@ function referenceText(question, detail) {
   .section__head, .question { padding-left: 16px; padding-right: 16px; }
   .section__head { padding-top: 14px; padding-bottom: 14px; }
   .sheet__actions { bottom: 8px; align-items: stretch; flex-direction: column; gap: 10px; padding: 12px; }
-  .sheet__submit { width: 100%; }
+  .sheet__action-buttons { width: 100%; }
+  .sheet__submit, .sheet__draft { flex: 1; width: 100%; min-width: 0; }
   .sheet__tip { text-align: center; }
+  .result__score { flex-wrap: wrap; }
   .question__textarea { min-height: 130px; }
   .option { grid-template-columns: 18px 24px minmax(0, 1fr); padding: 11px; }
 }

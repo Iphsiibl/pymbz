@@ -48,10 +48,15 @@ class GradeRequest(BaseModel):
     authToken: str | None = None
 
 
+class SaveDraftRequest(BaseModel):
+    answers: list[AnswerInput] = Field(default_factory=list)
+
+
 __all__ = [
     "AnswerInput",
     "ChapterExamRequest",
     "GenerateRequest",
     "GradeRequest",
+    "SaveDraftRequest",
     "VideoInput",
 ]

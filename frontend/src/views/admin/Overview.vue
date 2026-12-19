@@ -20,6 +20,8 @@ const cards = computed(() => {
     ],
   }
 })
+// unmatched 没有概览汇总，只出现在菜单里，避免按 modules 渲染时取到空数据。
+const panels = computed(() => profile.modules.filter((name) => data.value?.[name] && cards.value[name]))
 </script>
 <template>
   <section class="stack">
@@ -30,7 +32,7 @@ const cards = computed(() => {
     <template v-if="data">
       <div class="metrics">
         <RouterLink
-          v-for="name in profile.modules"
+          v-for="name in panels"
           :key="name"
           class="panel metric"
           :to="'/admin/' + name"

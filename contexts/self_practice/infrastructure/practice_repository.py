@@ -16,7 +16,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from contexts.self_practice.domain.ports import GradeResult, Question
@@ -26,7 +26,7 @@ from contexts.self_practice.domain.repositories import (
     SessionRecord,
     SessionSummary,
 )
-from shared.common.enums import PracticeStatus, QuestionType, SessionType
+from shared.common.enums import PracticeStatus, QuestionStatus, QuestionType, SessionType
 from shared.common.util.date_util import today_cn, utc_now_naive
 from shared.infrastructure.db.models import PracticeAnswer, PracticeQuestion, PracticeSession, Video
 
@@ -57,20 +57,32 @@ class SqlPracticeRepository:
         session_type: SessionType | str,
         now: datetime | None = None,
     ) -> int:
-        """按中国自然日统计有题目的会话（FR-040），忽略历史空卷。"""
+        """按中国自然日统计有题目且已扣次的会话（决策 D-25），忽略历史空卷。"""
         start = datetime.combine(today_cn(now), time.min)
+        end = start + timedelta(days=1)
         has_questions = (
             select(PracticeQuestion.question_id)
             .where(PracticeQuestion.practice_id == PracticeSession.practice_id)
             .exists()
         )
+        # 新出题：当天发起即扣次；复用旧卷：仅当天提交成功才扣次。
+        new_generated = and_(
+            PracticeSession.reused_from.is_(None),
+            PracticeSession.started_at >= start,
+            PracticeSession.started_at < end,
+        )
+        reused_submitted = and_(
+            PracticeSession.reused_from.is_not(None),
+            PracticeSession.status == PracticeStatus.SUBMITTED,
+            PracticeSession.submitted_at >= start,
+            PracticeSession.submitted_at < end,
+        )
         return self._session.scalar(
             select(func.count()).select_from(PracticeSession).where(
                 PracticeSession.student_id == student_id,
                 PracticeSession.session_type == SessionType(session_type),
-                PracticeSession.started_at >= start,
-                PracticeSession.started_at < start + timedelta(days=1),
                 has_questions,
+                or_(new_generated, reused_submitted),
             )
         ) or 0
 
@@ -96,6 +108,7 @@ class SqlPracticeRepository:
         chapter_id: str | None,
         video_ids: Sequence[str],
         started_at: datetime | None = None,
+        reused_from: str | None = None,
     ) -> None:
         self._session.add(
             PracticeSession(
@@ -107,8 +120,77 @@ class SqlPracticeRepository:
                 video_ids=list(video_ids),
                 session_type=SessionType(session_type),
                 started_at=started_at or utc_now_naive(),
+                reused_from=reused_from,
             )
         )
+        self._session.flush()
+
+    def clone_questions(
+        self,
+        *,
+        source_practice_id: str,
+        target_practice_id: str,
+        new_question_ids: Sequence[str],
+    ) -> None:
+        """按源题顺序复制题目；新 question_id 保证与源会话互不冲突。"""
+        source_questions = self._session.scalars(
+            select(PracticeQuestion)
+            .where(PracticeQuestion.practice_id == source_practice_id)
+            .order_by(PracticeQuestion.created_at, PracticeQuestion.question_id)
+        ).all()
+        ids = list(new_question_ids)
+        if len(ids) != len(source_questions):
+            raise ValueError("new_question_ids 数量必须与源题目一致")
+        if not source_questions:
+            return
+        base_time = source_questions[0].created_at
+        for index, (source, new_id) in enumerate(zip(source_questions, ids, strict=True)):
+            self._session.add(
+                PracticeQuestion(
+                    question_id=new_id,
+                    practice_id=target_practice_id,
+                    video_id=source.video_id,
+                    question_type=source.question_type,
+                    content=dict(source.content or {}),
+                    reference_answer=dict(source.reference_answer or {}),
+                    explanation=source.explanation,
+                    status=QuestionStatus.ACTIVE,
+                    # 顺序递增，保证 get_questions 的排序与源题一致
+                    created_at=base_time + timedelta(microseconds=index),
+                )
+            )
+        self._session.flush()
+
+    def archive_session(self, *, practice_id: str, archived_at: datetime) -> bool:
+        """条件归档：仅未归档的记录能更新成功（防并发重复再次练习）。"""
+        row = self._session.get(PracticeSession, practice_id)
+        if row is None or row.archived_at is not None:
+            return False
+        result = self._session.execute(
+            update(PracticeSession)
+            .where(
+                PracticeSession.practice_id == practice_id,
+                PracticeSession.archived_at.is_(None),
+            )
+            .values(archived_at=archived_at)
+        )
+        self._session.expire(row)
+        self._session.flush()
+        return bool(result.rowcount)
+
+    def save_draft(
+        self,
+        *,
+        practice_id: str,
+        student_id: str,
+        answers: list[dict[str, Any]],
+        saved_at: datetime,
+    ) -> None:
+        row = self._session.get(PracticeSession, practice_id)
+        if row is None or row.student_id != student_id:
+            return
+        row.draft_answers = [dict(item) for item in answers]
+        row.draft_saved_at = saved_at
         self._session.flush()
 
     def save_questions(self, *, practice_id: str, questions: Sequence[Question]) -> None:
@@ -143,6 +225,14 @@ class SqlPracticeRepository:
             total_score=float(row.total_score) if row.total_score is not None else None,
             full_score=float(row.full_score) if row.full_score is not None else None,
             status=str(row.status),
+            reused_from=row.reused_from,
+            archived_at=row.archived_at,
+            draft_answers=(
+                [dict(item) for item in row.draft_answers]
+                if row.draft_answers is not None
+                else None
+            ),
+            draft_saved_at=row.draft_saved_at,
         )
 
     def get_questions(self, *, practice_id: str) -> list[QuestionRecord]:
@@ -214,6 +304,79 @@ class SqlPracticeRepository:
             for row in rows
         ]
 
+    def list_history_sessions(
+        self,
+        *,
+        student_id: str,
+        session_type: SessionType | str | None = None,
+    ) -> list[SessionSummary]:
+        """契约 §2.10（决策 D-25）：未归档已提交 + 未归档且已暂存的练习草稿。"""
+        draft_only = and_(
+            PracticeSession.session_type == SessionType.PRACTICE,
+            PracticeSession.status == PracticeStatus.IN_PROGRESS,
+            PracticeSession.draft_saved_at.is_not(None),
+        )
+        stmt = (
+            select(PracticeSession)
+            .where(
+                PracticeSession.student_id == student_id,
+                PracticeSession.archived_at.is_(None),
+                or_(PracticeSession.status == PracticeStatus.SUBMITTED, draft_only),
+            )
+            .order_by(PracticeSession.started_at.desc(), PracticeSession.practice_id.desc())
+        )
+        if session_type is not None:
+            stmt = stmt.where(PracticeSession.session_type == SessionType(session_type))
+        rows = self._session.scalars(stmt).all()
+        if not rows:
+            return []
+
+        ids = [row.practice_id for row in rows]
+        stats = self._session.execute(
+            select(
+                PracticeAnswer.practice_id,
+                func.count(PracticeAnswer.answer_id),
+                func.sum(case((PracticeAnswer.is_correct.is_(True), 1), else_=0)),
+            )
+            .where(PracticeAnswer.practice_id.in_(ids))
+            .group_by(PracticeAnswer.practice_id)
+        ).all()
+        counts = {
+            practice_id: (int(total), int(correct or 0))
+            for practice_id, total, correct in stats
+        }
+        question_stats = self._session.execute(
+            select(PracticeQuestion.practice_id, func.count(PracticeQuestion.question_id))
+            .where(PracticeQuestion.practice_id.in_(ids))
+            .group_by(PracticeQuestion.practice_id)
+        ).all()
+        question_counts = {practice_id: int(total) for practice_id, total in question_stats}
+        summaries: list[SessionSummary] = []
+        for row in rows:
+            answer_total, correct = counts.get(row.practice_id, (0, 0))
+            if str(row.status) == PracticeStatus.SUBMITTED.value:
+                question_count = answer_total if answer_total else question_counts.get(
+                    row.practice_id, 0
+                )
+            else:
+                question_count = question_counts.get(row.practice_id, 0)
+            summaries.append(
+                SessionSummary(
+                    practice_id=row.practice_id,
+                    session_type=row.session_type,
+                    course_title=row.course_title,
+                    started_at=row.started_at,
+                    submitted_at=row.submitted_at,
+                    status=str(row.status),
+                    total_score=float(row.total_score) if row.total_score is not None else None,
+                    full_score=float(row.full_score) if row.full_score is not None else None,
+                    question_count=question_count,
+                    correct_count=correct,
+                    draft_saved_at=row.draft_saved_at,
+                )
+            )
+        return summaries
+
     def get_answers(self, *, practice_id: str) -> list[AnswerRecord]:
         rows = self._session.scalars(
             select(PracticeAnswer).where(PracticeAnswer.practice_id == practice_id)
@@ -269,13 +432,16 @@ class SqlPracticeRepository:
         row.total_score = Decimal(str(total_score))
         row.full_score = Decimal(str(full_score))
         row.submitted_at = submitted_at
-        from shared.common.enums import PracticeStatus
-
         row.status = PracticeStatus.SUBMITTED
+        row.draft_answers = None
+        row.draft_saved_at = None
         self._session.flush()
 
     def commit(self) -> None:
         self._session.commit()
+
+    def rollback(self) -> None:
+        self._session.rollback()
 
 
 __all__ = ["SqlPracticeRepository"]
