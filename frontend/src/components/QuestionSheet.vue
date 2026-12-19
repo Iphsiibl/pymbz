@@ -11,15 +11,19 @@
  * - code       → list[str]（按挖空顺序）
  * - essay / scenario → str
  */
-import { computed, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, nextTick, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 
 import { gradePractice, savePracticeDraft } from '@/api/practice'
 import {
   DRAFT_SAVED_MESSAGE,
+  hasAnswer,
   initialAnswers,
   retryLabel,
+  submissionCheck,
+  submitDialogCopy,
 } from '@/utils/practiceSession'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 const props = defineProps({
   /** 面板标题：练习答题 / 章节考试 */
@@ -48,6 +52,7 @@ const answers = ref(initialAnswers(props.questions))
 const result = ref(null)
 const submitting = ref(false)
 const savingDraft = ref(false)
+const confirmVisible = ref(false)
 
 watch(
   () => [props.practiceId, props.questions],
@@ -63,12 +68,6 @@ const sections = computed(() =>
     items: props.questions.filter((item) => item.type === section.type),
   })).filter((section) => section.items.length > 0),
 )
-
-function hasAnswer(value) {
-  if (value === undefined || value === null) return false
-  if (Array.isArray(value)) return value.some((item) => String(item ?? '').trim())
-  return Boolean(String(value).trim())
-}
 
 const questionNumbers = computed(
   () => new Map(props.questions.map((question, index) => [question.questionId, index + 1])),
@@ -86,6 +85,14 @@ const answeredCount = computed(
 const progressPercent = computed(() =>
   props.questions.length ? Math.round((answeredCount.value / props.questions.length) * 100) : 0,
 )
+const submission = computed(() =>
+  submissionCheck({
+    sessionType: props.sessionType,
+    questions: props.questions,
+    answers: answers.value,
+  }),
+)
+const submitDialog = computed(() => submitDialogCopy(props.sessionType))
 
 function jumpToQuestion(questionId) {
   document.getElementById(`question-${questionId}`)?.scrollIntoView({
@@ -158,25 +165,34 @@ async function saveDraft() {
   }
 }
 
+function goToQuestion(questionId) {
+  confirmVisible.value = false
+  nextTick(() => jumpToQuestion(questionId))
+}
+
 async function submit() {
   if (submitting.value) return
-  const unanswered = props.questions.length - answeredCount.value
-  if (unanswered > 0) {
-    try {
-      await ElMessageBox.confirm(
-        `还有 ${unanswered} 道题未作答，未作答题目将按错误计分。确定现在提交吗？`,
-        '提交前确认',
-        {
-          confirmButtonText: '仍然提交',
-          cancelButtonText: '继续检查',
-          type: 'warning',
-          distinguishCancelAndClose: true,
-        },
-      )
-    } catch {
-      return
-    }
+  const check = submission.value
+  if (!check.allowed) {
+    ElMessage.warning(check.message)
+    const first = check.unansweredQuestions[0]
+    if (first) jumpToQuestion(first.questionId)
+    return
   }
+  if (check.needConfirm) {
+    confirmVisible.value = true
+    return
+  }
+  await doSubmit()
+}
+
+async function confirmSubmit() {
+  confirmVisible.value = false
+  await doSubmit()
+}
+
+async function doSubmit() {
+  if (submitting.value) return
   submitting.value = true
   try {
     const data = await gradePractice({
@@ -425,6 +441,46 @@ function referenceText(question, detail) {
         </aside>
       </div>
     </template>
+
+    <ConfirmDialog
+      v-model="confirmVisible"
+      :title="submitDialog.title"
+      eyebrow="提交前确认"
+      tone="warning"
+      :confirm-text="submitDialog.confirmText"
+      :cancel-text="submitDialog.cancelText"
+      @confirm="confirmSubmit"
+    >
+      <div class="submit-confirm">
+        <div class="submit-confirm__stats">
+          <div class="submit-confirm__stat">
+            <span>已作答</span>
+            <strong>{{ submission.answered }}<small>/{{ submission.total }}</small></strong>
+          </div>
+          <div class="submit-confirm__stat submit-confirm__stat--pending">
+            <span>未作答</span>
+            <strong>{{ submission.unanswered }}<small> 题</small></strong>
+          </div>
+        </div>
+        <div class="submit-confirm__bar" aria-hidden="true">
+          <span :style="{ width: `${progressPercent}%` }"></span>
+        </div>
+        <p class="submit-confirm__note">未作答的题目将按错误计分，提交后不可修改。</p>
+        <div v-if="submission.unansweredQuestions.length" class="submit-confirm__pending">
+          <span class="submit-confirm__pending-label">点击题号快速定位未作答题目</span>
+          <div class="submit-confirm__chips">
+            <button
+              v-for="question in submission.unansweredQuestions"
+              :key="question.questionId"
+              type="button"
+              @click="goToQuestion(question.questionId)"
+            >
+              第 {{ questionNumbers.get(question.questionId) }} 题
+            </button>
+          </div>
+        </div>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>
 
@@ -867,6 +923,126 @@ function referenceText(question, detail) {
   font-size: 13px;
   line-height: 1.7;
   color: var(--mbz-muted);
+}
+
+/* ---------------- 提交前二次确认弹窗内容 ---------------- */
+
+.submit-confirm__stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.submit-confirm__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--mbz-line);
+  border-radius: 14px;
+  background: #fafbfd;
+}
+
+.submit-confirm__stat span {
+  color: var(--mbz-muted);
+  font-size: 12px;
+}
+
+.submit-confirm__stat strong {
+  color: var(--mbz-ink);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.submit-confirm__stat small {
+  color: var(--mbz-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.submit-confirm__stat--pending {
+  border-color: #ffd9bf;
+  background: #fff7f0;
+}
+
+.submit-confirm__stat--pending strong {
+  color: var(--mbz-brand);
+}
+
+.submit-confirm__bar {
+  height: 7px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--mbz-brand-soft);
+  overflow: hidden;
+}
+
+.submit-confirm__bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--mbz-brand);
+  transition: width 0.2s ease;
+}
+
+.submit-confirm__note {
+  margin: 12px 0 0;
+  color: var(--mbz-ink);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.submit-confirm__pending {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--mbz-line);
+}
+
+.submit-confirm__pending-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--mbz-muted);
+  font-size: 12px;
+}
+
+.submit-confirm__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-height: 104px;
+  overflow-y: auto;
+}
+
+.submit-confirm__chips button {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid #ffd2b8;
+  border-radius: 999px;
+  background: var(--mbz-brand-soft);
+  color: var(--mbz-brand-dark);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    transform 0.15s ease;
+}
+
+.submit-confirm__chips button:hover {
+  background: #ffe2d0;
+  transform: translateY(-1px);
+}
+
+.submit-confirm__chips button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--mbz-brand) 38%, transparent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .submit-confirm__stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 900px) {

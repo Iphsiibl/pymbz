@@ -79,6 +79,29 @@ def _student_lock_for(student_id: str) -> threading.Lock:
         return _STUDENT_GRADE_LOCKS.setdefault(student_id, threading.Lock())
 
 
+def _is_blank_answer(value: Any) -> bool:
+    """判断单个作答值是否为空：None、纯空白文本、全空数组/对象均视为未作答。"""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, set)):
+        return not any(not _is_blank_answer(item) for item in value)
+    if isinstance(value, dict):
+        return not any(not _is_blank_answer(item) for item in value.values())
+    return False
+
+
+def _has_any_answer(answers: Sequence[Any]) -> bool:
+    """答案数组中是否至少有一道题给出了有效非空作答。"""
+    return any(
+        isinstance(item, dict) and not _is_blank_answer(item.get("answer"))
+        for item in answers
+    )
+
+
 class PracticeGraph:
     """编译后的状态机；`invoke_generate` / `invoke_grade` 是唯一入口。"""
 
@@ -401,6 +424,8 @@ class PracticeGraph:
                     "答案包含不属于该练习的题目",
                     code=ErrorCode.PRACTICE_QUESTION_NOT_FOUND,
                 )
+        if session.session_type == SessionType.CHAPTER_EXAM and not _has_any_answer(answers):
+            raise ValidationError("章节考试不允许交白卷，请至少作答一道题后再提交")
         return {
             "student_id": session.student_id,
             "session_type": session.session_type,

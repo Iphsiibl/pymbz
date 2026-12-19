@@ -14,13 +14,14 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 import { fetchKnowledgePoints } from '@/api/catalog'
 import { retryPractice, startChapterExam } from '@/api/practice'
-import { retryConfirmMessage } from '@/utils/practiceSession'
+import { retryConfirmMessage, retryDialogTitle, retryLabel } from '@/utils/practiceSession'
 import { fetchCourseVideos } from '@/api/me'
 import { fetchLearningCourses } from '@/api/vip'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CourseAccessFilters from '@/components/CourseAccessFilters.vue'
 import CourseCard from '@/components/CourseCard.vue'
 import RequestState from '@/components/RequestState.vue'
@@ -60,6 +61,8 @@ watch(
 )
 const session = ref(null)
 const retrying = ref(false)
+const retryConfirmVisible = ref(false)
+const retryTarget = ref(null)
 
 const recordsVisible = ref(false)
 
@@ -178,20 +181,22 @@ function backToSetup() {
   phase.value = 'setup'
 }
 
-/** 复用已提交旧卷再次考试：确认后重建会话，章节考试不提供暂存。 */
-async function retrySession(target) {
+/** 复用已提交旧卷再次考试：打开确认弹窗，确认后重建会话，章节考试不提供暂存。 */
+function retrySession(target) {
   const practiceId = target?.practiceId || session.value?.practiceId
   if (!practiceId || retrying.value) return
-  try {
-    await ElMessageBox.confirm(retryConfirmMessage('chapter_exam'), '再次考试', {
-      confirmButtonText: '再次考试',
-      cancelButtonText: '取消',
-      type: 'info',
-      distinguishCancelAndClose: true,
-    })
-  } catch {
-    return
-  }
+  retryTarget.value = target || session.value
+  retryConfirmVisible.value = true
+}
+
+function cancelRetry() {
+  retryTarget.value = null
+}
+
+async function confirmRetry() {
+  const target = retryTarget.value || session.value
+  const practiceId = target?.practiceId || session.value?.practiceId
+  if (!practiceId || retrying.value) return
   retrying.value = true
   try {
     const data = await retryPractice(practiceId)
@@ -203,8 +208,12 @@ async function retrySession(target) {
       warnings: data.warnings || [],
     }
     recordsVisible.value = false
+    retryConfirmVisible.value = false
+    retryTarget.value = null
     phase.value = 'answer'
   } catch (error) {
+    retryConfirmVisible.value = false
+    retryTarget.value = null
     if (error?.code == null) ElMessage.error('再次考试失败，请稍后重试')
   } finally {
     retrying.value = false
@@ -317,6 +326,36 @@ async function retrySession(target) {
       session-type="chapter_exam"
       @retry="retrySession"
     />
+
+    <ConfirmDialog
+      v-model="retryConfirmVisible"
+      :title="retryDialogTitle('chapter_exam')"
+      eyebrow="复用旧卷"
+      tone="brand"
+      :confirm-text="retryLabel('chapter_exam')"
+      cancel-text="取消"
+      :loading="retrying"
+      @confirm="confirmRetry"
+      @cancel="cancelRetry"
+    >
+      <div class="retry-dialog">
+        <p class="mbz-retry-lead">{{ retryConfirmMessage('chapter_exam') }}</p>
+        <div class="mbz-retry-facts">
+          <div>
+            <strong>复用原卷</strong>
+            <span>沿用本次试卷题目，不重新调用大模型出题</span>
+          </div>
+          <div>
+            <strong>重新作答</strong>
+            <span>当前答题页内容会清空，章节考试不支持暂存</span>
+          </div>
+          <div>
+            <strong>保留旧成绩</strong>
+            <span>原成绩与作答继续保留在学情分析中</span>
+          </div>
+        </div>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>
 

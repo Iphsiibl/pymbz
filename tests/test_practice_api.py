@@ -308,6 +308,168 @@ def test_chapter_exam_allocates_one_plan_across_distinct_videos(
     assert all(share.total < 26 for _, share in calls[len(videos) :])
 
 
+def _exam_video_payload() -> list[dict[str, str]]:
+    return [{"videoId": "v1", "title": "视频1", "summary": "这是知识点摘要。" * 10}]
+
+
+def _blank_answer_for(question: dict[str, Any]) -> Any:
+    return [] if question["type"] in ("indefinite", "code") else "   "
+
+
+def _valid_answer_for(question: dict[str, Any]) -> Any:
+    if question["type"] == "indefinite":
+        return [0]
+    if question["type"] == "code":
+        return ["x"]
+    return "我的作答内容"
+
+
+def test_chapter_exam_rejects_blank_submission_without_grading(
+    api_client: TestClient,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """章节考试不允许交白卷：空数组、全空作答均 422 + 10001，且不进入判分。"""
+    exam = api_client.post(
+        "/api/v1/practice/chapter-exam",
+        json={"studentId": "stu_exam_blank", "videos": _exam_video_payload()},
+    ).json()["data"]
+    practice_id = exam["practiceId"]
+    questions = exam["questions"]
+    assert len(questions) > 1
+
+    blank_answers = [
+        {"questionId": item["questionId"], "answer": _blank_answer_for(item)}
+        for item in questions
+    ]
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("交白卷不应进入判分")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LLMAnswerGrader, "grade", explode)
+        for answers in ([], blank_answers):
+            response = api_client.post(
+                "/api/v1/practice/grade",
+                json={"practiceId": practice_id, "answers": answers},
+            )
+            assert response.status_code == 422
+            assert response.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
+            assert "不允许交白卷" in response.json()["message"]
+
+    row = session.get(PracticeSession, practice_id)
+    assert row is not None
+    assert row.status == PracticeStatus.IN_PROGRESS.value
+    assert (
+        session.scalars(
+            select(PracticeAnswer).where(PracticeAnswer.practice_id == practice_id)
+        ).all()
+        == []
+    )
+
+
+def test_chapter_exam_accepts_partial_submission(
+    api_client: TestClient, session: Session
+) -> None:
+    """章节考试允许部分作答，未作答题目按错误计分。"""
+    exam = api_client.post(
+        "/api/v1/practice/chapter-exam",
+        json={"studentId": "stu_exam_partial", "videos": _exam_video_payload()},
+    ).json()["data"]
+    practice_id = exam["practiceId"]
+    questions = exam["questions"]
+    first = questions[0]
+    response = api_client.post(
+        "/api/v1/practice/grade",
+        json={
+            "practiceId": practice_id,
+            "answers": [
+                {"questionId": first["questionId"], "answer": _valid_answer_for(first)}
+            ],
+        },
+    )
+    assert response.status_code == 200, response.json()
+    graded = response.json()["data"]
+    assert graded["questionCount"] == len(questions)
+    assert graded["correctCount"] == 1
+    row = session.get(PracticeSession, practice_id)
+    assert row is not None
+    assert row.status == PracticeStatus.SUBMITTED.value
+
+
+def test_chapter_exam_rejects_blank_submission_for_retry_without_consuming_quota(
+    api_client: TestClient, session: Session
+) -> None:
+    """复用旧卷的章节考试交白卷同样被拦截，且不扣当天考试次数。"""
+    old_id = "pr_old_exam_blank"
+    _seed_submitted_session(
+        session,
+        practice_id=old_id,
+        student_id="stu_exam_retry_blank",
+        session_type=SessionType.CHAPTER_EXAM,
+    )
+    retried = api_client.post(f"/api/v1/practice/{old_id}/retry")
+    assert retried.status_code == 200, retried.json()
+    data = retried.json()["data"]
+    new_id = data["practiceId"]
+    question = data["questions"][0]
+
+    blank = api_client.post(
+        "/api/v1/practice/grade",
+        json={
+            "practiceId": new_id,
+            "answers": [{"questionId": question["questionId"], "answer": []}],
+        },
+    )
+    assert blank.status_code == 422
+    assert blank.json()["code"] == int(ErrorCode.VALIDATION_ERROR)
+    assert "不允许交白卷" in blank.json()["message"]
+
+    repo = SqlPracticeRepository(session=session)
+    assert (
+        repo.count_today(student_id="stu_exam_retry_blank", session_type=SessionType.CHAPTER_EXAM)
+        == 0
+    )
+    row = session.get(PracticeSession, new_id)
+    assert row is not None and row.status == PracticeStatus.IN_PROGRESS.value
+
+    # 补上有效作答后仍可正常提交，并扣当天 1 次
+    graded = api_client.post(
+        "/api/v1/practice/grade",
+        json={
+            "practiceId": new_id,
+            "answers": [{"questionId": question["questionId"], "answer": [0]}],
+        },
+    )
+    assert graded.status_code == 200, graded.json()
+    assert (
+        repo.count_today(student_id="stu_exam_retry_blank", session_type=SessionType.CHAPTER_EXAM)
+        == 1
+    )
+
+
+def test_practice_still_allows_blank_submission(
+    api_client: TestClient, session: Session
+) -> None:
+    """「不允许交白卷」只约束章节考试；自主练习空卷仍可提交并按错计分。"""
+    generated = api_client.post(
+        "/api/v1/practice/generate",
+        json={"studentId": "stu_practice_blank", "videos": [{"videoId": "v1"}]},
+    ).json()["data"]
+    practice_id = generated["practiceId"]
+    response = api_client.post(
+        "/api/v1/practice/grade",
+        json={"practiceId": practice_id, "answers": []},
+    )
+    assert response.status_code == 200, response.json()
+    data = response.json()["data"]
+    assert data["correctCount"] == 0
+    assert data["totalScore"] == 0
+    row = session.get(PracticeSession, practice_id)
+    assert row is not None
+    assert row.status == PracticeStatus.SUBMITTED.value
+
+
 @pytest.mark.parametrize(
     ("endpoint", "session_type", "limit"),
     [

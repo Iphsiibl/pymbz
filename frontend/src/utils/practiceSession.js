@@ -1,6 +1,7 @@
 /** 练习 / 考试草稿与复用旧卷的纯函数（便于单测）。 */
 
 export const DRAFT_SAVED_MESSAGE = '已暂存，可在练习记录中继续答题'
+export const BLANK_EXAM_MESSAGE = '章节考试不允许交白卷，请至少作答一道题后再提交'
 
 export function isDraftRecord(record) {
   return record?.status === 'in_progress'
@@ -17,10 +18,70 @@ export function initialAnswers(questions) {
   return answers
 }
 
+/** 单题作答是否有效：数组里至少有一个非空白项，文本去除空白后非空。 */
+export function hasAnswer(value) {
+  if (value === undefined || value === null) return false
+  if (Array.isArray(value)) return value.some((item) => String(item ?? '').trim())
+  return Boolean(String(value).trim())
+}
+
+/**
+ * 提交前校验：
+ * - 章节考试全部未作答 → 不允许提交（交白卷）；
+ * - 其他情况允许提交，有未作答题时 needConfirm=true 走二次确认。
+ */
+export function submissionCheck({
+  sessionType = 'practice',
+  questions = [],
+  answers = {},
+} = {}) {
+  const list = Array.isArray(questions) ? questions : []
+  const unansweredQuestions = list.filter(
+    (question) => !hasAnswer(answers?.[question?.questionId]),
+  )
+  const total = list.length
+  const unanswered = unansweredQuestions.length
+  const answered = total - unanswered
+  if (sessionType === 'chapter_exam' && total > 0 && answered === 0) {
+    return {
+      total,
+      answered,
+      unanswered,
+      unansweredQuestions,
+      allowed: false,
+      needConfirm: false,
+      reason: 'blank_exam',
+      message: BLANK_EXAM_MESSAGE,
+    }
+  }
+  return {
+    total,
+    answered,
+    unanswered,
+    unansweredQuestions,
+    allowed: true,
+    needConfirm: unanswered > 0,
+    reason: '',
+    message: '',
+  }
+}
+
+/** 提交二次确认弹窗的标题与按钮文案。 */
+export function submitDialogCopy(sessionType) {
+  if (sessionType === 'chapter_exam') {
+    return { title: '确认交卷？', confirmText: '确认交卷', cancelText: '继续检查' }
+  }
+  return { title: '确认提交练习？', confirmText: '仍然提交', cancelText: '继续检查' }
+}
+
 export function retryLabel(sessionType) {
   return sessionType === 'chapter_exam' ? '再次考试' : '再次练习'
 }
 
+export function retryDialogTitle(sessionType) {
+  return `${retryLabel(sessionType)}？`
+}
+
 export function retryConfirmMessage(sessionType) {
-  return `${retryLabel(sessionType)}将复用本次试卷并清空当前答题页内容；原成绩仍保留在学情分析中。确认继续？`
+  return `${retryLabel(sessionType)}将复用本次试卷并清空当前答题页内容；原成绩仍保留在学情分析中。`
 }
