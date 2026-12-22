@@ -158,7 +158,7 @@ const titles = {
   analytics: '学情分析',
 }
 router.afterEach((to) => {
-  document.title = (titles[to.name] || '在线编程学习') + ' · 码帮智'
+  document.title = (titles[to.name] || '在线编程学习') + ' · 悟程'
 })
 
 export default router

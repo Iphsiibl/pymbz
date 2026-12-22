@@ -1,4 +1,4 @@
-# 码帮智插画
+# 悟程插画
 
 使用内置 image_gen 生成，使用 Sharp 做 WebP 编码和图集切分。桌面电脑用于首页与认证页，课程图标依次对应 Java、Vue、AI、数据库和 Docker、JavaScript、Git、Spring。其他快照课程使用下方两组图集。
 

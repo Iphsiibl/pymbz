@@ -41,7 +41,7 @@ defineExpose({ focusOutline })
 <template>
   <header class="learn-topbar">
     <div class="learn-topbar__inner">
-      <RouterLink to="/" class="learn-topbar__brand" aria-label="码帮智首页">
+      <RouterLink to="/" class="learn-topbar__brand" aria-label="悟程首页">
         <BrandMark />
       </RouterLink>
 

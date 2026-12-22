@@ -85,7 +85,7 @@ function scrollToDirections(event) {
             width="1120"
             height="751"
             fetchpriority="high"
-            alt="小码：码帮智的 AI 学习伙伴，一台奶油白与活力橙配色的复古电脑机器人，屏幕上是橙色像素笑脸"
+            alt="小码：悟程的 AI 学习伙伴，一台奶油白与活力橙配色的复古电脑机器人，屏幕上是橙色像素笑脸"
           />
         </figure>
 

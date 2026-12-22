@@ -140,7 +140,7 @@ function exportAll() {
         note.updatedAt || ''
       }\n\n${note.contentMd || ''}`,
   )
-  const head = `# 我的笔记（码帮智）\n\n共 ${items.value.length} 条，导出于 ${new Date().toLocaleString('zh-CN')}\n\n---\n\n`
+  const head = `# 我的笔记（悟程）\n\n共 ${items.value.length} 条，导出于 ${new Date().toLocaleString('zh-CN')}\n\n---\n\n`
   download(
     `我的笔记-${new Date().toISOString().slice(0, 10)}.md`,
     `${head}${parts.join('\n\n---\n\n')}\n`,

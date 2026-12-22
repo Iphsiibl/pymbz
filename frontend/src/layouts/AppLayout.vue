@@ -35,7 +35,7 @@ function logout() {
   <a href="#page-main" class="skip">跳到主要内容</a>
   <header v-if="route.name !== 'learn'" @keydown.esc="expanded = false">
     <div class="shell bar">
-      <RouterLink to="/" aria-label="码帮智首页"><BrandMark /></RouterLink>
+      <RouterLink to="/" aria-label="悟程首页"><BrandMark /></RouterLink>
       <nav :class="{ expanded }" id="main-nav">
         <RouterLink
           v-for="[path, label, names] in nav"
@@ -99,7 +99,7 @@ function logout() {
     v-if="!['chat', 'teaching', 'learn'].includes(route.name)"
   >
     <div class="shell line spread">
-      <span>码帮智 · 在线编程学习</span>
+      <span>悟程 · 在线编程学习</span>
       <div class="line">
         <RouterLink to="/courses">课程中心</RouterLink
         ><RouterLink to="/my-courses">我的课程</RouterLink

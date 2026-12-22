@@ -28,7 +28,7 @@ from shared.common.exception import AppError, ErrorCode  # noqa: E402
 from shared.infrastructure.observability import configure_logging  # noqa: E402
 from shared.infrastructure.web.response import fail  # noqa: E402
 
-app = FastAPI(title="码帮智 · 练习服务（dev）", version="0.1.0")
+app = FastAPI(title="悟程 · 练习服务（dev）", version="0.1.0")
 configure_logging()
 app.add_middleware(
     CORSMiddleware,

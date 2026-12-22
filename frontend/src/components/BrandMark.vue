@@ -1,5 +1,5 @@
 <template>
-  <span class="brand"><img width="36" height="36" src="/mark.svg" alt="" />码帮智</span>
+  <span class="brand"><img width="36" height="36" src="/mark.svg" alt="" />悟程</span>
 </template>
 <style scoped>
 .brand {
