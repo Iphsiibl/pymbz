@@ -1,4 +1,4 @@
-# 后端镜像（码帮智 · 教育智能体平台）
+# 后端镜像（悟程 · 教育智能体平台）
 # 构建：docker build -t mbz-backend .
 FROM python:3.11-slim
 

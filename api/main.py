@@ -60,7 +60,7 @@ def create_app() -> FastAPI:
     # 持久化（scripts/docker-entrypoint.sh），不会走到这条回退路径。
     secret_key()
     app = FastAPI(
-        title="码帮智 · 教育智能体平台",
+        title="悟程 · 教育智能体平台",
         version=APP_VERSION,
         description="DDD 限界上下文 + Ports & Adapters 的模块化单体",
         docs_url="/docs",

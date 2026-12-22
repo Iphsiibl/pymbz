@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 
-const WELCOME = '你好，我是码帮智的选课助手。想学什么方向，或者想了解学费、试听，直接问我就行。'
+const WELCOME = '你好，我是悟程的选课助手。想学什么方向，或者想了解学费、试听，直接问我就行。'
 
 /** SSE 的 delta 往往一次涌到，这里匀速放出，模拟真人打字；标点稍停顿更自然。 */
 const TYPE_INTERVAL_MS = 30

@@ -72,7 +72,7 @@ async function change(plan, endNow = false) {
     <div class="shell">
       <section class="intro">
         <div>
-          <div class="eyebrow"><span></span> 码帮智 VIP <i>/</i> MEMBERSHIP</div>
+          <div class="eyebrow"><span></span> 悟程 VIP <i>/</i> MEMBERSHIP</div>
           <h1>一张会员卡，<em>畅学全站</em></h1>
           <p>自由切换技术方向，按自己的节奏学习每一门课。</p>
           <div class="features">

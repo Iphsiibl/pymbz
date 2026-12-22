@@ -58,7 +58,7 @@ function logout() {
     <div v-if="data" class="profile">
       <section class="panel stack">
         <AvatarPicker :key="auth.studentId">
-          <h2>{{ data.displayName || '码帮智学员' }}</h2>
+          <h2>{{ data.displayName || '悟程学员' }}</h2>
           <RouterLink class="text-link" to="/vip">{{ badge.isVip ? 'VIP 会员 · 管理订阅' : '普通学员 · 开通 VIP' }} →</RouterLink>
         </AvatarPicker>
         <dl>

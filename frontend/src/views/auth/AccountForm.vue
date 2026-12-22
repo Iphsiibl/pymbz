@@ -56,7 +56,7 @@ async function submit(demo = false) {
         {{
           registering
             ? '注册后将自动登录，当前不验证手机号归属。'
-            : '登录码帮智，继续你的编程学习。'
+            : '登录悟程，继续你的编程学习。'
         }}
       </p>
     </div>
